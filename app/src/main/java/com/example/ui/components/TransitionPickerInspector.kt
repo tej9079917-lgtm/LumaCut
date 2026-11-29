@@ -66,6 +66,8 @@ import com.example.ui.theme.SilverMuted
 import com.example.ui.theme.SlateDim
 import com.example.ui.theme.TrackVideoBlue
 
+import com.example.model.FeatureHelpTopic
+
 data class ClipSeamInfo(
     val seamIndex: Int,
     val fromClip: MainClip,
@@ -81,7 +83,8 @@ fun TransitionInspector(
     onUpdate: (TransitionType, Long) -> Unit,
     onPreviewSeam: () -> Unit,
     onApplyAll: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenFullModal: (() -> Unit)? = null
 ) {
     var activeCategory by remember { mutableStateOf(TransitionCategory.ALL) }
     val filteredTypes = remember(activeCategory) {
@@ -102,11 +105,20 @@ fun TransitionInspector(
     ) {
         Column(modifier = Modifier.padding(bottom = 12.dp)) {
             InspectorHeader(
-                title = "Transitions",
+                title = "Transitions (${TransitionType.entries.size})",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.TRANSITIONS,
                 trailingAction = {
                     if (seams.isNotEmpty()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (onOpenFullModal != null) {
+                                TextButton(
+                                    onClick = onOpenFullModal,
+                                    modifier = Modifier.testTag("transition_open_modal_button")
+                                ) {
+                                    Text("Studio", style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
+                                }
+                            }
                             if (spec.type != TransitionType.NONE) {
                                 Row(
                                     modifier = Modifier
@@ -632,7 +644,9 @@ private fun TransitionDiagramCanvas(
                     cornerRadius = cr
                 )
             }
-            TransitionType.LIGHT_LEAK -> {
+            TransitionType.LIGHT_LEAK,
+            TransitionType.PRISM_FLARE,
+            TransitionType.ANAMORPHIC_STREAK -> {
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         listOf(Color(0x99F59E0B), Color(0xDDFF6B35), Color(0x44A855F7))
@@ -640,6 +654,31 @@ private fun TransitionDiagramCanvas(
                     topLeft = Offset(0f, h * 0.10f),
                     size = Size(w, h * 0.80f),
                     cornerRadius = cr
+                )
+            }
+            else -> {
+                val grad = when (type.category) {
+                    TransitionCategory.FADE -> listOf(TrackVideoBlue.copy(alpha = 0.75f), accent.copy(alpha = 0.85f))
+                    TransitionCategory.WIPE -> listOf(accent.copy(alpha = 0.85f), secondary.copy(alpha = 0.35f))
+                    TransitionCategory.SLIDE -> listOf(secondary.copy(alpha = 0.35f), accent.copy(alpha = 0.85f))
+                    TransitionCategory.ZOOM -> listOf(Color(0xFF0E7490), accent)
+                    TransitionCategory.SPIN_3D -> listOf(Color(0xFF7C3AED), accent)
+                    TransitionCategory.GLITCH -> listOf(Color(0xFFFF2D55), Color(0xFF00E5FF))
+                    TransitionCategory.SHAPE -> listOf(Color(0xFFEC4899), CinemaAmber)
+                    else -> listOf(TrackVideoBlue, accent)
+                }
+                drawRoundRect(
+                    brush = Brush.linearGradient(grad),
+                    topLeft = Offset(w * 0.06f, h * 0.12f),
+                    size = Size(w * 0.88f, h * 0.76f),
+                    cornerRadius = cr
+                )
+                drawLine(
+                    color = ChalkWhite.copy(alpha = 0.85f),
+                    start = Offset(w * 0.5f, h * 0.2f),
+                    end = Offset(w * 0.5f, h * 0.8f),
+                    strokeWidth = 1.6.dp.toPx(),
+                    cap = StrokeCap.Round
                 )
             }
         }

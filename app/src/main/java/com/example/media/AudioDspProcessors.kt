@@ -4,6 +4,8 @@ import androidx.media3.common.C
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import com.example.model.AudioExtensionPreset
+import com.example.model.AudioSettings
 import com.example.model.VoiceEffectPreset
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -327,6 +329,233 @@ class VoiceEffectAudioProcessor(
             }
             delayWritePos = (delayWritePos + 1) % delayFrames.coerceAtLeast(1)
             processedFrames++
+        }
+        out.flip()
+    }
+}
+
+/**
+ * Pure JVM-testable PCM DSP math for LumaCut Audio Extensions:
+ * - Soft-knee compressor / broadcast limiter
+ * - Sub-bass shelf & harmonic exciter
+ * - Mid/Side stereo width processing
+ * - Preset shaping (De-Esser, Cathedral Reverb, Studio Room, Slapback, Lo-Fi Vinyl, Telephone, Podcast/Dialogue Pro)
+ */
+object AudioExtensionDspMath {
+
+    fun applyCompressor(sample: Float, amount: Float): Float {
+        val amt = amount.coerceIn(0f, 1f)
+        if (amt <= 0.01f) return sample.coerceIn(-1f, 1f)
+        val drive = 1f + amt * 2.4f
+        val makeup = 1f + amt * 0.25f
+        val compressed = tanh((sample * drive).toDouble()).toFloat() * makeup
+        return (sample * (1f - amt) + compressed * amt).coerceIn(-1f, 1f)
+    }
+
+    fun applyBassBoost(sample: Float, lowPassState: Float, bassDb: Float): Float {
+        val db = bassDb.coerceIn(0f, 12f)
+        if (db <= 0.1f) return sample.coerceIn(-1f, 1f)
+        val linearGain = (10.0.pow(db / 20.0).toFloat() - 1f).coerceIn(0f, 3f)
+        return (sample + lowPassState * linearGain * 0.55f).coerceIn(-1f, 1f)
+    }
+
+    fun applyStereoWidth(left: Float, right: Float, width: Float): Pair<Float, Float> {
+        val w = width.coerceIn(0f, 2f)
+        if (abs(w - 1f) <= 0.01f) return left.coerceIn(-1f, 1f) to right.coerceIn(-1f, 1f)
+        val mid = 0.5f * (left + right)
+        val side = 0.5f * (left - right) * w
+        return (mid + side).coerceIn(-1f, 1f) to (mid - side).coerceIn(-1f, 1f)
+    }
+
+    fun applyExtensionPresetSample(
+        preset: AudioExtensionPreset,
+        sample: Float,
+        intensity: Float,
+        lowState: Float,
+        highPassState: Float,
+        delaySample: Float
+    ): Float {
+        val wet = intensity.coerceIn(0f, 1f)
+        if (preset == AudioExtensionPreset.NONE || wet <= 0.01f) return sample.coerceIn(-1f, 1f)
+
+        val highBand = sample - lowState
+        val processed = when (preset) {
+            AudioExtensionPreset.NONE -> sample
+            AudioExtensionPreset.VOCAL_ENHANCER ->
+                applyCompressor(sample + highBand * 0.35f, 0.45f)
+            AudioExtensionPreset.BASS_BOOST ->
+                applyBassBoost(sample, lowState, 7.5f)
+            AudioExtensionPreset.VOCAL_COMPRESSOR ->
+                applyCompressor(sample, 0.85f)
+            AudioExtensionPreset.DE_ESSER -> {
+                // Softly attenuate sharp high-frequency sibilance spikes
+                val sibilance = if (abs(highBand) > 0.14f) highBand * 0.48f else highBand
+                (lowState + sibilance).coerceIn(-1f, 1f)
+            }
+            AudioExtensionPreset.BASS_EXCITER -> {
+                val warmSub = tanh((lowState * 2.2f).toDouble()).toFloat() * 0.65f
+                (sample + warmSub).coerceIn(-1f, 1f)
+            }
+            AudioExtensionPreset.STEREO_WIDENER ->
+                applyCompressor(sample, 0.25f)
+            AudioExtensionPreset.BROADCAST_LIMITER ->
+                tanh((sample * 1.9f).toDouble()).toFloat() * 0.94f
+            AudioExtensionPreset.CATHEDRAL_REVERB ->
+                (sample * 0.72f + delaySample * 0.58f).coerceIn(-1f, 1f)
+            AudioExtensionPreset.STUDIO_ROOM ->
+                (sample * 0.85f + delaySample * 0.30f).coerceIn(-1f, 1f)
+            AudioExtensionPreset.SLAPBACK_DELAY ->
+                (sample * 0.82f + delaySample * 0.44f).coerceIn(-1f, 1f)
+            AudioExtensionPreset.LOFI_VINYL -> {
+                val warm = tanh((lowState * 1.65f + sample * 0.55f).toDouble()).toFloat()
+                (warm * 0.88f).coerceIn(-1f, 1f)
+            }
+            AudioExtensionPreset.TELEPHONE_BANDPASS -> {
+                val band = (lowState - highPassState) * 1.9f
+                tanh(band.toDouble()).toFloat() * 0.85f
+            }
+            AudioExtensionPreset.DIALOGUE_PRO -> {
+                val crisp = (sample - highPassState * 0.4f) + highBand * 0.28f
+                applyCompressor(crisp, 0.65f)
+            }
+            AudioExtensionPreset.PODCAST_WARM -> {
+                val body = applyBassBoost(sample, lowState, 4.5f)
+                applyCompressor(body, 0.7f)
+            }
+            AudioExtensionPreset.DE_PLOSIVE -> {
+                // High-pass sub-110Hz plosive pops while retaining voice warmth
+                (sample - lowState * 0.62f).coerceIn(-1f, 1f)
+            }
+            AudioExtensionPreset.CINEMA_SUB_BASS -> {
+                applyBassBoost(sample, lowState, 10.5f)
+            }
+        }
+        return (sample * (1f - wet) + processed * wet).coerceIn(-1f, 1f)
+    }
+}
+
+/**
+ * Media3 AudioProcessor executing real-time Audio Extensions (Mastering, Spatial Reverb/Delay,
+ * Podcast/Dialogue Pro, Manual Bass Boost, Compressor, Reverb Send, and Stereo Width).
+ */
+@UnstableApi
+class AudioExtensionAudioProcessor(
+    private val settings: AudioSettings
+) : BaseAudioProcessor() {
+
+    private var lowState = FloatArray(2)
+    private var hpState = FloatArray(2)
+    private var delayBuffer = FloatArray(1)
+    private var delayWritePos = 0
+    private var delayFrames = 1
+
+    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
+        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
+            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        }
+        val ch = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val sr = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        lowState = FloatArray(ch)
+        hpState = FloatArray(ch)
+        val delaySec = when (settings.audioExtension) {
+            AudioExtensionPreset.CATHEDRAL_REVERB -> 0.26f
+            AudioExtensionPreset.SLAPBACK_DELAY -> 0.095f
+            AudioExtensionPreset.STUDIO_ROOM -> 0.042f
+            else -> if (settings.reverbMix > 0.02f) 0.14f else 0.04f
+        }
+        delayFrames = (sr * delaySec).toInt().coerceAtLeast(64)
+        delayBuffer = FloatArray(delayFrames * ch)
+        delayWritePos = 0
+        return inputAudioFormat
+    }
+
+    override fun onFlush() {
+        lowState.fill(0f)
+        hpState.fill(0f)
+        delayBuffer.fill(0f)
+        delayWritePos = 0
+    }
+
+    override fun onReset() {
+        onFlush()
+    }
+
+    override fun queueInput(inputBuffer: ByteBuffer) {
+        val remaining = inputBuffer.remaining()
+        if (remaining <= 0) return
+
+        val channels = inputAudioFormat.channelCount.coerceAtLeast(1)
+        val bytesPerFrame = channels * 2
+        val frameCount = remaining / bytesPerFrame
+        val out = replaceOutputBuffer(remaining)
+        val frameSamples = FloatArray(channels)
+
+        val effectiveWidth = if (settings.audioExtension == AudioExtensionPreset.STEREO_WIDENER) {
+            maxOf(settings.stereoWidth, 1f + 0.75f * settings.extensionIntensity)
+        } else {
+            settings.stereoWidth
+        }
+
+        val feedback = when (settings.audioExtension) {
+            AudioExtensionPreset.CATHEDRAL_REVERB -> 0.48f
+            AudioExtensionPreset.STUDIO_ROOM -> 0.26f
+            AudioExtensionPreset.SLAPBACK_DELAY -> 0.22f
+            else -> 0.34f * settings.reverbMix.coerceIn(0f, 1f)
+        }
+
+        for (f in 0 until frameCount) {
+            for (c in 0 until channels) {
+                val raw = inputBuffer.short.toFloat() / 32768f
+                val bufIdx = (delayWritePos * channels + c).coerceIn(0, delayBuffer.lastIndex)
+                val delayed = delayBuffer[bufIdx]
+
+                // 1-pole low-pass (~220Hz) and high-pass (~95Hz) state trackers
+                lowState[c] += 0.045f * (raw - lowState[c])
+                hpState[c] += 0.015f * (raw - hpState[c])
+
+                var s = AudioExtensionDspMath.applyExtensionPresetSample(
+                    preset = settings.audioExtension,
+                    sample = raw,
+                    intensity = settings.extensionIntensity,
+                    lowState = lowState[c],
+                    highPassState = hpState[c],
+                    delaySample = delayed
+                )
+                if (settings.bassBoostDb > 0.1f) {
+                    s = AudioExtensionDspMath.applyBassBoost(s, lowState[c], settings.bassBoostDb)
+                }
+                if (settings.compressorAmount > 0.02f) {
+                    s = AudioExtensionDspMath.applyCompressor(s, settings.compressorAmount)
+                }
+                if (settings.reverbMix > 0.02f &&
+                    settings.audioExtension != AudioExtensionPreset.CATHEDRAL_REVERB &&
+                    settings.audioExtension != AudioExtensionPreset.STUDIO_ROOM
+                ) {
+                    val rm = settings.reverbMix.coerceIn(0f, 1f)
+                    s = (s * (1f - rm * 0.3f) + delayed * (rm * 0.55f)).coerceIn(-1f, 1f)
+                }
+
+                delayBuffer[bufIdx] = (raw + delayed * feedback).coerceIn(-1f, 1f)
+                frameSamples[c] = s
+            }
+
+            if (channels >= 2 && abs(effectiveWidth - 1f) > 0.02f) {
+                val (l, r) = AudioExtensionDspMath.applyStereoWidth(
+                    frameSamples[0],
+                    frameSamples[1],
+                    effectiveWidth
+                )
+                frameSamples[0] = l
+                frameSamples[1] = r
+            }
+
+            for (c in 0 until channels) {
+                val outShort = (frameSamples[c] * 32767f).toInt()
+                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                    .toShort()
+                out.putShort(outShort)
+            }
+            delayWritePos = (delayWritePos + 1) % delayFrames.coerceAtLeast(1)
         }
         out.flip()
     }

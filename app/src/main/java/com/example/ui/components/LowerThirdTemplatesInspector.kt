@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.media.FontResolver
+import com.example.model.FeatureHelpTopic
 import com.example.model.LowerThirdTemplate
 import com.example.model.StudioFont
 import com.example.ui.theme.BorderHairline
@@ -62,7 +63,8 @@ fun LowerThirdTemplatesInspector(
         ) {
             InspectorHeader(
                 title = "Animated Lower Thirds & Titles",
-                onClose = onClose
+                onClose = onClose,
+                helpTopic = FeatureHelpTopic.LOWER_THIRDS
             )
 
             val rows = remember { LowerThirdTemplate.entries.chunked(2) }

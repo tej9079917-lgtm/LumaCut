@@ -32,7 +32,12 @@ enum class AspectRatio(
     }
 }
 
-enum class FilterPreset(val displayName: String, val swatchHex: Long) {
+enum class FilterPreset(
+    val displayName: String,
+    val swatchHex: Long,
+    val requiredPackId: String? = null
+) {
+    // Built-in cinema looks
     ORIGINAL("Original", 0xFF334155),
     NOIR("Noir", 0xFF475569),
     TEAL_ORANGE("Teal & Amber", 0xFF0E7490),
@@ -41,35 +46,116 @@ enum class FilterPreset(val displayName: String, val swatchHex: Long) {
     CRISP_VIVID("Vivid", 0xFF2563EB),
     MIDNIGHT_COOL("Midnight", 0xFF1D4ED8),
     GOLDEN_HOUR("Golden", 0xFFD97706),
-    MATTE_FILM("Matte", 0xFF6B7280)
+    MATTE_FILM("Matte", 0xFF6B7280),
+
+    // Add-On Pack: 35mm Film Stock LUTs
+    KODAK_VISION3("Vision3 500T", 0xFFC2410C, "pack_filter_film_stock"),
+    FUJI_VELVIA("Fuji Velvia", 0xFF059669, "pack_filter_film_stock"),
+    ANALOG_16MM("Analog 16mm", 0xFFA16207, "pack_filter_film_stock"),
+    BLEACH_BYPASS("Bleach Bypass", 0xFF64748B, "pack_filter_film_stock"),
+    SEPIA_NOIR("Sepia Noir", 0xFF78350F, "pack_filter_film_stock"),
+
+    // Add-On Pack: Neon & Nightlife LUTs
+    CYBERPUNK_NEON("Cyberpunk", 0xFF06B6D4, "pack_filter_neon_cyber"),
+    TOKYO_NIGHT("Tokyo Night", 0xFF4338CA, "pack_filter_neon_cyber"),
+    VAPORWAVE("Vaporwave", 0xFFC026D3, "pack_filter_neon_cyber"),
+    ELECTRIC_TEAL("Electric Teal", 0xFF0D9488, "pack_filter_neon_cyber"),
+    HYPER_MAGENTA("Hyper Magenta", 0xFFDB2777, "pack_filter_neon_cyber"),
+
+    // Add-On Pack: Creator & Travel Looks
+    NORDIC_MATTE("Nordic Matte", 0xFF475569, "pack_filter_travel_creator"),
+    BOLLYWOOD_GOLD("Bollywood Gold", 0xFFEAB308, "pack_filter_travel_creator"),
+    DESERT_CINEMA("Desert Cinema", 0xFFEA580C, "pack_filter_travel_creator"),
+    EMERALD_FOREST("Emerald Forest", 0xFF047857, "pack_filter_travel_creator"),
+    PASTEL_DREAM("Pastel Dream", 0xFFF472B6, "pack_filter_travel_creator")
 }
 
 enum class TransitionCategory(val label: String) {
     ALL("All"),
-    FADE("Fade & Dissolve"),
+    FADE("Fade"),
     WIPE("Wipe"),
-    MOTION("Motion"),
-    FX("Cinema FX")
+    SLIDE("Slide"),
+    ZOOM("Zoom"),
+    SPIN_3D("3D & Spin"),
+    FX("Cinema FX"),
+    GLITCH("Glitch"),
+    SHAPE("Shapes")
 }
 
 enum class TransitionType(
     val displayName: String,
-    val category: TransitionCategory
+    val category: TransitionCategory,
+    val requiredPackId: String? = null
 ) {
+    // Fade & Dissolve (8)
     NONE("Cut", TransitionCategory.FADE),
-    CROSSFADE("Dissolve", TransitionCategory.FADE),
-    DIP_TO_BLACK("Fade Black", TransitionCategory.FADE),
-    DIP_TO_WHITE("Fade White", TransitionCategory.FADE),
+    CROSSFADE("Cross Dissolve", TransitionCategory.FADE),
+    DIP_TO_BLACK("Dip Black", TransitionCategory.FADE),
+    DIP_TO_WHITE("Dip White", TransitionCategory.FADE),
+    CROSS_DISSOLVE_WARM("Warm Dissolve", TransitionCategory.FADE),
+    DIP_TO_GOLD("Dip Gold", TransitionCategory.FADE),
+    LUMA_FADE("Luma Fade", TransitionCategory.FADE, "pack_trans_cinema_light"),
+    FLASH_STROBE("Flash Strobe", TransitionCategory.FADE, "pack_trans_cinema_light"),
+
+    // Wipe (10)
     WIPE_RIGHT("Wipe Right", TransitionCategory.WIPE),
     WIPE_LEFT("Wipe Left", TransitionCategory.WIPE),
-    SLIDE_LEFT("Slide Left", TransitionCategory.MOTION),
-    SLIDE_RIGHT("Slide Right", TransitionCategory.MOTION),
-    ZOOM_IN("Zoom In", TransitionCategory.MOTION),
+    WIPE_UP("Wipe Up", TransitionCategory.WIPE),
+    WIPE_DOWN("Wipe Down", TransitionCategory.WIPE),
+    WIPE_DIAGONAL_TL("Diag Wipe TL", TransitionCategory.WIPE),
+    WIPE_DIAGONAL_BR("Diag Wipe BR", TransitionCategory.WIPE),
+    BARN_DOOR_OPEN("Barn Open", TransitionCategory.WIPE),
+    BARN_DOOR_CLOSE("Barn Close", TransitionCategory.WIPE),
+    SPLIT_VERTICAL("Split Vert", TransitionCategory.WIPE),
+    SPLIT_HORIZONTAL("Split Horiz", TransitionCategory.WIPE),
+
+    // Slide & Push (8)
+    SLIDE_LEFT("Slide Left", TransitionCategory.SLIDE),
+    SLIDE_RIGHT("Slide Right", TransitionCategory.SLIDE),
+    SLIDE_UP("Slide Up", TransitionCategory.SLIDE),
+    SLIDE_DOWN("Slide Down", TransitionCategory.SLIDE),
+    PUSH_LEFT("Push Left", TransitionCategory.SLIDE),
+    PUSH_RIGHT("Push Right", TransitionCategory.SLIDE),
+    PUSH_UP("Push Up", TransitionCategory.SLIDE),
+    PUSH_DOWN("Push Down", TransitionCategory.SLIDE),
+
+    // Zoom (5)
+    ZOOM_IN("Zoom In", TransitionCategory.ZOOM),
+    ZOOM_OUT("Zoom Out", TransitionCategory.ZOOM),
+    ZOOM_PUNCH("Zoom Punch", TransitionCategory.ZOOM),
+    ZOOM_ROTATE_IN("Zoom Twist In", TransitionCategory.ZOOM),
+    ZOOM_ROTATE_OUT("Zoom Twist Out", TransitionCategory.ZOOM),
+
+    // 3D & Spin (6 - Add-On Pack)
+    WHIRL_SPIN_CW("Spin CW", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+    WHIRL_SPIN_CCW("Spin CCW", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+    FLIP_HORIZONTAL("Flip Horiz", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+    FLIP_VERTICAL("Flip Vert", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+    CUBE_ROTATE("3D Cube", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+    PAGE_CURL("Page Curl", TransitionCategory.SPIN_3D, "pack_trans_3d_spin"),
+
+    // Cinema FX & Light (8)
     DIRECTIONAL_BLUR("Dir. Blur", TransitionCategory.FX),
     WHIP_PAN("Whip Pan", TransitionCategory.FX),
-    GLITCH("Glitch RGB", TransitionCategory.FX),
+    WHIP_PAN_UP("Whip Up", TransitionCategory.FX, "pack_trans_cinema_light"),
     FILM_BURN("Film Burn", TransitionCategory.FX),
-    LIGHT_LEAK("Light Leak", TransitionCategory.FX)
+    LIGHT_LEAK("Light Leak", TransitionCategory.FX),
+    PRISM_FLARE("Prism Flare", TransitionCategory.FX, "pack_trans_cinema_light"),
+    ANAMORPHIC_STREAK("Anamorphic", TransitionCategory.FX, "pack_trans_cinema_light"),
+    CROSS_BLUR("Cross Blur", TransitionCategory.FX, "pack_trans_cinema_light"),
+
+    // Glitch & Cyber (5)
+    GLITCH("Glitch RGB", TransitionCategory.GLITCH),
+    VHS_STATIC("VHS Static", TransitionCategory.GLITCH, "pack_trans_glitch_shape"),
+    RGB_SPLIT("RGB Split", TransitionCategory.GLITCH, "pack_trans_glitch_shape"),
+    PIXEL_MELT("Pixel Melt", TransitionCategory.GLITCH, "pack_trans_glitch_shape"),
+    CYBER_SCANLINE("Scanline", TransitionCategory.GLITCH, "pack_trans_glitch_shape"),
+
+    // Shape & Iris Wipes (4)
+    IRIS_CIRCLE("Iris Circle", TransitionCategory.SHAPE),
+    DIAMOND_WIPE("Diamond Wipe", TransitionCategory.SHAPE, "pack_trans_glitch_shape"),
+    HEART_WIPE("Heart Wipe", TransitionCategory.SHAPE, "pack_trans_glitch_shape"),
+    STARBURST_WIPE("Starburst", TransitionCategory.SHAPE, "pack_trans_glitch_shape")
 }
 
 enum class SafeZoneOverlay(val label: String) {
@@ -443,6 +529,37 @@ data class PanZoomSpec(
     val linked: Boolean = false         // When true, start and end framing stay locked together
 )
 
+enum class AudioExtensionPreset(
+    val displayName: String,
+    val subtitle: String,
+    val requiredPackId: String? = null
+) {
+    // Built-in audio extensions
+    NONE("Off", "Clean direct signal"),
+    VOCAL_ENHANCER("Vocal Boost", "Presence & clarity"),
+    BASS_BOOST("Bass Punch", "Warm low-end lift"),
+
+    // Add-On Pack: Studio Mastering Extensions
+    VOCAL_COMPRESSOR("Vocal Comp", "Smooth 4:1 dynamics", "pack_audio_mastering"),
+    DE_ESSER("De-Esser", "Tames harsh S/T peaks", "pack_audio_mastering"),
+    BASS_EXCITER("Bass Exciter", "Harmonic sub punch", "pack_audio_mastering"),
+    STEREO_WIDENER("Stereo Wide", "Expanded M/S soundstage", "pack_audio_mastering"),
+    BROADCAST_LIMITER("Limiter", "Loudness ceiling -1 dB", "pack_audio_mastering"),
+
+    // Add-On Pack: Spatial & Lo-Fi Audio FX
+    CATHEDRAL_REVERB("Cathedral", "Lush cinematic hall", "pack_audio_spatial"),
+    STUDIO_ROOM("Studio Room", "Tight acoustic room", "pack_audio_spatial"),
+    SLAPBACK_DELAY("Slapback", "Retro 95ms echo", "pack_audio_spatial"),
+    LOFI_VINYL("Lo-Fi Vinyl", "Warm tape saturation", "pack_audio_spatial"),
+    TELEPHONE_BANDPASS("Telephone", "300Hz-3kHz comms FX", "pack_audio_spatial"),
+
+    // Add-On Pack: Podcast & Cinema Dialogue Pro
+    DIALOGUE_PRO("Dialogue Pro", "Crisp cinema voice", "pack_audio_podcast_pro"),
+    PODCAST_WARM("Podcast Warm", "Broadcast radio body", "pack_audio_podcast_pro"),
+    DE_PLOSIVE("De-Plosive", "Cuts P/B mic pops", "pack_audio_podcast_pro"),
+    CINEMA_SUB_BASS("Cinema Sub", "Deep trailer rumble", "pack_audio_podcast_pro")
+}
+
 @JsonClass(generateAdapter = true)
 data class AudioSettings(
     val volume: Float = 1f,       // 0f .. 2f
@@ -457,17 +574,31 @@ data class AudioSettings(
     val noiseGateDb: Float = -60f,        // -60 dB (Off) .. -12 dB
     val autoDuckMusic: Boolean = false,   // Duck background music when voice tracks peak
     val denoiseStrength: Float = 0f,      // 0f .. 1f broadband spectral & rumble denoise
-    val voiceEffect: VoiceEffectPreset = VoiceEffectPreset.NONE
+    val voiceEffect: VoiceEffectPreset = VoiceEffectPreset.NONE,
+    val audioExtension: AudioExtensionPreset = AudioExtensionPreset.NONE,
+    val extensionIntensity: Float = 0.7f, // 0f .. 1f wet/dry intensity for audioExtension
+    val reverbMix: Float = 0f,            // 0f .. 1f manual room reverb send
+    val bassBoostDb: Float = 0f,          // 0f .. 12f dB extra sub-bass shelf
+    val compressorAmount: Float = 0f,     // 0f .. 1f dynamic range compressor
+    val stereoWidth: Float = 1f           // 0f (mono) .. 1f (natural) .. 2f (wide)
 ) {
     val hasActiveEq: Boolean
         get() = abs(eqLowDb) > 0.1f || abs(eqMidDb) > 0.1f || abs(eqHighDb) > 0.1f
+
+    val hasActiveAudioExtension: Boolean
+        get() = audioExtension != AudioExtensionPreset.NONE ||
+            reverbMix > 0.02f ||
+            bassBoostDb > 0.2f ||
+            compressorAmount > 0.02f ||
+            abs(stereoWidth - 1f) > 0.03f
 
     val hasActiveDsp: Boolean
         get() = hasActiveEq ||
             voiceIsolation ||
             noiseGateDb > -58f ||
             denoiseStrength > 0.02f ||
-            voiceEffect != VoiceEffectPreset.NONE
+            voiceEffect != VoiceEffectPreset.NONE ||
+            hasActiveAudioExtension
 }
 
 enum class KeyframeEasing(val displayName: String) {

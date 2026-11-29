@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.ClipTransform
+import com.example.model.FeatureHelpTopic
 import com.example.model.MaskSettings
 import com.example.model.MaskShape
 import com.example.ui.theme.ActiveRail
@@ -89,6 +90,7 @@ fun MaskAndTransformInspector(
             InspectorHeader(
                 title = "Mask & Transform • $targetLabel",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.MASK_TRANSFORM,
                 trailingAction = {
                     if (mask.shape != MaskShape.NONE) {
                         TextButton(

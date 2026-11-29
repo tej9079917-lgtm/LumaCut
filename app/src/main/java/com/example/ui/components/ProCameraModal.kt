@@ -89,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.model.FeatureHelpTopic
 import com.example.model.FilterPreset
 import com.example.model.formatTimecode
 import com.example.ui.theme.ActiveRail
@@ -429,7 +430,7 @@ fun ProCameraModal(
                     FilterPreset.MIDNIGHT_COOL -> Color(0xFF1E3A8A).copy(alpha = 0.28f)
                     FilterPreset.GOLDEN_HOUR -> Color(0xFFF59E0B).copy(alpha = 0.24f)
                     FilterPreset.MATTE_FILM -> Color(0xFF6B7280).copy(alpha = 0.22f)
-                    else -> Color.Transparent
+                    else -> Color(selectedLut.swatchHex).copy(alpha = 0.22f)
                 }
                 Box(modifier = Modifier.fillMaxSize().background(lutOverlay))
             }
@@ -523,6 +524,8 @@ fun ProCameraModal(
                     ) {
                         Icon(Icons.Default.Close, contentDescription = "Close Pro Camera", tint = ChalkWhite)
                     }
+                    FeatureHelpButton(topic = FeatureHelpTopic.PRO_CAMERA, compact = true)
+                    Spacer(modifier = Modifier.width(4.dp))
 
                     // Live Cinema Readout Badges (FPS, Shutter, ISO, WB)
                     Row(

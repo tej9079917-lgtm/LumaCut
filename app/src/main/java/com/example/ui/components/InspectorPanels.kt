@@ -31,7 +31,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FontDownload
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -66,13 +68,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.AddOnCategory
+import com.example.data.AddOnPackCatalog
+import com.example.data.TextStyleAddOnPreset
 import com.example.media.CinemaSfxPreset
 import com.example.media.FontResolver
 import com.example.model.AspectRatio
+import com.example.model.AudioExtensionPreset
 import com.example.model.AudioSettings
 import com.example.model.CanvasBackdrop
 import com.example.model.CanvasBackdropMode
 import com.example.model.CanvasGradientPreset
+import com.example.model.FeatureHelpTopic
 import com.example.model.FilterPreset
 import com.example.model.OverlayBlendMode
 import com.example.model.OverlayLayer
@@ -97,6 +104,7 @@ import kotlin.math.roundToInt
 fun InspectorHeader(
     title: String,
     onClose: () -> Unit,
+    helpTopic: FeatureHelpTopic? = null,
     trailingAction: @Composable (() -> Unit)? = null
 ) {
     Row(
@@ -109,8 +117,14 @@ fun InspectorHeader(
             text = title,
             style = MaterialTheme.typography.titleSmall,
             color = ChalkWhite,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (helpTopic != null) {
+            FeatureHelpButton(topic = helpTopic)
+            Spacer(modifier = Modifier.width(4.dp))
+        }
         trailingAction?.invoke()
         IconButton(
             onClick = onClose,
@@ -130,6 +144,8 @@ fun InspectorHeader(
 fun FilterInspector(
     currentPreset: FilterPreset,
     intensity: Float,
+    installedPackIds: Set<String> = emptySet(),
+    onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onSelectFilter: (FilterPreset, Float) -> Unit,
     onApplyAll: () -> Unit,
     onClose: () -> Unit
@@ -139,11 +155,22 @@ fun FilterInspector(
             InspectorHeader(
                 title = "Cinema Filters",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.FILTERS,
                 trailingAction = {
-                    TextButton(onClick = onApplyAll) {
-                        Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Apply All", style = MaterialTheme.typography.labelMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { onOpenAddOnStore(AddOnCategory.FILTERS) },
+                            modifier = Modifier.testTag("filter_open_addons_button")
+                        ) {
+                            Icon(Icons.Default.Extension, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Packs", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = onApplyAll) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Apply All", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             )
@@ -156,12 +183,19 @@ fun FilterInspector(
             ) {
                 FilterPreset.entries.forEach { preset ->
                     val selected = preset == currentPreset
+                    val isLocked = preset.requiredPackId != null && preset.requiredPackId !in installedPackIds
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .width(64.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { onSelectFilter(preset, intensity) }
+                            .clickable {
+                                if (isLocked) {
+                                    onOpenAddOnStore(AddOnCategory.FILTERS)
+                                } else {
+                                    onSelectFilter(preset, intensity)
+                                }
+                            }
                             .padding(vertical = 2.dp)
                             .testTag("filter_${preset.name.lowercase()}")
                     ) {
@@ -171,7 +205,10 @@ fun FilterInspector(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     Brush.linearGradient(
-                                        listOf(Color(preset.swatchHex), ObsidianBg)
+                                        listOf(
+                                            Color(preset.swatchHex).copy(alpha = if (isLocked) 0.45f else 1f),
+                                            ObsidianBg
+                                        )
                                     )
                                 )
                                 .border(
@@ -181,13 +218,23 @@ fun FilterInspector(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (selected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Selected",
-                                    tint = CinemaAmber,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            when {
+                                isLocked -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Lock,
+                                        contentDescription = "Download add-on pack",
+                                        tint = ChalkWhite.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                selected -> {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = CinemaAmber,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.height(4.dp))
@@ -222,6 +269,8 @@ fun AudioMixerInspector(
     isRecordingVoiceover: Boolean = false,
     voiceoverLevel: Float = 0f,
     voiceoverElapsedMs: Long = 0L,
+    installedPackIds: Set<String> = emptySet(),
+    onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onToggleVoiceoverRecording: () -> Unit = {},
     onExtractAudio: () -> Unit = {},
     onPreviewSfx: (CinemaSfxPreset) -> Unit = {},
@@ -233,13 +282,14 @@ fun AudioMixerInspector(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 310.dp)
+                .heightIn(max = 320.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 10.dp)
         ) {
             InspectorHeader(
                 title = "Fairlight • $trackLabel",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.AUDIO_MIXER,
                 trailingAction = {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -557,6 +607,174 @@ fun AudioMixerInspector(
                 }
             }
 
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Audio Extensions & Mastering DSP Plugins
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "Audio Extensions (${settings.audioExtension.displayName})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaAmber,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                FeatureHelpButton(
+                    topic = FeatureHelpTopic.AUDIO_EXTENSIONS,
+                    compact = true
+                )
+                if (settings.hasActiveAudioExtension) {
+                    Text(
+                        text = "Reset",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(ActiveRail)
+                            .clickable {
+                                onChange(
+                                    settings.copy(
+                                        audioExtension = AudioExtensionPreset.NONE,
+                                        extensionIntensity = 0.65f,
+                                        reverbMix = 0f,
+                                        bassBoostDb = 0f,
+                                        compressorAmount = 0f,
+                                        stereoWidth = 1f
+                                    )
+                                )
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                            .testTag("audio_ext_reset_button")
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AmberContainer)
+                        .border(1.dp, CinemaAmber, RoundedCornerShape(6.dp))
+                        .clickable { onOpenAddOnStore(AddOnCategory.AUDIO_EXTENSIONS) }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("audio_ext_get_packs_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Extension,
+                        contentDescription = null,
+                        tint = CinemaAmber,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text("Get Packs", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                AudioExtensionPreset.entries.forEach { ext ->
+                    val picked = settings.audioExtension == ext
+                    val isLocked = ext.requiredPackId != null && ext.requiredPackId !in installedPackIds
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (picked) AmberContainer else ObsidianBg)
+                            .border(
+                                width = if (picked) 1.5.dp else 1.dp,
+                                color = if (picked) CinemaAmber else BorderHairline,
+                                shape = RoundedCornerShape(9.dp)
+                            )
+                            .clickable {
+                                if (isLocked) {
+                                    onOpenAddOnStore(AddOnCategory.AUDIO_EXTENSIONS)
+                                } else {
+                                    onChange(settings.copy(audioExtension = ext))
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("audio_ext_${ext.name.lowercase()}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isLocked) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Requires add-on pack",
+                                    tint = SilverMuted,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = ext.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = when {
+                                    picked -> CinemaAmber
+                                    isLocked -> SilverMuted
+                                    else -> ChalkWhite
+                                }
+                            )
+                        }
+                        Text(
+                            text = if (isLocked) "Add-On • ${ext.subtitle}" else ext.subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                    }
+                }
+            }
+            if (settings.audioExtension != AudioExtensionPreset.NONE) {
+                StudioSliderRow(
+                    label = "Ext. Mix",
+                    valueText = "${(settings.extensionIntensity * 100).roundToInt()}%",
+                    value = settings.extensionIntensity,
+                    range = 0f..1f,
+                    onValueChange = { onChange(settings.copy(extensionIntensity = it)) },
+                    testTag = "slider_audio_ext_intensity"
+                )
+            }
+            StudioSliderRow(
+                label = "Bass Boost",
+                valueText = if (settings.bassBoostDb <= 0.1f) "Off" else "+${settings.bassBoostDb.roundToInt()}dB",
+                value = settings.bassBoostDb,
+                range = 0f..12f,
+                onValueChange = { onChange(settings.copy(bassBoostDb = it)) },
+                testTag = "slider_audio_bass_boost"
+            )
+            StudioSliderRow(
+                label = "Compressor",
+                valueText = if (settings.compressorAmount <= 0.02f) "Off" else "${(settings.compressorAmount * 100).roundToInt()}%",
+                value = settings.compressorAmount,
+                range = 0f..1f,
+                onValueChange = { onChange(settings.copy(compressorAmount = it)) },
+                testTag = "slider_audio_compressor"
+            )
+            StudioSliderRow(
+                label = "Reverb",
+                valueText = if (settings.reverbMix <= 0.02f) "Off" else "${(settings.reverbMix * 100).roundToInt()}%",
+                value = settings.reverbMix,
+                range = 0f..1f,
+                onValueChange = { onChange(settings.copy(reverbMix = it)) },
+                testTag = "slider_audio_reverb"
+            )
+            StudioSliderRow(
+                label = "Stereo Width",
+                valueText = "${(settings.stereoWidth * 100).roundToInt()}%",
+                value = settings.stereoWidth,
+                range = 0f..2f,
+                onValueChange = { onChange(settings.copy(stereoWidth = it)) },
+                testTag = "slider_audio_stereo_width"
+            )
+
             Spacer(modifier = Modifier.height(6.dp))
 
             // Offline Cinema SFX Library (Tap play to audition, tap + to drop at playhead)
@@ -626,6 +844,9 @@ fun AudioMixerInspector(
 fun TextStyleInspector(
     overlay: OverlayLayer,
     availableFonts: List<StudioFont>,
+    installedPackIds: Set<String> = emptySet(),
+    onApplyStylePreset: (TextStyleAddOnPreset) -> Unit = {},
+    onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onUpdate: ((OverlayLayer) -> OverlayLayer) -> Unit,
     onReplayTextMotion: () -> Unit,
     onImportFont: () -> Unit,
@@ -646,6 +867,7 @@ fun TextStyleInspector(
             InspectorHeader(
                 title = "Text Layer • Z${overlay.zIndex}",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.TEXT_TITLES,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { onMoveLayerZ(false) }, modifier = Modifier.size(34.dp)) {
@@ -757,6 +979,78 @@ fun TextStyleInspector(
                         .padding(horizontal = 14.dp)
                         .testTag("text_overlay_input")
                 )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // One-Tap Text Style Presets + Add-On Packs
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(AmberContainer)
+                            .border(1.dp, CinemaAmber, RoundedCornerShape(8.dp))
+                            .clickable { onOpenAddOnStore(AddOnCategory.TEXT_STYLES) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .testTag("text_styles_addons_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Extension,
+                            contentDescription = null,
+                            tint = CinemaAmber,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text("More Styles", style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
+                    }
+                    AddOnPackCatalog.allTextStyles.forEach { preset ->
+                        val isLocked = preset.packId != null && preset.packId !in installedPackIds
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (preset.hasBackground) Color(preset.backgroundColorArgb) else ObsidianBg
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isLocked) BorderHairline else Color(preset.textColorArgb).copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    if (isLocked) {
+                                        onOpenAddOnStore(AddOnCategory.TEXT_STYLES)
+                                    } else {
+                                        onApplyStylePreset(preset)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("text_style_preset_${preset.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isLocked) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked add-on text style",
+                                    tint = SilverMuted,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                            Text(
+                                text = preset.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isLocked) SilverMuted else Color(preset.textColorArgb)
+                            )
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -885,6 +1179,7 @@ fun ImageOverlayInspector(
             InspectorHeader(
                 title = "PNG / Image Layer • Z${overlay.zIndex}",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.MASK_TRANSFORM,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = { onMoveLayerZ(false) }, modifier = Modifier.size(34.dp)) {
@@ -968,7 +1263,11 @@ fun CanvasAspectInspector(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 14.dp)
         ) {
-            InspectorHeader(title = "Canvas, Backdrop & Safe Zones", onClose = onClose)
+            InspectorHeader(
+                title = "Canvas, Backdrop & Safe Zones",
+                onClose = onClose,
+                helpTopic = FeatureHelpTopic.CANVAS_ASPECT
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1149,6 +1448,7 @@ fun FontLibraryInspector(
             InspectorHeader(
                 title = "Studio Fonts (${fonts.size})",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.TEXT_TITLES,
                 trailingAction = {
                     FilledTonalButton(
                         onClick = onImportFont,

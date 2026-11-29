@@ -121,6 +121,8 @@ fun EditHistoryBottomSheet(
                         color = SilverMuted
                     )
                 }
+                FeatureHelpButton(topic = com.example.model.FeatureHelpTopic.UNDO_REDO)
+                Spacer(modifier = Modifier.width(6.dp))
                 if (history.totalCount > 0) {
                     TextButton(
                         onClick = onClearHistory,

@@ -32,3 +32,13 @@ val TrackAudioBg = Color(0xFF4C0519)
 val TrackFxViolet = Color(0xFF8B5CF6)
 val TrackFxBg = Color(0xFF2E1065)
 val TransitionGold = Color(0xFFFDE68A)
+
+// Semantic aliases for Studio modal/overlay components
+val StudioObsidian = ObsidianBg
+val StudioCard = InspectorCharcoal
+val StudioBorder = BorderHairline
+val StudioInk = ChalkWhite
+val StudioMuted = SilverMuted
+val StudioRose = TrackAudioRose
+val StudioTeal = TrackOverlayEmerald
+

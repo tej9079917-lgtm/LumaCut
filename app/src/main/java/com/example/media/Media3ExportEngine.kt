@@ -384,22 +384,14 @@ class Media3ExportEngine(private val context: Context) {
             }
 
             // 2. Apply preset filter + primary color grading + fade/flare/glitch transitions + keyframe opacity via RgbMatrix
-            val colorTransitionTypes = setOf(
-                TransitionType.CROSSFADE,
-                TransitionType.DIP_TO_BLACK,
-                TransitionType.DIP_TO_WHITE,
-                TransitionType.FILM_BURN,
-                TransitionType.LIGHT_LEAK,
-                TransitionType.GLITCH,
-                TransitionType.DIRECTIONAL_BLUR,
-                TransitionType.WHIP_PAN
-            )
             val hasOpacityAnim = clip.baseTransform.opacity < 0.995f || clip.keyframes.any { it.opacity < 0.995f }
+            val inType = incomingTransition?.type ?: TransitionType.NONE
+            val outType = outgoingTransition?.type ?: TransitionType.NONE
             val needsColorOrFade = clip.filterPreset != FilterPreset.ORIGINAL ||
                 !clip.colorAdjustments.isDefault ||
                 hasOpacityAnim ||
-                incomingTransition?.type in colorTransitionTypes ||
-                outgoingTransition?.type in colorTransitionTypes
+                isColorTransition(inType) ||
+                isColorTransition(outType)
 
             if (needsColorOrFade) {
                 val primaryOnly = clip.colorAdjustments.copy(
@@ -423,9 +415,9 @@ class Media3ExportEngine(private val context: Context) {
                         clip = clip,
                         baseGl4x4 = baseGl4x4,
                         clipDurationUs = clip.durationMs * 1000L,
-                        incomingType = incomingTransition?.type ?: TransitionType.NONE,
+                        incomingType = inType,
                         incomingDurUs = ((incomingTransition?.durationMs ?: 0L) / 2L) * 1000L,
-                        outgoingType = outgoingTransition?.type ?: TransitionType.NONE,
+                        outgoingType = outType,
                         outgoingDurUs = ((outgoingTransition?.durationMs ?: 0L) / 2L) * 1000L
                     )
                 )
@@ -437,33 +429,19 @@ class Media3ExportEngine(private val context: Context) {
             }
 
             // 3. Geometric & Cinema FX transition motion (incoming & outgoing seams)
-            val motionTransitionTypes = setOf(
-                TransitionType.SLIDE_LEFT,
-                TransitionType.SLIDE_RIGHT,
-                TransitionType.ZOOM_IN,
-                TransitionType.WIPE_RIGHT,
-                TransitionType.WIPE_LEFT,
-                TransitionType.DIRECTIONAL_BLUR,
-                TransitionType.WHIP_PAN,
-                TransitionType.GLITCH,
-                TransitionType.FILM_BURN,
-                TransitionType.LIGHT_LEAK
-            )
-            val inMotionType = incomingTransition?.type ?: TransitionType.NONE
-            val outMotionType = outgoingTransition?.type ?: TransitionType.NONE
-            if (inMotionType in motionTransitionTypes || outMotionType in motionTransitionTypes) {
-                val inHalfUs = if (inMotionType in motionTransitionTypes) {
+            if (isMotionTransition(inType) || isMotionTransition(outType)) {
+                val inHalfUs = if (isMotionTransition(inType)) {
                     ((incomingTransition?.durationMs ?: 600L) / 2L).coerceAtLeast(150L) * 1000L
                 } else 0L
-                val outHalfUs = if (outMotionType in motionTransitionTypes) {
+                val outHalfUs = if (isMotionTransition(outType)) {
                     ((outgoingTransition?.durationMs ?: 600L) / 2L).coerceAtLeast(150L) * 1000L
                 } else 0L
                 videoEffects.add(
                     createMotionTransitionEffect(
                         clipDurationUs = clip.durationMs * 1000L,
-                        incomingType = inMotionType,
+                        incomingType = inType,
                         incomingDurUs = inHalfUs,
-                        outgoingType = outMotionType,
+                        outgoingType = outType,
                         outgoingDurUs = outHalfUs
                     )
                 )
@@ -564,6 +542,9 @@ class Media3ExportEngine(private val context: Context) {
                 }
                 if (clip.audio.voiceEffect != VoiceEffectPreset.NONE) {
                     audioProcessors.add(VoiceEffectAudioProcessor(clip.audio.voiceEffect))
+                }
+                if (clip.audio.hasActiveAudioExtension) {
+                    audioProcessors.add(AudioExtensionAudioProcessor(clip.audio))
                 }
                 if (clip.audio.hasActiveEq) {
                     audioProcessors.add(
@@ -703,6 +684,9 @@ class Media3ExportEngine(private val context: Context) {
             if (audioClip.audio.voiceEffect != VoiceEffectPreset.NONE) {
                 processors.add(VoiceEffectAudioProcessor(audioClip.audio.voiceEffect))
             }
+            if (audioClip.audio.hasActiveAudioExtension) {
+                processors.add(AudioExtensionAudioProcessor(audioClip.audio))
+            }
             if (audioClip.audio.hasActiveEq) {
                 processors.add(
                     ThreeBandEqAudioProcessor(
@@ -809,6 +793,17 @@ class Media3ExportEngine(private val context: Context) {
         return compBuilder.build()
     }
 
+    private fun isColorTransition(type: TransitionType): Boolean =
+        type != TransitionType.NONE && (
+            type.category == com.example.model.TransitionCategory.FADE ||
+                type.category == com.example.model.TransitionCategory.FX ||
+                type.category == com.example.model.TransitionCategory.GLITCH ||
+                type.category == com.example.model.TransitionCategory.SHAPE
+            )
+
+    private fun isMotionTransition(type: TransitionType): Boolean =
+        type != TransitionType.NONE && type.category != com.example.model.TransitionCategory.FADE
+
     private fun createMotionTransitionEffect(
         clipDurationUs: Long,
         incomingType: TransitionType,
@@ -822,13 +817,37 @@ class Media3ExportEngine(private val context: Context) {
             val eased = 1f - (1f - t) * (1f - t) * (1f - t)
             val inv = 1f - eased
             when (incomingType) {
-                TransitionType.SLIDE_LEFT -> matrix.postTranslate(inv * 2f, 0f)
-                TransitionType.SLIDE_RIGHT -> matrix.postTranslate(-inv * 2f, 0f)
-                TransitionType.ZOOM_IN -> {
-                    val s = 1.25f - 0.25f * eased
+                TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> matrix.postTranslate(inv * 2f, 0f)
+                TransitionType.SLIDE_RIGHT, TransitionType.PUSH_RIGHT -> matrix.postTranslate(-inv * 2f, 0f)
+                TransitionType.SLIDE_UP, TransitionType.PUSH_UP -> matrix.postTranslate(0f, -inv * 2f)
+                TransitionType.SLIDE_DOWN, TransitionType.PUSH_DOWN -> matrix.postTranslate(0f, inv * 2f)
+                TransitionType.ZOOM_IN, TransitionType.ZOOM_PUNCH -> {
+                    val s = (if (incomingType == TransitionType.ZOOM_PUNCH) 1.45f else 1.25f) - 0.25f * eased
                     matrix.postScale(s, s)
                 }
-                TransitionType.WIPE_RIGHT -> {
+                TransitionType.ZOOM_OUT -> {
+                    val s = 0.72f + 0.28f * eased
+                    matrix.postScale(s, s)
+                }
+                TransitionType.ZOOM_ROTATE_IN -> {
+                    val s = 1.32f - 0.32f * eased
+                    matrix.postScale(s, s)
+                    matrix.postRotate(inv * 28f)
+                }
+                TransitionType.ZOOM_ROTATE_OUT -> {
+                    val s = 0.72f + 0.28f * eased
+                    matrix.postScale(s, s)
+                    matrix.postRotate(-inv * 28f)
+                }
+                TransitionType.WHIRL_SPIN_CW -> matrix.postRotate(inv * 180f)
+                TransitionType.WHIRL_SPIN_CCW -> matrix.postRotate(-inv * 180f)
+                TransitionType.FLIP_HORIZONTAL -> matrix.postScale((0.05f + 0.95f * eased), 1f)
+                TransitionType.FLIP_VERTICAL -> matrix.postScale(1f, (0.05f + 0.95f * eased))
+                TransitionType.CUBE_ROTATE -> {
+                    matrix.postScale(0.55f + 0.45f * eased, 1f)
+                    matrix.postTranslate(inv * 1.4f, 0f)
+                }
+                TransitionType.WIPE_RIGHT, TransitionType.PAGE_CURL -> {
                     val sx = 0.05f + 0.95f * eased
                     matrix.postScale(sx, 1f)
                     matrix.postTranslate(-(1f - sx), 0f)
@@ -838,7 +857,30 @@ class Media3ExportEngine(private val context: Context) {
                     matrix.postScale(sx, 1f)
                     matrix.postTranslate(1f - sx, 0f)
                 }
-                TransitionType.DIRECTIONAL_BLUR -> {
+                TransitionType.WIPE_UP -> {
+                    val sy = 0.05f + 0.95f * eased
+                    matrix.postScale(1f, sy)
+                    matrix.postTranslate(0f, -(1f - sy))
+                }
+                TransitionType.WIPE_DOWN -> {
+                    val sy = 0.05f + 0.95f * eased
+                    matrix.postScale(1f, sy)
+                    matrix.postTranslate(0f, 1f - sy)
+                }
+                TransitionType.WIPE_DIAGONAL_TL,
+                TransitionType.WIPE_DIAGONAL_BR,
+                TransitionType.BARN_DOOR_OPEN,
+                TransitionType.BARN_DOOR_CLOSE,
+                TransitionType.SPLIT_VERTICAL,
+                TransitionType.SPLIT_HORIZONTAL,
+                TransitionType.IRIS_CIRCLE,
+                TransitionType.DIAMOND_WIPE,
+                TransitionType.HEART_WIPE,
+                TransitionType.STARBURST_WIPE -> {
+                    val s = 0.35f + 0.65f * eased
+                    matrix.postScale(s, s)
+                }
+                TransitionType.DIRECTIONAL_BLUR, TransitionType.CROSS_BLUR -> {
                     val sx = 1f + 0.28f * inv
                     matrix.postScale(sx, 1f)
                     matrix.postTranslate(inv * 0.35f, 0f)
@@ -848,13 +890,25 @@ class Media3ExportEngine(private val context: Context) {
                     matrix.postScale(sx, 1f)
                     matrix.postTranslate(inv * 1.65f, 0f)
                 }
-                TransitionType.GLITCH -> {
+                TransitionType.WHIP_PAN_UP -> {
+                    val sy = 1f + 0.32f * inv
+                    matrix.postScale(1f, sy)
+                    matrix.postTranslate(0f, -inv * 1.65f)
+                }
+                TransitionType.GLITCH,
+                TransitionType.VHS_STATIC,
+                TransitionType.RGB_SPLIT,
+                TransitionType.PIXEL_MELT,
+                TransitionType.CYBER_SCANLINE -> {
                     val jitter = sin(t * 36.0).toFloat() * 0.14f * inv
                     val s = 1f + 0.08f * inv
                     matrix.postScale(s, s)
                     matrix.postTranslate(jitter, -jitter * 0.35f)
                 }
-                TransitionType.FILM_BURN, TransitionType.LIGHT_LEAK -> {
+                TransitionType.FILM_BURN,
+                TransitionType.LIGHT_LEAK,
+                TransitionType.PRISM_FLARE,
+                TransitionType.ANAMORPHIC_STREAK -> {
                     val s = 1f + 0.07f * inv
                     matrix.postScale(s, s)
                 }
@@ -863,17 +917,38 @@ class Media3ExportEngine(private val context: Context) {
         } else if (outgoingDurUs > 0L && clipDurationUs > 0L) {
             val remaining = (clipDurationUs - presentationTimeUs).coerceAtLeast(0L)
             if (remaining < outgoingDurUs) {
-                // p goes 0 -> 1 as we approach the cut seam
                 val p = (1f - remaining.toFloat() / outgoingDurUs.toFloat()).coerceIn(0f, 1f)
                 val eased = p * p * p
                 when (outgoingType) {
-                    TransitionType.SLIDE_LEFT -> matrix.postTranslate(-eased * 1.35f, 0f)
-                    TransitionType.SLIDE_RIGHT -> matrix.postTranslate(eased * 1.35f, 0f)
-                    TransitionType.ZOOM_IN -> {
+                    TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> matrix.postTranslate(-eased * 1.35f, 0f)
+                    TransitionType.SLIDE_RIGHT, TransitionType.PUSH_RIGHT -> matrix.postTranslate(eased * 1.35f, 0f)
+                    TransitionType.SLIDE_UP, TransitionType.PUSH_UP -> matrix.postTranslate(0f, eased * 1.35f)
+                    TransitionType.SLIDE_DOWN, TransitionType.PUSH_DOWN -> matrix.postTranslate(0f, -eased * 1.35f)
+                    TransitionType.ZOOM_IN, TransitionType.ZOOM_PUNCH -> {
                         val s = 1f + 0.25f * eased
                         matrix.postScale(s, s)
                     }
-                    TransitionType.DIRECTIONAL_BLUR -> {
+                    TransitionType.ZOOM_OUT -> {
+                        val s = (1f - 0.28f * eased).coerceAtLeast(0.65f)
+                        matrix.postScale(s, s)
+                    }
+                    TransitionType.ZOOM_ROTATE_IN -> {
+                        matrix.postScale(1f + 0.28f * eased, 1f + 0.28f * eased)
+                        matrix.postRotate(-eased * 28f)
+                    }
+                    TransitionType.ZOOM_ROTATE_OUT -> {
+                        matrix.postScale(1f - 0.25f * eased, 1f - 0.25f * eased)
+                        matrix.postRotate(eased * 28f)
+                    }
+                    TransitionType.WHIRL_SPIN_CW -> matrix.postRotate(-eased * 180f)
+                    TransitionType.WHIRL_SPIN_CCW -> matrix.postRotate(eased * 180f)
+                    TransitionType.FLIP_HORIZONTAL -> matrix.postScale((1f - 0.92f * eased).coerceAtLeast(0.05f), 1f)
+                    TransitionType.FLIP_VERTICAL -> matrix.postScale(1f, (1f - 0.92f * eased).coerceAtLeast(0.05f))
+                    TransitionType.CUBE_ROTATE -> {
+                        matrix.postScale(1f - 0.45f * eased, 1f)
+                        matrix.postTranslate(-eased * 1.2f, 0f)
+                    }
+                    TransitionType.DIRECTIONAL_BLUR, TransitionType.CROSS_BLUR -> {
                         val sx = 1f + 0.28f * eased
                         matrix.postScale(sx, 1f)
                         matrix.postTranslate(-eased * 0.35f, 0f)
@@ -883,13 +958,25 @@ class Media3ExportEngine(private val context: Context) {
                         matrix.postScale(sx, 1f)
                         matrix.postTranslate(-eased * 1.65f, 0f)
                     }
-                    TransitionType.GLITCH -> {
+                    TransitionType.WHIP_PAN_UP -> {
+                        val sy = 1f + 0.32f * eased
+                        matrix.postScale(1f, sy)
+                        matrix.postTranslate(0f, eased * 1.65f)
+                    }
+                    TransitionType.GLITCH,
+                    TransitionType.VHS_STATIC,
+                    TransitionType.RGB_SPLIT,
+                    TransitionType.PIXEL_MELT,
+                    TransitionType.CYBER_SCANLINE -> {
                         val jitter = sin(p * 36.0).toFloat() * 0.14f * p
                         val s = 1f + 0.08f * p
                         matrix.postScale(s, s)
                         matrix.postTranslate(jitter, jitter * 0.35f)
                     }
-                    TransitionType.FILM_BURN, TransitionType.LIGHT_LEAK -> {
+                    TransitionType.FILM_BURN,
+                    TransitionType.LIGHT_LEAK,
+                    TransitionType.PRISM_FLARE,
+                    TransitionType.ANAMORPHIC_STREAK -> {
                         val s = 1f + 0.07f * eased
                         matrix.postScale(s, s)
                     }
@@ -940,31 +1027,48 @@ class Media3ExportEngine(private val context: Context) {
             fun applySeamColor(type: TransitionType, seamStrength: Float, phase: Float) {
                 val s = seamStrength.coerceIn(0f, 1f)
                 when (type) {
-                    TransitionType.CROSSFADE, TransitionType.DIP_TO_BLACK -> {
+                    TransitionType.CROSSFADE,
+                    TransitionType.DIP_TO_BLACK,
+                    TransitionType.IRIS_CIRCLE,
+                    TransitionType.DIAMOND_WIPE,
+                    TransitionType.HEART_WIPE,
+                    TransitionType.STARBURST_WIPE -> {
                         dimFactor = minOf(dimFactor, 1f - s)
                     }
-                    TransitionType.DIP_TO_WHITE -> {
+                    TransitionType.DIP_TO_WHITE,
+                    TransitionType.LUMA_FADE,
+                    TransitionType.FLASH_STROBE -> {
                         dimFactor = minOf(dimFactor, 1f - s)
                         liftR = maxOf(liftR, s)
                         liftG = maxOf(liftG, s)
                         liftB = maxOf(liftB, s)
                     }
+                    TransitionType.DIP_TO_GOLD,
+                    TransitionType.CROSS_DISSOLVE_WARM -> {
+                        dimFactor = minOf(dimFactor, 1f - 0.35f * s)
+                        liftR = maxOf(liftR, 0.85f * s)
+                        liftG = maxOf(liftG, 0.58f * s)
+                        liftB = maxOf(liftB, 0.14f * s)
+                    }
                     TransitionType.FILM_BURN -> {
-                        // Fiery amber-orange celluloid overexposure peaking at the seam
                         dimFactor = minOf(dimFactor, 1f - 0.25f * s)
                         liftR = maxOf(liftR, 0.92f * s)
                         liftG = maxOf(liftG, 0.42f * s)
                         liftB = maxOf(liftB, 0.08f * s)
                         gainR = maxOf(gainR, 1f + 0.35f * s)
                     }
-                    TransitionType.LIGHT_LEAK -> {
-                        // Dreamy golden-peach lens flare bloom
-                        liftR = maxOf(liftR, 0.85f * s)
+                    TransitionType.LIGHT_LEAK,
+                    TransitionType.PRISM_FLARE,
+                    TransitionType.ANAMORPHIC_STREAK -> {
+                        liftR = maxOf(liftR, 0.80f * s)
                         liftG = maxOf(liftG, 0.66f * s)
-                        liftB = maxOf(liftB, 0.28f * s)
+                        liftB = maxOf(liftB, 0.42f * s)
                     }
-                    TransitionType.GLITCH -> {
-                        // Chromatic RGB pulse + stutter flash near the cut seam
+                    TransitionType.GLITCH,
+                    TransitionType.VHS_STATIC,
+                    TransitionType.RGB_SPLIT,
+                    TransitionType.PIXEL_MELT,
+                    TransitionType.CYBER_SCANLINE -> {
                         val osc = sin(phase * 42.0).toFloat()
                         gainR *= (1f + 0.45f * s * osc).coerceIn(0.4f, 1.8f)
                         gainB *= (1f - 0.45f * s * osc).coerceIn(0.4f, 1.8f)
@@ -973,8 +1077,10 @@ class Media3ExportEngine(private val context: Context) {
                         liftG = maxOf(liftG, flash * 0.5f)
                         liftB = maxOf(liftB, flash * 1.1f)
                     }
-                    TransitionType.DIRECTIONAL_BLUR, TransitionType.WHIP_PAN -> {
-                        // Subtle motion-blur exposure blend across the whip seam
+                    TransitionType.DIRECTIONAL_BLUR,
+                    TransitionType.CROSS_BLUR,
+                    TransitionType.WHIP_PAN,
+                    TransitionType.WHIP_PAN_UP -> {
                         dimFactor = minOf(dimFactor, 1f - 0.35f * s)
                     }
                     else -> Unit

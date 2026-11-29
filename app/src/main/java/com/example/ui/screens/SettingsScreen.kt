@@ -72,8 +72,10 @@ import com.example.media.OfflineSpeechModelManager
 import com.example.media.OnlineVoiceCloneTtsEngine
 import com.example.media.SpeechDiagnosticReport
 import com.example.media.SpeechServicesDiagnosticEngine
+import com.example.model.FeatureHelpTopic
 import com.example.security.OnlineVoiceCloneProvider
 import com.example.security.SecureCredentialStore
+import com.example.ui.components.FeatureHelpButton
 import com.example.ui.components.SpeechServicesDiagnosticCard
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -95,7 +97,7 @@ private enum class LanguageFilter(val label: String) {
     GLOBAL("Global")
 }
 
-private val INDIAN_ISO_CODES = setOf("te", "hi", "ta", "kn", "ml", "bn", "mr")
+private val INDIAN_ISO_CODES = setOf("te", "hi", "ta", "kn", "ml", "bn", "mr", "gu", "pa", "ur")
 
 @Composable
 fun SettingsScreen(
@@ -197,6 +199,7 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    FeatureHelpButton(topic = FeatureHelpTopic.SETTINGS_LANGUAGES)
                     IconButton(
                         onClick = { triggerDiagnosticAndRefresh() },
                         modifier = Modifier

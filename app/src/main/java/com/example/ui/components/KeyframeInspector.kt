@@ -55,6 +55,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ClipTransform
+import com.example.model.FeatureHelpTopic
 import com.example.model.KeyframeEasing
 import com.example.model.KeyframeEvaluator
 import com.example.model.MainClip
@@ -101,7 +102,11 @@ fun KeyframeInspector(
     ) {
         if (clip == null) {
             Column(modifier = Modifier.padding(bottom = 14.dp)) {
-                InspectorHeader(title = "Motion & Keyframes", onClose = onClose)
+                InspectorHeader(
+                    title = "Motion & Keyframes",
+                    onClose = onClose,
+                    helpTopic = FeatureHelpTopic.KEYFRAMES
+                )
                 Text(
                     text = "Select a video or photo clip on the timeline to animate position, scale, and rotation.",
                     style = MaterialTheme.typography.bodySmall,
@@ -136,6 +141,7 @@ fun KeyframeInspector(
             InspectorHeader(
                 title = "Motion • ${clip.displayName}",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.KEYFRAMES,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(

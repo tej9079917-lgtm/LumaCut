@@ -13,6 +13,7 @@ import com.example.ai.GeminiColoristService
 import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.automation.EditorAutomationBridge
 import com.example.data.StudioRepository
+import com.example.data.TextStyleAddOnPreset
 import com.example.history.AddAudioClipCommand
 import com.example.history.AddCaptionsCommand
 import com.example.history.AddFxLayerCommand
@@ -378,6 +379,10 @@ class EditorViewModel(
         val summary = historyManager.clear()
         _uiState.update { it.copy(history = summary) }
         _feedback.tryEmit("History cleared")
+    }
+
+    fun breakHistoryCoalescing() {
+        historyManager.breakCoalescing()
     }
 
     fun openHistorySheet() {
@@ -1203,6 +1208,36 @@ class EditorViewModel(
         )
     }
 
+    fun trimMainClipToPlayhead(trimStart: Boolean) {
+        val state = _uiState.value
+        val sel = state.selection as? SelectedItem.MainClipItem ?: return
+        val clips = state.timeline.mainClips
+        val idx = clips.indexOfFirst { it.id == sel.clipId }
+        if (idx < 0) return
+        val clip = clips[idx]
+        val clipStartOnTimeline = clips.take(idx).sumOf { it.durationMs }
+        val clipEndOnTimeline = clipStartOnTimeline + clip.durationMs
+        val playhead = state.playheadMs
+        if (playhead <= clipStartOnTimeline + 150L || playhead >= clipEndOnTimeline - 150L) {
+            _feedback.tryEmit("Move playhead inside ${clip.displayName} to trim")
+            return
+        }
+        val speed = clip.safeSpeed
+        historyManager.breakCoalescing()
+        if (trimStart) {
+            val deltaTimelineMs = playhead - clipStartOnTimeline
+            val deltaSourceMs = (deltaTimelineMs * speed).toLong()
+            trimMainClip(clip.id, deltaStartMs = deltaSourceMs, deltaEndMs = 0L)
+            _feedback.tryEmit("Trimmed In-point to playhead")
+        } else {
+            val deltaTimelineMs = clipEndOnTimeline - playhead
+            val deltaSourceMs = (deltaTimelineMs * speed).toLong()
+            trimMainClip(clip.id, deltaStartMs = 0L, deltaEndMs = -deltaSourceMs)
+            _feedback.tryEmit("Trimmed Out-point to playhead")
+        }
+        historyManager.breakCoalescing()
+    }
+
     fun trimOverlayTiming(overlayId: String, newStartMs: Long, newDurationMs: Long) {
         val layer = _uiState.value.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
         val clampedStart = newStartMs.coerceAtLeast(0L)
@@ -1943,6 +1978,42 @@ class EditorViewModel(
     fun replaySelectedTextMotion() {
         pausePlayback()
         _uiState.update { it.copy(textMotionReplayNonce = it.textMotionReplayNonce + 1) }
+    }
+
+    fun applyTextStylePreset(preset: TextStyleAddOnPreset) {
+        val sel = _uiState.value.selection as? SelectedItem.OverlayItem ?: return
+        val before = _uiState.value.timeline.overlays.firstOrNull { it.id == sel.overlayId } ?: return
+        val after = before.copy(
+            fontId = preset.fontId,
+            fontSizeSp = preset.fontSizeSp,
+            textColorArgb = preset.textColorArgb,
+            strokeColorArgb = preset.strokeColorArgb,
+            hasStroke = preset.hasStroke,
+            hasDropShadow = preset.hasDropShadow,
+            hasBackground = preset.hasBackground,
+            backgroundColorArgb = preset.backgroundColorArgb,
+            textMotionPreset = preset.motionPreset,
+            textMotionDurationMs = if (preset.motionPreset != TextMotionPreset.NONE) {
+                preset.motionPreset.defaultDurationMs
+            } else {
+                before.textMotionDurationMs
+            }
+        )
+        if (after == before) return
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            OverlayPropertyCommand(
+                overlayId = sel.overlayId,
+                before = before,
+                after = after,
+                label = "Text Style: ${preset.displayName}"
+            )
+        )
+        historyManager.breakCoalescing()
+        if (preset.motionPreset != TextMotionPreset.NONE) {
+            replaySelectedTextMotion()
+        }
+        _feedback.tryEmit("Applied style: ${preset.displayName}")
     }
 
     fun updateSelectedImageOverlay(

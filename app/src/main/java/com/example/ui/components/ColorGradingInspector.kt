@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.ColorAdjustments
 import com.example.model.ColorMatrixEngine
 import com.example.model.ColorWheelOffset
+import com.example.model.FeatureHelpTopic
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
@@ -131,6 +132,7 @@ fun ColorAdjustInspector(
             InspectorHeader(
                 title = if (clipName != null) "Color • $clipName" else "DaVinci Color Grade",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.COLOR_GRADING,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(

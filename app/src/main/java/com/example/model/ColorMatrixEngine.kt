@@ -72,6 +72,96 @@ object ColorMatrixEngine {
             0.04f, 0.04f, 0.90f, 0f, 20f,
             0f, 0f, 0f, 1f, 0f
         )
+        FilterPreset.KODAK_VISION3 -> floatArrayOf(
+            1.14f, 0.06f, -0.04f, 0f, 4f,
+            0.02f, 1.04f, 0.02f, 0f, 6f,
+            -0.04f, 0.06f, 0.96f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.FUJI_VELVIA -> floatArrayOf(
+            1.22f, -0.06f, -0.04f, 0f, -4f,
+            -0.04f, 1.24f, -0.06f, 0f, 2f,
+            -0.02f, -0.04f, 1.18f, 0f, -2f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.ANALOG_16MM -> floatArrayOf(
+            1.06f, 0.10f, 0.04f, 0f, 12f,
+            0.06f, 0.96f, 0.06f, 0f, 10f,
+            0.04f, 0.08f, 0.80f, 0f, 8f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.BLEACH_BYPASS -> floatArrayOf(
+            0.78f, 0.34f, 0.06f, 0f, -14f,
+            0.18f, 0.92f, 0.08f, 0f, -14f,
+            0.16f, 0.34f, 0.72f, 0f, -10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SEPIA_NOIR -> floatArrayOf(
+            0.46f, 0.66f, 0.16f, 0f, -6f,
+            0.38f, 0.54f, 0.12f, 0f, -10f,
+            0.26f, 0.38f, 0.10f, 0f, -14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.CYBERPUNK_NEON -> floatArrayOf(
+            1.16f, -0.10f, 0.18f, 0f, -4f,
+            -0.06f, 1.04f, 0.14f, 0f, 2f,
+            0.12f, 0.10f, 1.28f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.TOKYO_NIGHT -> floatArrayOf(
+            0.94f, 0.00f, 0.12f, 0f, -6f,
+            0.00f, 0.96f, 0.14f, 0f, 0f,
+            0.10f, 0.08f, 1.26f, 0f, 14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.VAPORWAVE -> floatArrayOf(
+            1.18f, 0.02f, 0.14f, 0f, 10f,
+            -0.06f, 0.92f, 0.14f, 0f, 4f,
+            0.14f, 0.08f, 1.22f, 0f, 16f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.ELECTRIC_TEAL -> floatArrayOf(
+            0.92f, 0.02f, -0.06f, 0f, -4f,
+            0.02f, 1.14f, 0.10f, 0f, 6f,
+            -0.04f, 0.14f, 1.20f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.HYPER_MAGENTA -> floatArrayOf(
+            1.24f, -0.04f, 0.12f, 0f, 8f,
+            -0.08f, 0.88f, 0.00f, 0f, -4f,
+            0.14f, -0.02f, 1.18f, 0f, 12f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.NORDIC_MATTE -> floatArrayOf(
+            0.88f, 0.04f, 0.06f, 0f, 14f,
+            0.02f, 0.94f, 0.06f, 0f, 16f,
+            0.04f, 0.06f, 1.04f, 0f, 22f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.BOLLYWOOD_GOLD -> floatArrayOf(
+            1.26f, 0.08f, -0.04f, 0f, 10f,
+            0.04f, 1.12f, -0.02f, 0f, 4f,
+            -0.04f, 0.00f, 0.86f, 0f, -8f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.DESERT_CINEMA -> floatArrayOf(
+            1.18f, 0.10f, 0.00f, 0f, 12f,
+            0.04f, 1.00f, 0.02f, 0f, 4f,
+            0.00f, 0.04f, 0.76f, 0f, -10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.EMERALD_FOREST -> floatArrayOf(
+            0.88f, 0.04f, 0.00f, 0f, -4f,
+            0.02f, 1.16f, 0.04f, 0f, 6f,
+            0.00f, 0.08f, 0.94f, 0f, 2f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.PASTEL_DREAM -> floatArrayOf(
+            1.04f, 0.06f, 0.06f, 0f, 20f,
+            0.04f, 1.00f, 0.06f, 0f, 18f,
+            0.06f, 0.04f, 1.08f, 0f, 24f,
+            0f, 0f, 0f, 1f, 0f
+        )
     }
 
     /**

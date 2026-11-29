@@ -62,6 +62,7 @@ import com.example.media.FontResolver
 import com.example.media.OfflineLanguageCatalog
 import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
+import com.example.model.FeatureHelpTopic
 import com.example.model.SafeZoneOverlay
 import com.example.model.StudioFont
 import com.example.model.formatShortDuration
@@ -137,6 +138,7 @@ fun CaptionStudioInspector(
             InspectorHeader(
                 title = "Auto Captions & SRT (${captions.size})",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.AUTO_CAPTIONS,
                 trailingAction = {
                     if (selectedCaption != null) {
                         IconButton(

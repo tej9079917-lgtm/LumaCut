@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.media.LocalVoiceCloneProfile
 import com.example.media.OfflineLanguageCatalog
 import com.example.media.OnlineVoiceCloneTtsEngine
+import com.example.model.FeatureHelpTopic
 import com.example.security.ClonedVoiceProfile
 import com.example.security.OnlineVoiceCloneProvider
 import com.example.security.SecureCredentialStore
@@ -260,6 +261,7 @@ fun LocalTtsStudioBottomSheet(
                         color = if (activeTab == 0) TrackOverlayEmerald else CinemaAmber
                     )
                 }
+                FeatureHelpButton(topic = FeatureHelpTopic.VOICE_CLONE_TTS)
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close Voice Studio", tint = SilverMuted)
                 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.model.FeatureHelpTopic
 import com.example.model.FxLayer
 import com.example.model.FxShape
 import com.example.model.FxType
@@ -90,6 +91,7 @@ fun VisualFxInspector(
             InspectorHeader(
                 title = "FX Studio • Magnifier / Mosaic / Blur",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.VISUAL_FX,
                 trailingAction = {
                     if (selectedFx != null) {
                         IconButton(

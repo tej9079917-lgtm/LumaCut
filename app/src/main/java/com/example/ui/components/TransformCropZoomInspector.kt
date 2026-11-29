@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import com.example.media.VisualFxMath
 import com.example.model.ClipTransform
 import com.example.model.CropRect
+import com.example.model.FeatureHelpTopic
 import com.example.model.PanZoomSpec
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -103,6 +104,7 @@ fun TransformCropZoomInspector(
             InspectorHeader(
                 title = "Transform & Crop • $targetLabel",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.TRANSFORM_CROP,
                 trailingAction = {
                     TextButton(
                         onClick = onResetAll,

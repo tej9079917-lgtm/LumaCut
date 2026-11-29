@@ -42,6 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.model.AiCutoutSettings
 import com.example.model.CutoutBackgroundMode
+import com.example.model.FeatureHelpTopic
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
@@ -88,7 +89,8 @@ fun CutoutInspector(
         ) {
             InspectorHeader(
                 title = "AI Cutout • $targetLabel",
-                onClose = onClose
+                onClose = onClose,
+                helpTopic = FeatureHelpTopic.AI_CUTOUT
             )
 
             // Master Auto Subject Cutout Toggle

@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiCreativeIdeasResult
+import com.example.model.FeatureHelpTopic
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
@@ -103,7 +104,8 @@ fun AiCreativeStudioInspector(
         ) {
             InspectorHeader(
                 title = "Gemini AI Studio",
-                onClose = onClose
+                onClose = onClose,
+                helpTopic = FeatureHelpTopic.AUTO_CAPTIONS
             )
 
             // Sub-tab switcher

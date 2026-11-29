@@ -55,12 +55,13 @@ data class OfflineLanguagePackState(
 )
 
 /**
- * Pure-JVM catalog of 18+ global & Indian languages with BCP-47 tags and ISO-639-1 codes
- * shared across Offline On-Device Speech Models, Gemini AI, and Whisper APIs.
+ * Pure-JVM catalog of 48 global & Indian languages with BCP-47 tags and ISO-639-1 codes
+ * shared across Offline On-Device Speech Models, Gemini AI, Whisper APIs, and Caption Translation.
  */
 object OfflineLanguageCatalog {
 
     val languages: List<OfflineLanguageSpec> = listOf(
+        // Core & Indian Languages
         OfflineLanguageSpec("English", "English", "en-US", "en"),
         OfflineLanguageSpec("Telugu", "తెలుగు", "te-IN", "te"),
         OfflineLanguageSpec("Hindi", "हिन्दी", "hi-IN", "hi"),
@@ -69,16 +70,51 @@ object OfflineLanguageCatalog {
         OfflineLanguageSpec("Malayalam", "മലയാളം", "ml-IN", "ml"),
         OfflineLanguageSpec("Bengali", "বাংলা", "bn-IN", "bn"),
         OfflineLanguageSpec("Marathi", "मराठी", "mr-IN", "mr"),
+        OfflineLanguageSpec("Gujarati", "ગુજરાતી", "gu-IN", "gu"),
+        OfflineLanguageSpec("Punjabi", "ਪੰਜਾਬੀ", "pa-IN", "pa"),
+        OfflineLanguageSpec("Urdu", "اردو", "ur-PK", "ur"),
+        OfflineLanguageSpec("Odia", "ଓଡ଼ିଆ", "or-IN", "or"),
+        OfflineLanguageSpec("Assamese", "অসমীয়া", "as-IN", "as"),
+        OfflineLanguageSpec("Nepali", "नेपाली", "ne-NP", "ne"),
+        OfflineLanguageSpec("Sinhala", "සිංහල", "si-LK", "si"),
+
+        // European Languages
         OfflineLanguageSpec("Spanish", "Español", "es-ES", "es"),
         OfflineLanguageSpec("French", "Français", "fr-FR", "fr"),
         OfflineLanguageSpec("German", "Deutsch", "de-DE", "de"),
         OfflineLanguageSpec("Portuguese", "Português", "pt-BR", "pt"),
+        OfflineLanguageSpec("Italian", "Italiano", "it-IT", "it"),
+        OfflineLanguageSpec("Dutch", "Nederlands", "nl-NL", "nl"),
+        OfflineLanguageSpec("Polish", "Polski", "pl-PL", "pl"),
+        OfflineLanguageSpec("Swedish", "Svenska", "sv-SE", "sv"),
+        OfflineLanguageSpec("Norwegian", "Norsk", "nb-NO", "no"),
+        OfflineLanguageSpec("Danish", "Dansk", "da-DK", "da"),
+        OfflineLanguageSpec("Finnish", "Suomi", "fi-FI", "fi"),
+        OfflineLanguageSpec("Czech", "Čeština", "cs-CZ", "cs"),
+        OfflineLanguageSpec("Slovak", "Slovenčina", "sk-SK", "sk"),
+        OfflineLanguageSpec("Hungarian", "Magyar", "hu-HU", "hu"),
+        OfflineLanguageSpec("Romanian", "Română", "ro-RO", "ro"),
+        OfflineLanguageSpec("Greek", "Ελληνικά", "el-GR", "el"),
+        OfflineLanguageSpec("Bulgarian", "Български", "bg-BG", "bg"),
+        OfflineLanguageSpec("Croatian", "Hrvatski", "hr-HR", "hr"),
+        OfflineLanguageSpec("Ukrainian", "Українська", "uk-UA", "uk"),
+        OfflineLanguageSpec("Russian", "Русский", "ru-RU", "ru"),
+        OfflineLanguageSpec("Turkish", "Türkçe", "tr-TR", "tr"),
+
+        // Middle East, Asia & Africa
         OfflineLanguageSpec("Arabic", "العربية", "ar-SA", "ar"),
+        OfflineLanguageSpec("Hebrew", "עברית", "he-IL", "he"),
+        OfflineLanguageSpec("Persian", "فارسی", "fa-IR", "fa"),
         OfflineLanguageSpec("Japanese", "日本語", "ja-JP", "ja"),
         OfflineLanguageSpec("Korean", "한국어", "ko-KR", "ko"),
         OfflineLanguageSpec("Chinese", "中文", "zh-CN", "zh"),
+        OfflineLanguageSpec("Cantonese", "廣東話", "yue-Hant-HK", "yue"),
+        OfflineLanguageSpec("Vietnamese", "Tiếng Việt", "vi-VN", "vi"),
+        OfflineLanguageSpec("Thai", "ไทย", "th-TH", "th"),
         OfflineLanguageSpec("Indonesian", "Bahasa Indonesia", "id-ID", "id"),
-        OfflineLanguageSpec("Russian", "Русский", "ru-RU", "ru")
+        OfflineLanguageSpec("Malay", "Bahasa Melayu", "ms-MY", "ms"),
+        OfflineLanguageSpec("Filipino", "Filipino", "fil-PH", "tl"),
+        OfflineLanguageSpec("Swahili", "Kiswahili", "sw-KE", "sw")
     )
 
     val captionChipOptions: List<String> = listOf("Auto") + languages.map { it.displayName }

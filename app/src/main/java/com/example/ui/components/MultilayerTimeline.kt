@@ -109,6 +109,16 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
+import com.example.model.FeatureHelpTopic
+import com.example.model.formatTimecode
+
+private data class PrecisionTrimHudState(
+    val clipId: String,
+    val isLeftEdge: Boolean,
+    val clipName: String,
+    val cumulativeDeltaMs: Long
+)
+
 @Composable
 fun MultilayerTimeline(
     timeline: TimelineDocument,
@@ -125,6 +135,8 @@ fun MultilayerTimeline(
     onSelectCaption: (String) -> Unit = {},
     onSelectFx: (String) -> Unit = {},
     onTrimMainClip: (String, Long, Long) -> Unit,
+    onTrimMainClipFinished: () -> Unit = {},
+    onTrimMainClipToPlayhead: (Boolean) -> Unit = {},
     onTrimOverlay: (String, Long, Long) -> Unit,
     onTrimAudio: (String, Long, Long, Long) -> Unit,
     onMoveCaption: (String, Long, Long) -> Unit = { _, _, _ -> },
@@ -151,6 +163,7 @@ fun MultilayerTimeline(
 
     var isProgrammaticScroll by remember { mutableStateOf(false) }
     var isDraggingPlayheadCap by remember { mutableStateOf(false) }
+    var activeTrimHud by remember { mutableStateOf<PrecisionTrimHudState?>(null) }
 
     BoxWithConstraints(
         modifier = modifier
@@ -166,7 +179,7 @@ fun MultilayerTimeline(
         LaunchedEffect(hScrollState) {
             snapshotFlow { hScrollState.value to hScrollState.isScrollInProgress }
                 .collect { (scrollPx, scrolling) ->
-                    if (scrolling && !isProgrammaticScroll && !isDraggingPlayheadCap) {
+                    if (scrolling && !isProgrammaticScroll && !isDraggingPlayheadCap && activeTrimHud == null) {
                         if (latestIsPlaying) {
                             latestOnPauseForScrub()
                         }
@@ -184,7 +197,7 @@ fun MultilayerTimeline(
 
         // 2. External playhead changes (playback, step buttons, beat snap, keyframe jump, tap, zoom) -> scroll timeline to center
         LaunchedEffect(playheadMs, pxPerMs, isPlaying) {
-            if (!hScrollState.isScrollInProgress && !isDraggingPlayheadCap) {
+            if (!hScrollState.isScrollInProgress && !isDraggingPlayheadCap && activeTrimHud == null) {
                 val targetScroll = TimelineScrubMath.msToScrollPx(playheadMs, pxPerMs)
                 if (abs(hScrollState.value - targetScroll) > 1) {
                     isProgrammaticScroll = true
@@ -197,11 +210,11 @@ fun MultilayerTimeline(
             }
         }
 
-        // Scrollable multi-track surface
+        // Scrollable multi-track surface (scroll locked during active trim handle drag)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .horizontalScroll(hScrollState)
+                .horizontalScroll(hScrollState, enabled = activeTrimHud == null)
                 .verticalScroll(vScrollState)
                 .pointerInput(Unit) {
                     detectTapGestures { offset ->
@@ -315,7 +328,7 @@ fun MultilayerTimeline(
                 Spacer(modifier = Modifier.height(5.dp))
             }
 
-            // 3. Main Video / Photo Track (V1) + Diamond Transition Nodes + Beat Sync Guides
+            // 3. Main Video / Photo Track (V1) + Precision Trim Handles + Diamond Transition Nodes + Beat Sync Guides
             MainTrackRow(
                 timeline = timeline,
                 selection = selection,
@@ -326,7 +339,15 @@ fun MultilayerTimeline(
                 trailingPadding = halfViewportDp,
                 onSelectClip = onSelectMainClip,
                 onSelectTransition = onSelectTransition,
-                onTrimClip = onTrimMainClip
+                onTrimClip = onTrimMainClip,
+                onTrimDragStateChanged = { hud ->
+                    activeTrimHud = hud
+                    if (hud != null) latestOnPauseForScrub()
+                },
+                onTrimFinished = {
+                    activeTrimHud = null
+                    onTrimMainClipFinished()
+                }
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -435,6 +456,111 @@ fun MultilayerTimeline(
                     .border(1.2.dp, OnAmber, RoundedCornerShape(3.dp))
             )
         }
+
+        // Floating Precision Trim HUD (visible while dragging left/right trim handles)
+        val trimHud = activeTrimHud
+        val hudClip = trimHud?.let { hud -> timeline.mainClips.firstOrNull { it.id == hud.clipId } }
+        if (trimHud != null && hudClip != null) {
+            val deltaSign = if (trimHud.cumulativeDeltaMs >= 0L) "+" else ""
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ObsidianBg.copy(alpha = 0.95f))
+                    .border(1.2.dp, CinemaAmber, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("precision_trim_hud"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (trimHud.isLeftEdge) "TRIM IN" else "TRIM OUT",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaAmber
+                )
+                Text(
+                    text = "${formatTimecode(hudClip.trimStartMs)} – ${formatTimecode(hudClip.trimEndMs)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ChalkWhite
+                )
+                Text(
+                    text = "Dur ${String.format("%.2fs", hudClip.durationMs / 1000f)} ($deltaSign${trimHud.cumulativeDeltaMs}ms)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TrackOverlayEmerald
+                )
+            }
+        }
+
+        // Compact Precision Trim Nudge Bar + ? Help when a primary V1 clip is selected
+        val selectedMainClip = (selection as? SelectedItem.MainClipItem)?.let { sel ->
+            timeline.mainClips.firstOrNull { it.id == sel.clipId }
+        }
+        if (selectedMainClip != null && activeTrimHud == null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(ObsidianBg.copy(alpha = 0.90f))
+                    .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .testTag("precision_trim_nudge_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PrecisionTrimChip("-1f Out", "trim_nudge_out_minus") {
+                    onTrimMainClip(selectedMainClip.id, 0L, -33L)
+                    onTrimMainClipFinished()
+                }
+                PrecisionTrimChip("+1f Out", "trim_nudge_out_plus") {
+                    onTrimMainClip(selectedMainClip.id, 0L, 33L)
+                    onTrimMainClipFinished()
+                }
+                PrecisionTrimChip("In→Head", "trim_in_to_playhead") {
+                    onTrimMainClipToPlayhead(true)
+                }
+                PrecisionTrimChip("Out→Head", "trim_out_to_playhead") {
+                    onTrimMainClipToPlayhead(false)
+                }
+                FeatureHelpButton(
+                    topic = FeatureHelpTopic.TIMELINE_TRIM,
+                    compact = true
+                )
+            }
+        } else if (activeTrimHud == null) {
+            // Always provide a quick ? help icon at the top-right corner of the timeline
+            FeatureHelpButton(
+                topic = FeatureHelpTopic.TIMELINE_TRIM,
+                compact = true,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrecisionTrimChip(
+    label: String,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(InspectorCharcoal)
+            .border(1.dp, CinemaAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 4.dp)
+            .testTag(tag)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = CinemaAmber
+        )
     }
 }
 
@@ -885,9 +1011,15 @@ private fun MainTrackRow(
     trailingPadding: Dp,
     onSelectClip: (String) -> Unit,
     onSelectTransition: (String) -> Unit,
-    onTrimClip: (String, Long, Long) -> Unit
+    onTrimClip: (String, Long, Long) -> Unit,
+    onTrimDragStateChanged: (PrecisionTrimHudState?) -> Unit = {},
+    onTrimFinished: () -> Unit = {}
 ) {
     val ranges = remember(timeline) { timeline.mainClipRanges() }
+    val latestPxPerMs by rememberUpdatedState(pxPerMs)
+    val latestOnTrimClip by rememberUpdatedState(onTrimClip)
+    val latestOnTrimDragStateChanged by rememberUpdatedState(onTrimDragStateChanged)
+    val latestOnTrimFinished by rememberUpdatedState(onTrimFinished)
 
     Row(
         modifier = Modifier
@@ -1003,11 +1135,35 @@ private fun MainTrackRow(
                         modifier = Modifier.fillMaxSize(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        var leftAccumMs by remember(clip.id) { mutableStateOf(0f) }
+                        var leftTotalDeltaMs by remember(clip.id) { mutableStateOf(0L) }
                         TrimEdgeHandle(
                             visible = isSelected,
                             color = CinemaAmber,
+                            isLeftEdge = true,
+                            testTagName = "trim_left_handle_${idx}",
+                            onDragStart = {
+                                leftAccumMs = 0f
+                                leftTotalDeltaMs = 0L
+                                latestOnTrimDragStateChanged(
+                                    PrecisionTrimHudState(clip.id, true, clip.displayName, 0L)
+                                )
+                            },
                             onDragPx = { dx ->
-                                onTrimClip(clip.id, (dx / pxPerMs).toLong(), 0L)
+                                leftAccumMs += dx / latestPxPerMs.coerceAtLeast(0.001f)
+                                val deltaMs = leftAccumMs.toLong()
+                                if (deltaMs != 0L) {
+                                    leftAccumMs -= deltaMs
+                                    leftTotalDeltaMs += deltaMs
+                                    latestOnTrimClip(clip.id, deltaMs, 0L)
+                                    latestOnTrimDragStateChanged(
+                                        PrecisionTrimHudState(clip.id, true, clip.displayName, leftTotalDeltaMs)
+                                    )
+                                }
+                            },
+                            onDragEnd = {
+                                leftAccumMs = 0f
+                                latestOnTrimFinished()
                             }
                         )
 
@@ -1064,6 +1220,9 @@ private fun MainTrackRow(
                                 if (clip.mediaType == MainMediaType.VIDEO && clip.audio.hasActiveEq) {
                                     TrackMicroTag("EQ", TrackOverlayEmerald)
                                 }
+                                if (clip.mediaType == MainMediaType.VIDEO && clip.audio.hasActiveAudioExtension) {
+                                    TrackMicroTag("EXT", CinemaAmber)
+                                }
                                 if (clip.mediaType == MainMediaType.VIDEO && clip.audio.isMuted) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.VolumeOff,
@@ -1075,11 +1234,35 @@ private fun MainTrackRow(
                             }
                         }
 
+                        var rightAccumMs by remember(clip.id) { mutableStateOf(0f) }
+                        var rightTotalDeltaMs by remember(clip.id) { mutableStateOf(0L) }
                         TrimEdgeHandle(
                             visible = isSelected,
                             color = CinemaAmber,
+                            isLeftEdge = false,
+                            testTagName = "trim_right_handle_${idx}",
+                            onDragStart = {
+                                rightAccumMs = 0f
+                                rightTotalDeltaMs = 0L
+                                latestOnTrimDragStateChanged(
+                                    PrecisionTrimHudState(clip.id, false, clip.displayName, 0L)
+                                )
+                            },
                             onDragPx = { dx ->
-                                onTrimClip(clip.id, 0L, (dx / pxPerMs).toLong())
+                                rightAccumMs += dx / latestPxPerMs.coerceAtLeast(0.001f)
+                                val deltaMs = rightAccumMs.toLong()
+                                if (deltaMs != 0L) {
+                                    rightAccumMs -= deltaMs
+                                    rightTotalDeltaMs += deltaMs
+                                    latestOnTrimClip(clip.id, 0L, deltaMs)
+                                    latestOnTrimDragStateChanged(
+                                        PrecisionTrimHudState(clip.id, false, clip.displayName, rightTotalDeltaMs)
+                                    )
+                                }
+                            },
+                            onDragEnd = {
+                                rightAccumMs = 0f
+                                latestOnTrimFinished()
                             }
                         )
                     }
@@ -1402,30 +1585,60 @@ private fun sliceWaveformPeaks(
 private fun TrimEdgeHandle(
     visible: Boolean,
     color: Color,
+    isLeftEdge: Boolean = true,
+    testTagName: String? = null,
+    onDragStart: () -> Unit = {},
+    onDragEnd: () -> Unit = {},
     onDragPx: (Float) -> Unit
 ) {
     if (!visible) return
     val latestOnDragPx by rememberUpdatedState(onDragPx)
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val shape = if (isLeftEdge) {
+        RoundedCornerShape(topStart = 7.dp, bottomStart = 7.dp)
+    } else {
+        RoundedCornerShape(topEnd = 7.dp, bottomEnd = 7.dp)
+    }
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .width(18.dp)
+            .width(24.dp)
+            .clip(shape)
             .background(color)
+            .then(if (testTagName != null) Modifier.testTag(testTagName) else Modifier)
             .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, dragAmount ->
-                    change.consume()
-                    latestOnDragPx(dragAmount)
-                }
+                detectHorizontalDragGestures(
+                    onDragStart = { latestOnDragStart() },
+                    onDragEnd = { latestOnDragEnd() },
+                    onDragCancel = { latestOnDragEnd() },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        latestOnDragPx(dragAmount)
+                    }
+                )
             },
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .width(2.5.dp)
-                .height(16.dp)
-                .clip(CircleShape)
-                .background(OnAmber)
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(2.2.dp)
+                    .height(18.dp)
+                    .clip(CircleShape)
+                    .background(OnAmber)
+            )
+            Box(
+                modifier = Modifier
+                    .width(2.2.dp)
+                    .height(18.dp)
+                    .clip(CircleShape)
+                    .background(OnAmber.copy(alpha = 0.72f))
+            )
+        }
     }
 }
 

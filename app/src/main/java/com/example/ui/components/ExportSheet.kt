@@ -116,17 +116,26 @@ fun ExportBottomSheet(
                 .padding(bottom = 16.dp)
                 .testTag("export_settings_sheet")
         ) {
-            Text(
-                text = "Export MP4 Video",
-                style = MaterialTheme.typography.headlineSmall,
-                color = ChalkWhite
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "$projectTitle • ${aspectRatio.label} • ${formatTimecode(timeline.totalDurationMs)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = SilverMuted
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Export MP4 Video",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = ChalkWhite
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "$projectTitle • ${aspectRatio.label} • ${formatTimecode(timeline.totalDurationMs)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = SilverMuted
+                    )
+                }
+                FeatureHelpButton(topic = com.example.model.FeatureHelpTopic.EXPORT_RENDER)
+            }
             Spacer(modifier = Modifier.height(14.dp))
 
             when (exportState) {

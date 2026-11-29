@@ -76,6 +76,7 @@ import com.example.media.YouTubeImportedAsset
 import com.example.media.YouTubePrivacyStatus
 import com.example.media.YouTubeService
 import com.example.media.YouTubeVideoItem
+import com.example.model.FeatureHelpTopic
 import com.example.security.SecureCredentialStore
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -196,6 +197,7 @@ fun YouTubeStudioBottomSheet(
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
+                FeatureHelpButton(topic = FeatureHelpTopic.YOUTUBE_STUDIO)
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close YouTube Studio", tint = SilverMuted)
                 }

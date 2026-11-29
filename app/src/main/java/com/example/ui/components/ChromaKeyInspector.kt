@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.ChromaKeyColor
 import com.example.model.ChromaKeySettings
+import com.example.model.FeatureHelpTopic
 import com.example.model.OverlayLayer
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -81,6 +82,7 @@ fun VideoOverlayChromaInspector(
             InspectorHeader(
                 title = "Chroma Key • Z${overlay.zIndex}",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.CHROMA_KEY,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (chroma.enabled) {

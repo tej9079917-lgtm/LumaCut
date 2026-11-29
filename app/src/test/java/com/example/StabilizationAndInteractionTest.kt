@@ -117,6 +117,9 @@ class StabilizationAndInteractionTest {
                 TransitionType.LIGHT_LEAK -> {
                     assertEquals(1f, mid.lightLeakStrength, 0.01f)
                 }
+                else -> {
+                    assertTrue(mid.activeScaleX > 0f && mid.activeScaleY > 0f)
+                }
             }
         }
     }

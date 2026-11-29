@@ -42,6 +42,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.media.SpeedRampPreset
+import com.example.model.FeatureHelpTopic
 import com.example.model.MainClip
 import com.example.model.MainMediaType
 import com.example.ui.theme.ActiveRail
@@ -75,7 +76,11 @@ fun SpeedInspector(
     ) {
         if (clip == null || clip.mediaType != MainMediaType.VIDEO) {
             Column(modifier = Modifier.padding(bottom = 14.dp)) {
-                InspectorHeader(title = "Speed & Pitch", onClose = onClose)
+                InspectorHeader(
+                    title = "Speed & Pitch",
+                    onClose = onClose,
+                    helpTopic = FeatureHelpTopic.SPEED_RAMP
+                )
                 Text(
                     text = "Select a video clip on the timeline to adjust playback speed (0.25x–4x) and audio pitch shift.",
                     style = MaterialTheme.typography.bodySmall,
@@ -100,6 +105,7 @@ fun SpeedInspector(
             InspectorHeader(
                 title = "Speed • ${clip.displayName}",
                 onClose = onClose,
+                helpTopic = FeatureHelpTopic.SPEED_RAMP,
                 trailingAction = {
                     TextButton(
                         onClick = onReset,

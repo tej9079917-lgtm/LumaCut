@@ -124,7 +124,9 @@ import com.example.model.MaskSettings
 import com.example.model.OverlayType
 import com.example.model.TransitionSpec
 import com.example.model.formatTimecode
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.DashboardCustomize
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -132,11 +134,14 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.automation.LocalMcpJsonRpcServer
+import com.example.data.AddOnCategory
+import com.example.data.AddOnPackManager
 import com.example.data.RenderJobStatus
 import com.example.media.RenderQueueManager
 import com.example.security.AiCaptionProvider
 import com.example.security.FirebaseAuthManager
 import com.example.security.SecureCredentialStore
+import com.example.ui.components.AddOnStoreSheet
 import com.example.ui.components.AiCaptionSetupBottomSheet
 import com.example.ui.components.AiCreativeStudioInspector
 import com.example.ui.components.AudioMixerInspector
@@ -148,6 +153,7 @@ import com.example.ui.components.ClipSeamInfo
 import com.example.ui.components.ColorAdjustInspector
 import com.example.ui.components.CutoutInspector
 import com.example.ui.components.EditHistoryBottomSheet
+import com.example.ui.components.EditorRadialMenuOverlay
 import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.FilterInspector
 import com.example.ui.components.FontLibraryInspector
@@ -159,11 +165,15 @@ import com.example.ui.components.MaskAndTransformInspector
 import com.example.ui.components.MultilayerTimeline
 import com.example.ui.components.PreviewStage
 import com.example.ui.components.ProCameraModal
+import com.example.ui.components.RadialMenuTriggerButton
+import com.example.ui.components.RadialToolAction
 import com.example.ui.components.RenderQueueBottomSheet
 import com.example.ui.components.SpeedInspector
+import com.example.ui.components.StudioHelpDirectoryModal
 import com.example.ui.components.TextStyleInspector
 import com.example.ui.components.TransformCropZoomInspector
 import com.example.ui.components.TransitionInspector
+import com.example.ui.components.TransitionPickerModal
 import com.example.ui.components.VideoOverlayChromaInspector
 import com.example.ui.components.VisualFxInspector
 import com.example.ui.components.YouTubeStudioBottomSheet
@@ -227,16 +237,54 @@ fun EditorScreen(
     val activeQueueCount = renderJobs.count {
         it.status == RenderJobStatus.RENDERING || it.status == RenderJobStatus.QUEUED
     }
+    val addOnPackManager = remember(context) { AddOnPackManager.getInstance(context) }
+    val addOnPacks by addOnPackManager.packs.collectAsStateWithLifecycle()
+    val installedPackIds by addOnPackManager.installedPackIds.collectAsStateWithLifecycle()
+    val addOnStatusMessage by addOnPackManager.statusMessage.collectAsStateWithLifecycle()
     var workspaceLayout by remember { mutableStateOf(WorkspaceLayoutMode.BALANCED) }
     var aiSetupSheetTab by remember { mutableStateOf<Int?>(null) }
     var showRenderQueueSheet by remember { mutableStateOf(false) }
     var showLocalTtsSheet by remember { mutableStateOf(false) }
     var showAutomationConsole by remember { mutableStateOf(false) }
+    var showTransitionPickerModal by remember { mutableStateOf(false) }
+    var addOnStoreCategory by remember { mutableStateOf<AddOnCategory?>(null) }
+    var showRadialMenu by remember { mutableStateOf(false) }
+    var showStudioHelpDirectory by remember { mutableStateOf(false) }
     var youtubeSheetTab by remember { mutableStateOf<Int?>(null) }
     var youtubeUploadUri by remember { mutableStateOf<String?>(null) }
     var youtubeUploadTitle by remember { mutableStateOf("") }
     val snackbarHostState = remember { SnackbarHostState() }
     var showRenameDialog by remember { mutableStateOf(false) }
+
+    val hasRadialSelection = state.selection !is SelectedItem.None && state.selection !is SelectedItem.TransitionItem
+    val radialClipTitle = when (state.selection) {
+        is SelectedItem.MainClipItem -> state.selectedMainClip?.displayName ?: "Video Clip"
+        is SelectedItem.OverlayItem -> state.selectedOverlay?.displayName?.ifBlank { "Overlay Layer" } ?: "Overlay Layer"
+        is SelectedItem.AudioItem -> state.selectedAudioClip?.displayName ?: "Audio Track"
+        is SelectedItem.CaptionItem -> state.selectedCaption?.text?.take(22) ?: "Caption"
+        is SelectedItem.FxItem -> state.selectedFxLayer?.type?.displayName ?: "Visual FX"
+        else -> ""
+    }
+    val radialClipSubtitle = when (state.selection) {
+        is SelectedItem.MainClipItem -> state.selectedMainClip?.let {
+            "V1 • ${formatTimecode(it.durationMs)} • ${String.format("%.2gx", it.safeSpeed)}"
+        } ?: "Primary Video Track"
+        is SelectedItem.OverlayItem -> state.selectedOverlay?.let {
+            "V2 Overlay • Z${it.zIndex} • ${formatTimecode(it.durationMs)}"
+        } ?: "Overlay Track"
+        is SelectedItem.AudioItem -> state.selectedAudioClip?.let {
+            "Audio • ${formatTimecode(it.durationMs)}"
+        } ?: "Audio Track"
+        is SelectedItem.CaptionItem -> "Subtitle Caption Track"
+        is SelectedItem.FxItem -> "Visual Effect Region"
+        else -> ""
+    }
+
+    LaunchedEffect(hasRadialSelection) {
+        if (!hasRadialSelection && showRadialMenu) {
+            showRadialMenu = false
+        }
+    }
 
     val requiresGoogleSignInForCloud =
         aiCredState.activeProvider == AiCaptionProvider.FIREBASE_BUILTIN && !authState.isSignedIn
@@ -384,6 +432,10 @@ fun EditorScreen(
 
     BackHandler {
         when {
+            showRadialMenu -> showRadialMenu = false
+            showTransitionPickerModal -> showTransitionPickerModal = false
+            addOnStoreCategory != null -> addOnStoreCategory = null
+            showStudioHelpDirectory -> showStudioHelpDirectory = false
             state.showProCamera -> viewModel.closeProCamera()
             state.isSamplingChromaColor -> viewModel.cancelChromaColorSampling()
             state.activeInspector != InspectorTab.NONE -> viewModel.closeInspector()
@@ -521,7 +573,10 @@ fun EditorScreen(
                             },
                             onOpenLocalTtsStudio = { showLocalTtsSheet = true },
                             onOpenAiLoginSetup = { aiSetupSheetTab = 0 },
-                            onOpenOfflineModelsSetup = { aiSetupSheetTab = 1 }
+                            onOpenOfflineModelsSetup = { aiSetupSheetTab = 1 },
+                            installedPackIds = installedPackIds,
+                            onOpenAddOnStore = { addOnStoreCategory = it },
+                            onOpenTransitionPickerModal = { showTransitionPickerModal = true }
                         )
                     },
                     timelineContent = { mod ->
@@ -536,10 +591,15 @@ fun EditorScreen(
                             onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                             onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                             onSelectAudio = { viewModel.selectItem(SelectedItem.AudioItem(it)) },
-                            onSelectTransition = { viewModel.selectItem(SelectedItem.TransitionItem(it), InspectorTab.TRANSITION) },
+                            onSelectTransition = { clipId ->
+                                viewModel.selectItem(SelectedItem.TransitionItem(clipId), InspectorTab.NONE)
+                                showTransitionPickerModal = true
+                            },
                             onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
                             onSelectFx = { viewModel.selectFxLayer(it) },
                             onTrimMainClip = { id, ds, de -> viewModel.trimMainClip(id, ds, de) },
+                            onTrimMainClipFinished = { viewModel.breakHistoryCoalescing() },
+                            onTrimMainClipToPlayhead = { trimStart -> viewModel.trimMainClipToPlayhead(trimStart) },
                             onTrimOverlay = { id, s, d -> viewModel.trimOverlayTiming(id, s, d) },
                             onTrimAudio = { id, dt, ts, te -> viewModel.trimAudioClip(id, dt, ts, te) },
                             onMoveCaption = { id, s, e -> viewModel.moveOrTrimCaption(id, s, e) },
@@ -584,6 +644,9 @@ fun EditorScreen(
                         onCycleWorkspaceLayout = { workspaceLayout = workspaceLayout.next() },
                         isMcpRunning = mcpStatus.isRunning,
                         onOpenAutomationConsole = { showAutomationConsole = true },
+                        installedAddOnCount = installedPackIds.size,
+                        onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
+                        onOpenStudioHelp = { showStudioHelpDirectory = true },
                         onOpenSettings = onOpenSettings,
                         onUndo = { viewModel.undo() },
                         onRedo = { viewModel.redo() },
@@ -618,10 +681,15 @@ fun EditorScreen(
                                 onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                                 onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                                 onSelectAudio = { viewModel.selectItem(SelectedItem.AudioItem(it)) },
-                                onSelectTransition = { viewModel.selectItem(SelectedItem.TransitionItem(it), InspectorTab.TRANSITION) },
+                                onSelectTransition = { clipId ->
+                                    viewModel.selectItem(SelectedItem.TransitionItem(clipId), InspectorTab.NONE)
+                                    showTransitionPickerModal = true
+                                },
                                 onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
                                 onSelectFx = { viewModel.selectFxLayer(it) },
                                 onTrimMainClip = { id, ds, de -> viewModel.trimMainClip(id, ds, de) },
+                                onTrimMainClipFinished = { viewModel.breakHistoryCoalescing() },
+                                onTrimMainClipToPlayhead = { trimStart -> viewModel.trimMainClipToPlayhead(trimStart) },
                                 onTrimOverlay = { id, s, d -> viewModel.trimOverlayTiming(id, s, d) },
                                 onTrimAudio = { id, dt, ts, te -> viewModel.trimAudioClip(id, dt, ts, te) },
                                 onMoveCaption = { id, s, e -> viewModel.moveOrTrimCaption(id, s, e) },
@@ -629,43 +697,55 @@ fun EditorScreen(
                                 modifier = Modifier.weight(timelineWeight)
                             )
                         } else {
-                            PreviewStage(
-                                aspectRatio = state.aspectRatio,
-                                timeline = state.timeline,
-                                playheadMs = state.playheadMs,
-                                isPlaying = state.isPlaying,
-                                seekNonce = state.seekNonce,
-                                selection = state.selection,
-                                availableFonts = fonts,
-                                snapGuideX = state.snapGuideX,
-                                snapGuideY = state.snapGuideY,
-                                textMotionReplayNonce = state.textMotionReplayNonce,
-                                showScopes = state.showVideoScopes,
-                                scopeMode = state.scopeMode,
-                                onToggleScopeMode = { viewModel.setScopeMode(it) },
-                                isSamplingChromaColor = state.isSamplingChromaColor,
-                                showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
-                                onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
-                                onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
-                                onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
-                                onSelectFx = { viewModel.selectFxLayer(it) },
-                                onUpdateFxRegion = { id, cx, cy, w, h -> viewModel.updateFxRegionLive(id, cx, cy, w, h) },
-                                onClearSelection = { viewModel.selectItem(SelectedItem.None) },
-                                onBeginOverlayGesture = { viewModel.beginOverlayGesture() },
-                                onTransformOverlay = { id, dx, dy, s, r -> viewModel.transformOverlayLive(id, dx, dy, s, r) },
-                                onEndOverlayGesture = { viewModel.endOverlayGesture() },
-                                onDeleteOverlay = {
-                                    viewModel.selectItem(SelectedItem.OverlayItem(it))
-                                    viewModel.deleteSelected()
-                                },
-                                onQuickImportVideo = {
-                                    pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                },
-                                onQuickImportPhoto = {
-                                    pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                                modifier = Modifier.weight(monitorWeight)
-                            )
+                            Box(modifier = Modifier.weight(monitorWeight).fillMaxWidth()) {
+                                PreviewStage(
+                                    aspectRatio = state.aspectRatio,
+                                    timeline = state.timeline,
+                                    playheadMs = state.playheadMs,
+                                    isPlaying = state.isPlaying,
+                                    seekNonce = state.seekNonce,
+                                    selection = state.selection,
+                                    availableFonts = fonts,
+                                    snapGuideX = state.snapGuideX,
+                                    snapGuideY = state.snapGuideY,
+                                    textMotionReplayNonce = state.textMotionReplayNonce,
+                                    showScopes = state.showVideoScopes,
+                                    scopeMode = state.scopeMode,
+                                    onToggleScopeMode = { viewModel.setScopeMode(it) },
+                                    isSamplingChromaColor = state.isSamplingChromaColor,
+                                    showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                                    onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
+                                    onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
+                                    onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
+                                    onSelectFx = { viewModel.selectFxLayer(it) },
+                                    onUpdateFxRegion = { id, cx, cy, w, h -> viewModel.updateFxRegionLive(id, cx, cy, w, h) },
+                                    onClearSelection = { viewModel.selectItem(SelectedItem.None) },
+                                    onBeginOverlayGesture = { viewModel.beginOverlayGesture() },
+                                    onTransformOverlay = { id, dx, dy, s, r -> viewModel.transformOverlayLive(id, dx, dy, s, r) },
+                                    onEndOverlayGesture = { viewModel.endOverlayGesture() },
+                                    onDeleteOverlay = {
+                                        viewModel.selectItem(SelectedItem.OverlayItem(it))
+                                        viewModel.deleteSelected()
+                                    },
+                                    onQuickImportVideo = {
+                                        pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    },
+                                    onQuickImportPhoto = {
+                                        pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (hasRadialSelection) {
+                                    RadialMenuTriggerButton(
+                                        selectedClipName = radialClipTitle,
+                                        isOpen = showRadialMenu,
+                                        onClick = { showRadialMenu = !showRadialMenu },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 10.dp, bottom = 10.dp)
+                                    )
+                                }
+                            }
                         }
 
                         TransportControlBar(
@@ -686,43 +766,55 @@ fun EditorScreen(
                         )
 
                         if (workspaceLayout == WorkspaceLayoutMode.TIMELINE_TOP) {
-                            PreviewStage(
-                                aspectRatio = state.aspectRatio,
-                                timeline = state.timeline,
-                                playheadMs = state.playheadMs,
-                                isPlaying = state.isPlaying,
-                                seekNonce = state.seekNonce,
-                                selection = state.selection,
-                                availableFonts = fonts,
-                                snapGuideX = state.snapGuideX,
-                                snapGuideY = state.snapGuideY,
-                                textMotionReplayNonce = state.textMotionReplayNonce,
-                                showScopes = state.showVideoScopes,
-                                scopeMode = state.scopeMode,
-                                onToggleScopeMode = { viewModel.setScopeMode(it) },
-                                isSamplingChromaColor = state.isSamplingChromaColor,
-                                showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
-                                onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
-                                onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
-                                onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
-                                onSelectFx = { viewModel.selectFxLayer(it) },
-                                onUpdateFxRegion = { id, cx, cy, w, h -> viewModel.updateFxRegionLive(id, cx, cy, w, h) },
-                                onClearSelection = { viewModel.selectItem(SelectedItem.None) },
-                                onBeginOverlayGesture = { viewModel.beginOverlayGesture() },
-                                onTransformOverlay = { id, dx, dy, s, r -> viewModel.transformOverlayLive(id, dx, dy, s, r) },
-                                onEndOverlayGesture = { viewModel.endOverlayGesture() },
-                                onDeleteOverlay = {
-                                    viewModel.selectItem(SelectedItem.OverlayItem(it))
-                                    viewModel.deleteSelected()
-                                },
-                                onQuickImportVideo = {
-                                    pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
-                                },
-                                onQuickImportPhoto = {
-                                    pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                                modifier = Modifier.weight(monitorWeight)
-                            )
+                            Box(modifier = Modifier.weight(monitorWeight).fillMaxWidth()) {
+                                PreviewStage(
+                                    aspectRatio = state.aspectRatio,
+                                    timeline = state.timeline,
+                                    playheadMs = state.playheadMs,
+                                    isPlaying = state.isPlaying,
+                                    seekNonce = state.seekNonce,
+                                    selection = state.selection,
+                                    availableFonts = fonts,
+                                    snapGuideX = state.snapGuideX,
+                                    snapGuideY = state.snapGuideY,
+                                    textMotionReplayNonce = state.textMotionReplayNonce,
+                                    showScopes = state.showVideoScopes,
+                                    scopeMode = state.scopeMode,
+                                    onToggleScopeMode = { viewModel.setScopeMode(it) },
+                                    isSamplingChromaColor = state.isSamplingChromaColor,
+                                    showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                                    onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
+                                    onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
+                                    onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
+                                    onSelectFx = { viewModel.selectFxLayer(it) },
+                                    onUpdateFxRegion = { id, cx, cy, w, h -> viewModel.updateFxRegionLive(id, cx, cy, w, h) },
+                                    onClearSelection = { viewModel.selectItem(SelectedItem.None) },
+                                    onBeginOverlayGesture = { viewModel.beginOverlayGesture() },
+                                    onTransformOverlay = { id, dx, dy, s, r -> viewModel.transformOverlayLive(id, dx, dy, s, r) },
+                                    onEndOverlayGesture = { viewModel.endOverlayGesture() },
+                                    onDeleteOverlay = {
+                                        viewModel.selectItem(SelectedItem.OverlayItem(it))
+                                        viewModel.deleteSelected()
+                                    },
+                                    onQuickImportVideo = {
+                                        pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    },
+                                    onQuickImportPhoto = {
+                                        pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (hasRadialSelection) {
+                                    RadialMenuTriggerButton(
+                                        selectedClipName = radialClipTitle,
+                                        isOpen = showRadialMenu,
+                                        onClick = { showRadialMenu = !showRadialMenu },
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(end = 10.dp, bottom = 10.dp)
+                                    )
+                                }
+                            }
                         } else {
                             MultilayerTimeline(
                                 timeline = state.timeline,
@@ -735,10 +827,15 @@ fun EditorScreen(
                                 onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                                 onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                                 onSelectAudio = { viewModel.selectItem(SelectedItem.AudioItem(it)) },
-                                onSelectTransition = { viewModel.selectItem(SelectedItem.TransitionItem(it), InspectorTab.TRANSITION) },
+                                onSelectTransition = { clipId ->
+                                    viewModel.selectItem(SelectedItem.TransitionItem(clipId), InspectorTab.NONE)
+                                    showTransitionPickerModal = true
+                                },
                                 onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
                                 onSelectFx = { viewModel.selectFxLayer(it) },
                                 onTrimMainClip = { id, ds, de -> viewModel.trimMainClip(id, ds, de) },
+                                onTrimMainClipFinished = { viewModel.breakHistoryCoalescing() },
+                                onTrimMainClipToPlayhead = { trimStart -> viewModel.trimMainClipToPlayhead(trimStart) },
                                 onTrimOverlay = { id, s, d -> viewModel.trimOverlayTiming(id, s, d) },
                                 onTrimAudio = { id, dt, ts, te -> viewModel.trimAudioClip(id, dt, ts, te) },
                                 onMoveCaption = { id, s, e -> viewModel.moveOrTrimCaption(id, s, e) },
@@ -775,7 +872,10 @@ fun EditorScreen(
                                     },
                                     onOpenLocalTtsStudio = { showLocalTtsSheet = true },
                                     onOpenAiLoginSetup = { aiSetupSheetTab = 0 },
-                                    onOpenOfflineModelsSetup = { aiSetupSheetTab = 1 }
+                                    onOpenOfflineModelsSetup = { aiSetupSheetTab = 1 },
+                                    installedPackIds = installedPackIds,
+                                    onOpenAddOnStore = { addOnStoreCategory = it },
+                                    onOpenTransitionPickerModal = { showTransitionPickerModal = true }
                                 )
                             }
                         }
@@ -801,7 +901,7 @@ fun EditorScreen(
                         onAddText = { viewModel.addTextOverlay() },
                         onImportAudio = { pickAudioFile.launch(arrayOf("audio/*")) },
                         onOpenInspector = { viewModel.openInspector(it) },
-                        onOpenTransitions = { viewModel.openTransitionsPicker() },
+                        onOpenTransitions = { showTransitionPickerModal = true },
                         onInsertFreezeFrame = { viewModel.insertFreezeFrameAtPlayhead() },
                         onSplit = { viewModel.splitSelectedAtPlayhead() },
                         onDuplicate = { viewModel.duplicateSelected() },
@@ -810,10 +910,39 @@ fun EditorScreen(
                         onReorderOverlay = { id, up -> viewModel.reorderOverlayZ(id, up) },
                         onOpenLocalTts = { showLocalTtsSheet = true },
                         onOpenAutomationConsole = { showAutomationConsole = true },
+                        onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
+                        onOpenStudioHelp = { showStudioHelpDirectory = true },
                         onClearSelection = { viewModel.selectItem(SelectedItem.None, InspectorTab.NONE) }
                     )
                 }
             }
+
+            // Full-Screen Quick Radial Menu Overlay for Selected Clip
+            EditorRadialMenuOverlay(
+                visible = showRadialMenu && hasRadialSelection,
+                selectedClipTitle = radialClipTitle,
+                selectedClipSubtitle = radialClipSubtitle,
+                canSplit = state.selection is SelectedItem.MainClipItem ||
+                    state.selection is SelectedItem.OverlayItem ||
+                    state.selection is SelectedItem.AudioItem,
+                canDelete = hasRadialSelection,
+                canTransition = state.timeline.mainClips.size >= 2,
+                onAction = { action ->
+                    showRadialMenu = false
+                    when (action) {
+                        RadialToolAction.SPLIT -> viewModel.splitSelectedAtPlayhead()
+                        RadialToolAction.DUPLICATE -> viewModel.duplicateSelected()
+                        RadialToolAction.DELETE -> viewModel.deleteSelected()
+                        RadialToolAction.TRANSITION -> showTransitionPickerModal = true
+                        RadialToolAction.TRIM -> viewModel.closeInspector()
+                        RadialToolAction.AUDIO -> viewModel.openInspector(InspectorTab.AUDIO)
+                        RadialToolAction.FILTERS -> viewModel.openInspector(InspectorTab.FILTERS)
+                        RadialToolAction.SPEED -> viewModel.openInspector(InspectorTab.SPEED)
+                    }
+                },
+                onDismiss = { showRadialMenu = false },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 
@@ -941,6 +1070,55 @@ fun EditorScreen(
         )
     }
 
+    if (showTransitionPickerModal) {
+        val selectedSeamId = (state.selection as? SelectedItem.TransitionItem)?.afterClipId
+            ?: (state.selection as? SelectedItem.MainClipItem)?.clipId
+            ?: state.timeline.mainClips.firstOrNull()?.id
+        TransitionPickerModal(
+            clips = state.timeline.mainClips,
+            selectedClipId = selectedSeamId,
+            installedPackIds = installedPackIds,
+            onSelectSeamClip = { afterId ->
+                viewModel.selectItem(SelectedItem.TransitionItem(afterId), InspectorTab.NONE)
+            },
+            onApplyTransition = { clipId, spec ->
+                viewModel.updateTransition(clipId, spec.type, spec.durationMs)
+                showTransitionPickerModal = false
+            },
+            onApplyToAllCuts = { spec ->
+                viewModel.applyTransitionToAllCuts(spec.type, spec.durationMs)
+                showTransitionPickerModal = false
+            },
+            onPreviewOnTimeline = { clipId ->
+                showTransitionPickerModal = false
+                viewModel.previewTransitionSeam(clipId)
+            },
+            onOpenAddOnStore = { category ->
+                showTransitionPickerModal = false
+                addOnStoreCategory = category
+            },
+            onDismiss = { showTransitionPickerModal = false }
+        )
+    }
+
+    addOnStoreCategory?.let { initialCat ->
+        AddOnStoreSheet(
+            packs = addOnPacks,
+            initialCategory = initialCat,
+            statusMessage = addOnStatusMessage,
+            onDownloadPack = { packId -> addOnPackManager.downloadPack(packId) },
+            onInstallAllInCategory = { category -> addOnPackManager.installAllInCategory(category) },
+            onUninstallPack = { packId -> addOnPackManager.uninstallPack(packId) },
+            onDismiss = { addOnStoreCategory = null }
+        )
+    }
+
+    if (showStudioHelpDirectory) {
+        StudioHelpDirectoryModal(
+            onDismiss = { showStudioHelpDirectory = false }
+        )
+    }
+
     if (showRenameDialog) {
         var draft by remember(state.projectTitle) { mutableStateOf(state.projectTitle) }
         AlertDialog(
@@ -1002,6 +1180,9 @@ private fun StudioTopBar(
     onCycleWorkspaceLayout: () -> Unit = {},
     isMcpRunning: Boolean = false,
     onOpenAutomationConsole: () -> Unit = {},
+    installedAddOnCount: Int = 0,
+    onOpenAddOnStore: () -> Unit = {},
+    onOpenStudioHelp: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
@@ -1093,6 +1274,30 @@ private fun StudioTopBar(
                     imageVector = Icons.Default.Terminal,
                     contentDescription = "MCP and JSON-RPC Automation Console",
                     tint = if (isMcpRunning) TrackOverlayEmerald else SilverMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onOpenAddOnStore,
+                modifier = Modifier.size(34.dp).testTag("addons_topbar_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Extension,
+                    contentDescription = "Downloadable Add-On Packs ($installedAddOnCount installed)",
+                    tint = if (installedAddOnCount > 0) CinemaAmber else SilverMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onOpenStudioHelp,
+                modifier = Modifier.size(34.dp).testTag("studio_help_topbar_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                    contentDescription = "Feature Guide & Instructions",
+                    tint = TrackOverlayEmerald,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1346,7 +1551,10 @@ private fun ActiveInspectorHost(
     onGoogleSignIn: () -> Unit = {},
     onOpenLocalTtsStudio: () -> Unit = {},
     onOpenAiLoginSetup: () -> Unit,
-    onOpenOfflineModelsSetup: () -> Unit
+    onOpenOfflineModelsSetup: () -> Unit,
+    installedPackIds: Set<String> = emptySet(),
+    onOpenAddOnStore: (AddOnCategory) -> Unit = {},
+    onOpenTransitionPickerModal: () -> Unit = {}
 ) {
     when (state.activeInspector) {
         InspectorTab.FILTERS -> {
@@ -1354,6 +1562,8 @@ private fun ActiveInspectorHost(
             FilterInspector(
                 currentPreset = clip?.filterPreset ?: FilterPreset.ORIGINAL,
                 intensity = clip?.filterIntensity ?: 1f,
+                installedPackIds = installedPackIds,
+                onOpenAddOnStore = onOpenAddOnStore,
                 onSelectFilter = { p, i -> viewModel.updateSelectedFilter(p, i) },
                 onApplyAll = { viewModel.applyFilterToAllClips() },
                 onClose = { viewModel.closeInspector() }
@@ -1404,6 +1614,7 @@ private fun ActiveInspectorHost(
                         )
                     }
                 },
+                onOpenFullModal = onOpenTransitionPickerModal,
                 onClose = { viewModel.closeInspector() }
             )
         }
@@ -1449,6 +1660,8 @@ private fun ActiveInspectorHost(
                 isRecordingVoiceover = state.isRecordingVoiceover,
                 voiceoverLevel = state.voiceoverLevel,
                 voiceoverElapsedMs = state.voiceoverElapsedMs,
+                installedPackIds = installedPackIds,
+                onOpenAddOnStore = onOpenAddOnStore,
                 onToggleVoiceoverRecording = onToggleVoiceover,
                 onExtractAudio = { viewModel.extractAudioFromSelectedClip() },
                 onPreviewSfx = { viewModel.previewCinemaSfx(it) },
@@ -1603,6 +1816,9 @@ private fun ActiveInspectorHost(
                 TextStyleInspector(
                     overlay = overlay,
                     availableFonts = fonts,
+                    installedPackIds = installedPackIds,
+                    onApplyStylePreset = { preset -> viewModel.applyTextStylePreset(preset) },
+                    onOpenAddOnStore = onOpenAddOnStore,
                     onUpdate = { viewModel.updateSelectedTextOverlay(it) },
                     onReplayTextMotion = { viewModel.replaySelectedTextMotion() },
                     onImportFont = onImportFont,
@@ -1681,6 +1897,8 @@ private fun ContextualToolRail(
     onReorderOverlay: (String, Boolean) -> Unit,
     onOpenLocalTts: () -> Unit = {},
     onOpenAutomationConsole: () -> Unit = {},
+    onOpenAddOnStore: () -> Unit = {},
+    onOpenStudioHelp: () -> Unit = {},
     onClearSelection: () -> Unit
 ) {
     Surface(color = StudioSlate) {
@@ -1866,6 +2084,20 @@ private fun ContextualToolRail(
                         isActive = state.activeInspector == InspectorTab.FONTS,
                         onClick = { onOpenInspector(InspectorTab.FONTS) },
                         testTag = "tool_fonts"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.Extension,
+                        label = "Add-Ons",
+                        tint = CinemaAmber,
+                        onClick = onOpenAddOnStore,
+                        testTag = "tool_addons_store"
+                    )
+                    ToolRailButton(
+                        icon = Icons.AutoMirrored.Filled.HelpOutline,
+                        label = "Guide ?",
+                        tint = TrackOverlayEmerald,
+                        onClick = onOpenStudioHelp,
+                        testTag = "tool_studio_guide"
                     )
                     ToolRailButton(
                         icon = Icons.Default.AspectRatio,

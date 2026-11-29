@@ -599,8 +599,10 @@ fun PreviewStage(
                                 .graphicsLayer {
                                     alpha = transitionVisual.partnerAlpha.coerceIn(0f, 1f)
                                     translationX = transitionVisual.partnerTranslationXFrac * stageWPx
+                                    translationY = transitionVisual.partnerTranslationYFrac * stageHPx
                                     scaleX = transitionVisual.partnerScale
                                     scaleY = transitionVisual.partnerScale
+                                    rotationZ = transitionVisual.partnerRotationDegrees
                                 }
                         ) {
                             AsyncImage(
@@ -639,7 +641,9 @@ fun PreviewStage(
                     }
 
                     val needsWipeClip = transitionVisual.wipeClipStartFrac > 0.001f ||
-                        transitionVisual.wipeClipEndFrac < 0.999f
+                        transitionVisual.wipeClipEndFrac < 0.999f ||
+                        transitionVisual.wipeClipTopFrac > 0.001f ||
+                        transitionVisual.wipeClipBottomFrac < 0.999f
 
                     val clipLocalMs = activeRange?.let { (playheadMs - it.startMs).coerceIn(0L, activeClip.durationMs) } ?: 0L
                     val flipX = if (clipMotion.flipHorizontal) -1f else 1f
@@ -690,9 +694,11 @@ fun PreviewStage(
                             .then(
                                 if (needsWipeClip) {
                                     Modifier.clip(
-                                        HorizontalFractionClipShape(
+                                        RectFractionClipShape(
                                             startFrac = transitionVisual.wipeClipStartFrac,
-                                            endFrac = transitionVisual.wipeClipEndFrac
+                                            endFrac = transitionVisual.wipeClipEndFrac,
+                                            topFrac = transitionVisual.wipeClipTopFrac,
+                                            bottomFrac = transitionVisual.wipeClipBottomFrac
                                         )
                                     )
                                 } else {
@@ -718,10 +724,11 @@ fun PreviewStage(
                                 alpha = (transitionVisual.activeAlpha * clipMotion.opacity).coerceIn(0f, 1f)
                                 translationX = (transitionVisual.activeTranslationXFrac * stageWPx) +
                                     (clipMotion.offsetX * stageWPx)
-                                translationY = clipMotion.offsetY * stageHPx
+                                translationY = (transitionVisual.activeTranslationYFrac * stageHPx) +
+                                    (clipMotion.offsetY * stageHPx)
                                 scaleX = transitionVisual.activeScaleX * clipMotion.scale * fullFillBoost * fullMagScale * flipX
                                 scaleY = transitionVisual.activeScaleY * clipMotion.scale * fullFillBoost * fullMagScale * flipY
-                                rotationZ = clipMotion.rotationDegrees
+                                rotationZ = clipMotion.rotationDegrees + transitionVisual.activeRotationDegrees
                             }
                     ) {
                         val cutoutImg = mainCutoutBitmap
@@ -1015,14 +1022,18 @@ private fun applyCenterCropTransform(textureView: TextureView, videoSize: VideoS
     textureView.setTransform(matrix)
 }
 
-private class HorizontalFractionClipShape(
+private class RectFractionClipShape(
     private val startFrac: Float,
-    private val endFrac: Float
+    private val endFrac: Float,
+    private val topFrac: Float = 0f,
+    private val bottomFrac: Float = 1f
 ) : Shape {
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val left = (startFrac.coerceIn(0f, 1f) * size.width)
         val right = (endFrac.coerceIn(startFrac.coerceIn(0f, 1f), 1f) * size.width)
-        return Outline.Rectangle(Rect(left = left, top = 0f, right = right, bottom = size.height))
+        val top = (topFrac.coerceIn(0f, 1f) * size.height)
+        val bottom = (bottomFrac.coerceIn(topFrac.coerceIn(0f, 1f), 1f) * size.height)
+        return Outline.Rectangle(Rect(left = left, top = top, right = right, bottom = bottom))
     }
 }
 
@@ -1327,7 +1338,7 @@ private fun TransitionFxOverlayLayer(
     progress: Float,
     visual: TransitionVisualState
 ) {
-    // 1. Wipe edge highlight line
+    // 1. Wipe edge highlight line (Horizontal & Vertical)
     if (type == TransitionType.WIPE_RIGHT || type == TransitionType.WIPE_LEFT) {
         val p = progress.coerceIn(0f, 1f)
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -1339,14 +1350,44 @@ private fun TransitionFxOverlayLayer(
                 strokeWidth = 2.dp.toPx()
             )
         }
+    } else if (type == TransitionType.WIPE_UP || type == TransitionType.WIPE_DOWN) {
+        val p = progress.coerceIn(0f, 1f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val edgeY = if (type == TransitionType.WIPE_DOWN) p * size.height else (1f - p) * size.height
+            drawLine(
+                color = CinemaAmber.copy(alpha = 0.85f),
+                start = Offset(0f, edgeY),
+                end = Offset(size.width, edgeY),
+                strokeWidth = 2.dp.toPx()
+            )
+        }
     }
 
-    // 2. Dip-to-Black / Dip-to-White veil
+    // 2. Dip-to-Black / Dip-to-White / Dip-to-Gold veil
     if (visual.dipBlackAlpha > 0.01f) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = visual.dipBlackAlpha)))
     }
     if (visual.dipWhiteAlpha > 0.01f) {
         Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = visual.dipWhiteAlpha)))
+    }
+    if (visual.dipGoldAlpha > 0.01f) {
+        Box(modifier = Modifier.fillMaxSize().background(Color(0xFFF59E0B).copy(alpha = visual.dipGoldAlpha)))
+    }
+    if (visual.prismFlareStrength > 0.02f) {
+        val pf = visual.prismFlareStrength
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Color(0xFF38BDF8).copy(alpha = 0.38f * pf),
+                            Color(0xFFFDE047).copy(alpha = 0.45f * pf),
+                            Color(0xFFF43F5E).copy(alpha = 0.38f * pf)
+                        )
+                    )
+                )
+        )
     }
 
     // 3. Directional Blur & Whip Pan motion streak sheen
@@ -1509,6 +1550,7 @@ private fun VideoGradePreviewOverlay(
         FilterPreset.MIDNIGHT_COOL -> Color(0xFF1E3A8A).copy(alpha = 0.28f * intensity)
         FilterPreset.GOLDEN_HOUR -> Color(0xFFF59E0B).copy(alpha = 0.25f * intensity)
         FilterPreset.MATTE_FILM -> Color(0xFF6B7280).copy(alpha = 0.22f * intensity)
+        else -> Color(preset.swatchHex).copy(alpha = 0.24f * intensity)
     }
     if (presetTint.alpha > 0.005f) {
         Box(modifier = Modifier.fillMaxSize().background(presetTint))
