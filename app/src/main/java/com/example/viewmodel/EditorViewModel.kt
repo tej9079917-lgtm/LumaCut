@@ -12,6 +12,8 @@ import com.example.ai.CaptionOutputMode
 import com.example.ai.GeminiColoristService
 import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.automation.EditorAutomationBridge
+import com.example.data.BrandKitConfig
+import com.example.data.ProjectBundleManager
 import com.example.data.StudioRepository
 import com.example.data.TextStyleAddOnPreset
 import com.example.history.AddAudioClipCommand
@@ -23,6 +25,7 @@ import com.example.history.AspectRatioCommand
 import com.example.history.AudioSettingsCommand
 import com.example.history.BatchTransitionChangeCommand
 import com.example.history.CanvasBackdropCommand
+import com.example.history.TimelineSnapshotCommand
 import com.example.history.ClipKeyframesCommand
 import com.example.history.ClipSpeedCommand
 import com.example.history.ClipSpeedSnapshot
@@ -91,15 +94,22 @@ import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
 import com.example.model.ClipTransform
 import com.example.model.ColorAdjustments
+import com.example.model.CompoundClipGroup
 import com.example.model.CropRect
 import com.example.model.CutoutBackgroundMode
+import com.example.model.DoodleStroke
 import com.example.model.ExportConfig
+import com.example.model.ExportOutputFormat
 import com.example.model.ExportResolution
 import com.example.model.ExportState
 import com.example.model.ExportVideoCodec
 import com.example.model.FilterPreset
 import com.example.model.FxLayer
 import com.example.model.FxShape
+import com.example.model.MotionTrackData
+import com.example.model.SplitScreenLayout
+import com.example.model.TimelineChapterMarker
+import com.example.model.formatTimecode
 import com.example.model.FxType
 import com.example.model.KeyframeEasing
 import com.example.model.KeyframeEvaluator
@@ -171,7 +181,8 @@ enum class InspectorTab {
     IMAGE_OVERLAY,
     VIDEO_OVERLAY,
     CANVAS,
-    FONTS
+    FONTS,
+    DOODLE
 }
 
 data class EditorUiState(
@@ -217,7 +228,10 @@ data class EditorUiState(
     val isLiveMicDictating: Boolean = false,
     val liveMicPartialText: String = "",
     val localTtsSynthesizing: Boolean = false,
-    val localTtsError: String? = null
+    val localTtsError: String? = null,
+    val compareBeforeAfter: Boolean = false,
+    val smartToolProcessing: Boolean = false,
+    val smartToolStatus: String? = null
 ) {
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
@@ -1760,8 +1774,229 @@ class EditorViewModel(
         }
     }
 
+    fun placeKeyframeAtLocalMs(localMs: Long) {
+        pausePlayback()
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null) {
+            val clamped = localMs.coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+            val existing = KeyframeEvaluator.findKeyframeNearList(selOverlay.keyframes, clamped, toleranceMs = 90L)
+            if (existing != null) {
+                seekTo(selOverlay.startTimeMs + existing.timeOffsetMs)
+                return
+            }
+            val eval = KeyframeEvaluator.evaluateOverlay(selOverlay, selOverlay.startTimeMs + clamped)
+            val added = TransformKeyframe(
+                timeOffsetMs = clamped,
+                offsetX = eval.offsetX,
+                offsetY = eval.offsetY,
+                scale = eval.scale,
+                rotationDegrees = eval.rotationDegrees,
+                opacity = eval.opacity
+            )
+            val updated = selOverlay.copy(keyframes = (selOverlay.keyframes + added).sortedBy { it.timeOffsetMs })
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = updated,
+                    label = "Add Layer Keyframe (${String.format("%.2fs", clamped / 1000f)})",
+                    mergeKey = null
+                )
+            )
+            seekTo(selOverlay.startTimeMs + clamped)
+            _feedback.tryEmit("Placed layer keyframe at ${String.format("%.2fs", clamped / 1000f)}")
+            return
+        }
+
+        val targetId = resolveTargetMainClipId() ?: return
+        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
+        val clip = range.clip
+        val clamped = localMs.coerceIn(0L, clip.durationMs.coerceAtLeast(1L))
+        val existing = KeyframeEvaluator.findKeyframeNear(clip, clamped, toleranceMs = 90L)
+        if (existing != null) {
+            seekTo(range.startMs + existing.timeOffsetMs)
+            return
+        }
+        val eval = KeyframeEvaluator.evaluate(clip, clamped)
+        val added = TransformKeyframe(
+            timeOffsetMs = clamped,
+            offsetX = eval.offsetX,
+            offsetY = eval.offsetY,
+            scale = eval.scale,
+            rotationDegrees = eval.rotationDegrees,
+            opacity = eval.opacity
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            ClipKeyframesCommand(
+                clipId = clip.id,
+                beforeBaseTransform = clip.baseTransform,
+                beforeKeyframes = clip.keyframes,
+                afterBaseTransform = clip.baseTransform,
+                afterKeyframes = (clip.keyframes + added).sortedBy { it.timeOffsetMs },
+                label = "Add Keyframe (${String.format("%.2fs", clamped / 1000f)})",
+                mergeKey = null
+            )
+        )
+        seekTo(range.startMs + clamped)
+        _feedback.tryEmit("Placed keyframe at ${String.format("%.2fs", clamped / 1000f)}")
+    }
+
+    fun moveKeyframeToLocalMs(keyframeId: String, newLocalMs: Long) {
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null) {
+            val moved = KeyframeEvaluator.moveKeyframeInList(
+                keyframes = selOverlay.keyframes,
+                keyframeId = keyframeId,
+                newTimeOffsetMs = newLocalMs,
+                durationMs = selOverlay.durationMs
+            )
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(keyframes = moved),
+                    label = "Retime Layer Keyframe",
+                    mergeKey = "move_overlay_kf:${selOverlay.id}:$keyframeId"
+                )
+            )
+            return
+        }
+        val targetId = resolveTargetMainClipId() ?: return
+        val clip = state.timeline.mainClips.firstOrNull { it.id == targetId } ?: return
+        val moved = KeyframeEvaluator.moveKeyframeInList(
+            keyframes = clip.keyframes,
+            keyframeId = keyframeId,
+            newTimeOffsetMs = newLocalMs,
+            durationMs = clip.durationMs
+        )
+        dispatchCommand(
+            ClipKeyframesCommand(
+                clipId = clip.id,
+                beforeBaseTransform = clip.baseTransform,
+                beforeKeyframes = clip.keyframes,
+                afterBaseTransform = clip.baseTransform,
+                afterKeyframes = moved,
+                label = "Retime Keyframe",
+                mergeKey = "move_clip_kf:${clip.id}:$keyframeId"
+            )
+        )
+    }
+
+    fun updateOverlayTransformAtPlayhead(transform: ClipTransform) {
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay ?: return
+        val localMs = (state.playheadMs - selOverlay.startTimeMs).coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+        val clamped = transform.copy(
+            offsetX = transform.offsetX.coerceIn(-1f, 1f),
+            offsetY = transform.offsetY.coerceIn(-1f, 1f),
+            scale = transform.scale.coerceIn(0.25f, 3.0f),
+            rotationDegrees = transform.rotationDegrees.coerceIn(-180f, 180f),
+            opacity = transform.opacity.coerceIn(0f, 1f)
+        )
+        if (selOverlay.keyframes.isEmpty()) {
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(
+                        offsetX = clamped.offsetX,
+                        offsetY = clamped.offsetY,
+                        scale = clamped.scale,
+                        rotationDegrees = clamped.rotationDegrees,
+                        opacity = clamped.opacity
+                    ),
+                    label = "Transform Layer",
+                    mergeKey = "overlay_base_kf:${selOverlay.id}"
+                )
+            )
+        } else {
+            val near = KeyframeEvaluator.findKeyframeNearList(selOverlay.keyframes, localMs, toleranceMs = 90L)
+            val updatedKfs = if (near != null) {
+                selOverlay.keyframes.map {
+                    if (it.id == near.id) {
+                        it.copy(
+                            offsetX = clamped.offsetX,
+                            offsetY = clamped.offsetY,
+                            scale = clamped.scale,
+                            rotationDegrees = clamped.rotationDegrees,
+                            opacity = clamped.opacity
+                        )
+                    } else it
+                }
+            } else {
+                (selOverlay.keyframes + TransformKeyframe(
+                    timeOffsetMs = localMs,
+                    offsetX = clamped.offsetX,
+                    offsetY = clamped.offsetY,
+                    scale = clamped.scale,
+                    rotationDegrees = clamped.rotationDegrees,
+                    opacity = clamped.opacity
+                )).sortedBy { it.timeOffsetMs }
+            }
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(keyframes = updatedKfs),
+                    label = "Animate Layer Keyframe",
+                    mergeKey = "overlay_kf_at:${selOverlay.id}:${near?.id ?: localMs}"
+                )
+            )
+        }
+    }
+
+    fun toggleSelectedLayerKeyframeAtPlayhead() {
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null) {
+            pausePlayback()
+            val localMs = (state.playheadMs - selOverlay.startTimeMs).coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+            val existing = KeyframeEvaluator.findKeyframeNearList(selOverlay.keyframes, localMs, toleranceMs = 90L)
+            historyManager.breakCoalescing()
+            if (existing != null) {
+                dispatchCommand(
+                    OverlayPropertyCommand(
+                        overlayId = selOverlay.id,
+                        before = selOverlay,
+                        after = selOverlay.copy(keyframes = selOverlay.keyframes.filterNot { it.id == existing.id }),
+                        label = "Remove Layer Keyframe",
+                        mergeKey = null
+                    )
+                )
+                _feedback.tryEmit("Removed layer keyframe")
+            } else {
+                placeKeyframeAtLocalMs(localMs)
+            }
+        } else {
+            toggleKeyframeAtPlayhead()
+        }
+    }
+
     fun updateActiveKeyframeEasing(easing: KeyframeEasing) {
         val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null && selOverlay.keyframes.isNotEmpty()) {
+            val localMs = (state.playheadMs - selOverlay.startTimeMs).coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+            val targetKf = KeyframeEvaluator.findKeyframeNearList(selOverlay.keyframes, localMs, toleranceMs = 90L)
+                ?: selOverlay.keyframes.sortedBy { it.timeOffsetMs }.lastOrNull { it.timeOffsetMs <= localMs }
+                ?: selOverlay.keyframes.first()
+            val updated = selOverlay.keyframes.map { if (it.id == targetKf.id) it.copy(easing = easing) else it }
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(keyframes = updated),
+                    label = "Layer Easing: ${easing.displayName}",
+                    mergeKey = null
+                )
+            )
+            return
+        }
         val targetId = resolveTargetMainClipId() ?: return
         val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
         val clip = range.clip
@@ -1788,6 +2023,17 @@ class EditorViewModel(
     fun jumpToRelativeKeyframe(next: Boolean) {
         pausePlayback()
         val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null) {
+            val localMs = (state.playheadMs - selOverlay.startTimeMs).coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+            val targetLocal = if (next) {
+                KeyframeEvaluator.nextKeyframeTimeMsList(selOverlay.keyframes, localMs)
+            } else {
+                KeyframeEvaluator.previousKeyframeTimeMsList(selOverlay.keyframes, localMs)
+            }
+            if (targetLocal != null) seekTo(selOverlay.startTimeMs + targetLocal)
+            return
+        }
         val targetId = resolveTargetMainClipId() ?: return
         val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
         val localMs = (state.playheadMs - range.startMs).coerceIn(0L, range.clip.durationMs)
@@ -1804,10 +2050,8 @@ class EditorViewModel(
     fun applyMotionPreset(preset: MotionPreset) {
         pausePlayback()
         val state = _uiState.value
-        val targetId = resolveTargetMainClipId() ?: return
-        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
-        val clip = range.clip
-        val endMs = clip.durationMs.coerceAtLeast(300L)
+        val selOverlay = state.selectedOverlay
+        val endMs = (selOverlay?.durationMs ?: state.timeline.mainClipRanges().firstOrNull { it.clip.id == resolveTargetMainClipId() }?.clip?.durationMs ?: 3000L).coerceAtLeast(300L)
         val kfs = when (preset) {
             MotionPreset.KEN_BURNS_IN -> listOf(
                 TransformKeyframe(timeOffsetMs = 0L, scale = 1.0f, easing = KeyframeEasing.EASE_IN_OUT),
@@ -1822,8 +2066,31 @@ class EditorViewModel(
                 TransformKeyframe(timeOffsetMs = (endMs * 0.45f).toLong().coerceAtLeast(200L), scale = 1.08f, rotationDegrees = 0f, easing = KeyframeEasing.EASE_OUT),
                 TransformKeyframe(timeOffsetMs = endMs, scale = 1.0f, rotationDegrees = 0f, easing = KeyframeEasing.EASE_IN_OUT)
             )
+            MotionPreset.FADE_REVEAL -> listOf(
+                TransformKeyframe(timeOffsetMs = 0L, scale = 0.94f, opacity = 0f, easing = KeyframeEasing.EASE_OUT),
+                TransformKeyframe(timeOffsetMs = (endMs * 0.25f).toLong().coerceAtLeast(180L), scale = 1.0f, opacity = 1f, easing = KeyframeEasing.EASE_IN_OUT),
+                TransformKeyframe(timeOffsetMs = (endMs * 0.80f).toLong().coerceAtLeast(240L), scale = 1.0f, opacity = 1f, easing = KeyframeEasing.EASE_IN),
+                TransformKeyframe(timeOffsetMs = endMs, scale = 0.96f, opacity = 0f, easing = KeyframeEasing.EASE_IN)
+            )
         }
         historyManager.breakCoalescing()
+        if (selOverlay != null) {
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(keyframes = kfs),
+                    label = "Layer Motion: ${preset.label}",
+                    mergeKey = null
+                )
+            )
+            seekTo(selOverlay.startTimeMs)
+            _feedback.tryEmit("Applied ${preset.label} to layer")
+            return
+        }
+        val targetId = resolveTargetMainClipId() ?: return
+        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
+        val clip = range.clip
         dispatchCommand(
             ClipKeyframesCommand(
                 clipId = clip.id,
@@ -1840,8 +2107,24 @@ class EditorViewModel(
     }
 
     fun resetClipMotion() {
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null) {
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(offsetX = 0f, offsetY = 0f, scale = 1f, rotationDegrees = 0f, opacity = 1f, keyframes = emptyList()),
+                    label = "Reset Layer Motion",
+                    mergeKey = null
+                )
+            )
+            _feedback.tryEmit("Reset layer keyframes")
+            return
+        }
         val targetId = resolveTargetMainClipId() ?: return
-        val clip = _uiState.value.timeline.mainClips.firstOrNull { it.id == targetId } ?: return
+        val clip = state.timeline.mainClips.firstOrNull { it.id == targetId } ?: return
         historyManager.breakCoalescing()
         dispatchCommand(
             ClipKeyframesCommand(
@@ -2673,15 +2956,84 @@ class EditorViewModel(
     fun startMp4Export() {
         pausePlayback()
         val state = _uiState.value
-        exportEngine.startExport(
-            scope = viewModelScope,
-            projectTitle = state.projectTitle,
-            aspectRatio = state.aspectRatio,
-            timeline = state.timeline,
-            availableFonts = availableFonts.value,
-            config = state.exportConfig
-        ) { newExportState ->
-            _uiState.update { it.copy(exportState = newExportState) }
+        when (state.exportConfig.outputFormat) {
+            ExportOutputFormat.MP4_VIDEO -> {
+                exportEngine.startExport(
+                    scope = viewModelScope,
+                    projectTitle = state.projectTitle,
+                    aspectRatio = state.aspectRatio,
+                    timeline = state.timeline,
+                    availableFonts = availableFonts.value,
+                    config = state.exportConfig
+                ) { newExportState ->
+                    _uiState.update { it.copy(exportState = newExportState) }
+                }
+            }
+            ExportOutputFormat.ANIMATED_GIF -> {
+                viewModelScope.launch {
+                    _uiState.update { it.copy(exportState = ExportState.Exporting(5, "Preparing GIF frames…")) }
+                    runCatching {
+                        com.example.media.FrameThumbnailExtractor.exportTimelineToGif(
+                            context = appContext,
+                            timeline = state.timeline,
+                            projectTitle = state.projectTitle
+                        ) { pct, stage ->
+                            _uiState.update { it.copy(exportState = ExportState.Exporting(pct, stage)) }
+                        }
+                    }.onSuccess { res ->
+                        _uiState.update {
+                            it.copy(exportState = ExportState.Success(res.contentUri, res.displayName, res.sizeMb, res.savedToGallery))
+                        }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(exportState = ExportState.Error(err.message ?: "GIF export failed")) }
+                    }
+                }
+            }
+            ExportOutputFormat.AUDIO_WAV -> {
+                viewModelScope.launch {
+                    _uiState.update { it.copy(exportState = ExportState.Exporting(10, "Extracting timeline audio…")) }
+                    runCatching {
+                        com.example.media.FrameThumbnailExtractor.exportTimelineAudioToWav(
+                            context = appContext,
+                            timeline = state.timeline,
+                            projectTitle = state.projectTitle
+                        ) { pct, stage ->
+                            _uiState.update { it.copy(exportState = ExportState.Exporting(pct, stage)) }
+                        }
+                    }.onSuccess { res ->
+                        _uiState.update {
+                            it.copy(exportState = ExportState.Success(res.contentUri, res.displayName, res.sizeMb, res.savedToGallery))
+                        }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(exportState = ExportState.Error(err.message ?: "WAV export failed")) }
+                    }
+                }
+            }
+            ExportOutputFormat.FRAME_PNG -> {
+                viewModelScope.launch {
+                    val range = state.timeline.mainClipAt(state.playheadMs)
+                    if (range == null) {
+                        _uiState.update { it.copy(exportState = ExportState.Error("Add a video or photo clip first.")) }
+                        return@launch
+                    }
+                    _uiState.update { it.copy(exportState = ExportState.Exporting(35, "Rendering PNG frame snapshot…")) }
+                    runCatching {
+                        val localMs = (state.playheadMs - range.startMs).coerceIn(0L, range.clip.durationMs)
+                        com.example.media.FrameThumbnailExtractor.exportFrameSnapshotPng(
+                            context = appContext,
+                            clip = range.clip,
+                            localTimelineMs = localMs,
+                            projectTitle = state.projectTitle
+                        )
+                    }.onSuccess { res ->
+                        _uiState.update {
+                            it.copy(exportState = ExportState.Success(res.contentUri, res.displayName, res.sizeMb, res.savedToGallery))
+                        }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(exportState = ExportState.Error(err.message ?: "PNG snapshot failed")) }
+                    }
+                }
+            }
         }
     }
 
@@ -3686,6 +4038,537 @@ class EditorViewModel(
             return org.json.JSONObject()
                 .put("status", "queued")
                 .put("projectId", _uiState.value.projectId)
+        }
+    }
+
+    // --- Smart Editing, Before/After Compare, Doodle, Chapters, Dual Captions, Brand Kit & Project Bundles ---
+
+    fun toggleCompareBeforeAfter() {
+        _uiState.update { it.copy(compareBeforeAfter = !it.compareBeforeAfter) }
+    }
+
+    fun clearSmartToolStatus() {
+        _uiState.update { it.copy(smartToolStatus = null) }
+    }
+
+    fun runAutoSilenceRemover(clipId: String, thresholdDb: Float, minSilenceMs: Long) {
+        pausePlayback()
+        val state = _uiState.value
+        val clipIndex = state.timeline.mainClips.indexOfFirst { it.id == clipId }
+        if (clipIndex < 0) return
+        val clip = state.timeline.mainClips[clipIndex]
+        viewModelScope.launch {
+            _uiState.update { it.copy(smartToolProcessing = true, smartToolStatus = "Scanning audio peaks for silent pauses…") }
+            val peaks = com.example.media.SmartEditingEngine.analyzeClipAudioPeaks(appContext, clip)
+            val silences = com.example.media.SmartEditingEngine.detectSilenceRanges(
+                peaks = peaks,
+                clipDurationMs = clip.durationMs,
+                silenceThresholdDb = thresholdDb,
+                minSilenceMs = minSilenceMs
+            )
+            if (silences.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        smartToolProcessing = false,
+                        smartToolStatus = "No silent pauses below ${thresholdDb.toInt()} dB found. Try raising the threshold."
+                    )
+                }
+                return@launch
+            }
+            val splitClips = com.example.media.SmartEditingEngine.planJumpCutClips(clip, silences)
+            val nextMain = state.timeline.mainClips.toMutableList().apply {
+                removeAt(clipIndex)
+                addAll(clipIndex, splitClips)
+            }
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                ReplaceMainClipsCommand(
+                    beforeClips = state.timeline.mainClips,
+                    afterClips = nextMain,
+                    label = "Auto Silence Remove (${silences.size} cuts)"
+                ),
+                newSelection = SelectedItem.MainClipItem(splitClips.first().id)
+            )
+            val msg = "Jump-Cut AI removed ${silences.size} silent pause(s) → ${splitClips.size} tight segments"
+            _uiState.update { it.copy(smartToolProcessing = false, smartToolStatus = msg) }
+            _feedback.tryEmit(msg)
+        }
+    }
+
+    fun runAutoBeatSync(beatsPerCut: Int) {
+        pausePlayback()
+        val state = _uiState.value
+        val beats = state.timeline.audioClips.flatMap { it.timelineBeatPositionsMs() }.distinct().sorted()
+        val effectiveBeats = if (beats.size >= 2) {
+            beats
+        } else {
+            // Fallback steady 120 BPM musical grid (every 500ms) when audio track has not been beat-analyzed yet
+            (0L..state.timeline.totalDurationMs.coerceAtLeast(10_000L) step 500L).toList()
+        }
+        val synced = com.example.media.SmartEditingEngine.planBeatSyncClips(
+            clips = state.timeline.mainClips,
+            beatPositionsMs = effectiveBeats,
+            beatsPerCut = beatsPerCut
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            ReplaceMainClipsCommand(
+                beforeClips = state.timeline.mainClips,
+                afterClips = synced,
+                label = "Auto-Beat Sync (${synced.size} clips)"
+            )
+        )
+        val msg = "Synced ${synced.size} clip cuts to music beats (every $beatsPerCut beat)"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun runAutoReframe916(clipId: String, zoomScale: Float) {
+        pausePlayback()
+        val state = _uiState.value
+        val clip = state.timeline.mainClips.firstOrNull { it.id == clipId } ?: return
+        val reframedKfs = com.example.media.SmartEditingEngine.generateAutoReframeKeyframes(
+            clip = clip,
+            reframeScale = zoomScale
+        )
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            aspectRatio = AspectRatio.PORTRAIT_9_16,
+            timeline = beforeDoc.timeline.copy(
+                mainClips = beforeDoc.timeline.mainClips.map {
+                    if (it.id == clipId) it.copy(keyframes = reframedKfs) else it
+                }
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Auto-Reframe 9:16",
+                category = CommandCategory.MOTION
+            )
+        )
+        val msg = "Auto-Reframed to 9:16 Reels/Shorts with ${reframedKfs.size} subject-tracking keyframes"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun runMotionTrackOverlay(overlayId: String, anchorX: Float, anchorY: Float) {
+        pausePlayback()
+        val state = _uiState.value
+        val layer = state.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
+        val tracked = com.example.media.SmartEditingEngine.generateMotionTrackKeyframes(
+            startTimeMs = layer.startTimeMs,
+            durationMs = layer.durationMs,
+            anchorX = anchorX,
+            anchorY = anchorY
+        )
+        val updated = layer.copy(
+            motionTrack = MotionTrackData(
+                enabled = true,
+                targetAnchorX = anchorX,
+                targetAnchorY = anchorY,
+                keyframes = tracked
+            ),
+            keyframes = tracked.map { pt ->
+                TransformKeyframe(
+                    timeOffsetMs = (pt.timeMs - layer.startTimeMs).coerceIn(0L, layer.durationMs),
+                    offsetX = pt.normX,
+                    offsetY = pt.normY,
+                    scale = layer.scale,
+                    rotationDegrees = layer.rotationDegrees,
+                    opacity = layer.opacity,
+                    easing = KeyframeEasing.LINEAR
+                )
+            }
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            OverlayPropertyCommand(
+                overlayId = overlayId,
+                before = layer,
+                after = updated,
+                label = "Motion Track Layer",
+                mergeKey = null
+            )
+        )
+        val msg = "Pinned layer to tracked subject (${tracked.size} tracking points)"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun toggleReverseClip(clipId: String) {
+        val state = _uiState.value
+        val clip = state.timeline.mainClips.firstOrNull { it.id == clipId } ?: return
+        val nextRev = !clip.isReversed
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                mainClips = beforeDoc.timeline.mainClips.map {
+                    if (it.id == clipId) it.copy(isReversed = nextRev) else it
+                }
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (nextRev) "Reverse Clip" else "Restore Forward Clip"
+            )
+        )
+        val msg = if (nextRev) "Reversed '${clip.displayName}'" else "Restored forward playback on '${clip.displayName}'"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun createCompoundClipGroup() {
+        val state = _uiState.value
+        if (state.timeline.mainClips.size < 2) return
+        val groupId = java.util.UUID.randomUUID().toString()
+        val groupName = "Compound #${state.timeline.compoundGroups.size + 1}"
+        val ids = state.timeline.mainClips.map { it.id }
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                mainClips = beforeDoc.timeline.mainClips.map { it.copy(compoundGroupId = groupId) },
+                compoundGroups = beforeDoc.timeline.compoundGroups + CompoundClipGroup(groupId, groupName, ids)
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Group $groupName"
+            )
+        )
+        val msg = "Grouped ${ids.size} clips into $groupName"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun ungroupCompoundClips() {
+        val state = _uiState.value
+        if (state.timeline.compoundGroups.isEmpty()) return
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                mainClips = beforeDoc.timeline.mainClips.map { it.copy(compoundGroupId = null) },
+                compoundGroups = emptyList()
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Ungroup Compound Clips"
+            )
+        )
+        val msg = "Ungrouped compound clips"
+        _uiState.update { it.copy(smartToolStatus = msg) }
+        _feedback.tryEmit(msg)
+    }
+
+    fun updateSplitScreenLayout(layout: SplitScreenLayout, borderDp: Float) {
+        val state = _uiState.value
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                splitScreenLayout = layout,
+                splitScreenBorderDp = borderDp.coerceIn(0f, 12f)
+            )
+        )
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Layout: ${layout.displayName}",
+                mergeKey = "split_screen_layout"
+            )
+        )
+    }
+
+    fun runColorMatch(referenceClipId: String, targetClipId: String) {
+        val state = _uiState.value
+        val refClip = state.timeline.mainClips.firstOrNull { it.id == referenceClipId } ?: return
+        val tgtClip = state.timeline.mainClips.firstOrNull { it.id == targetClipId } ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(smartToolProcessing = true, smartToolStatus = "Sampling reference frame histogram…") }
+            val refBmp = com.example.media.FrameThumbnailExtractor.extractClipFrameBitmap(appContext, refClip, refClip.durationMs / 2L, 256)
+            val tgtBmp = com.example.media.FrameThumbnailExtractor.extractClipFrameBitmap(appContext, tgtClip, tgtClip.durationMs / 2L, 256)
+            if (refBmp == null || tgtBmp == null) {
+                _uiState.update { it.copy(smartToolProcessing = false, smartToolStatus = "Could not decode frames for color match.") }
+                return@launch
+            }
+            val refStats = com.example.media.FrameThumbnailExtractor.computeBitmapColorStats(refBmp)
+            val tgtStats = com.example.media.FrameThumbnailExtractor.computeBitmapColorStats(tgtBmp)
+            val matched = com.example.media.SmartEditingEngine.computeColorMatchAdjustments(refStats, tgtStats)
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                ColorGradeCommand(
+                    beforeByClipId = mapOf(tgtClip.id to tgtClip.colorAdjustments),
+                    afterByClipId = mapOf(tgtClip.id to matched),
+                    label = "Color Match to ${refClip.displayName.take(14)}"
+                )
+            )
+            val msg = "Matched '${tgtClip.displayName}' color grade to '${refClip.displayName}'"
+            _uiState.update { it.copy(smartToolProcessing = false, smartToolStatus = msg) }
+            _feedback.tryEmit(msg)
+        }
+    }
+
+    fun addDoodleStroke(stroke: DoodleStroke) {
+        val state = _uiState.value
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(doodleStrokes = beforeDoc.timeline.doodleStrokes + stroke)
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Draw ${stroke.tool.displayName}",
+                category = CommandCategory.FX
+            )
+        )
+    }
+
+    fun undoLastDoodleStroke() {
+        val state = _uiState.value
+        if (state.timeline.doodleStrokes.isEmpty()) return
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(doodleStrokes = beforeDoc.timeline.doodleStrokes.dropLast(1))
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Undo Doodle Stroke",
+                category = CommandCategory.FX
+            )
+        )
+    }
+
+    fun clearAllDoodleStrokes() {
+        val state = _uiState.value
+        if (state.timeline.doodleStrokes.isEmpty()) return
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(doodleStrokes = emptyList())
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Clear Doodles",
+                category = CommandCategory.FX
+            )
+        )
+    }
+
+    fun addChapterMarker(title: String, timeMs: Long, colorArgb: Long) {
+        val state = _uiState.value
+        val marker = TimelineChapterMarker(timeMs = timeMs.coerceAtLeast(0L), title = title.trim().ifBlank { "Chapter" }, colorArgb = colorArgb)
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                chapterMarkers = (beforeDoc.timeline.chapterMarkers + marker).sortedBy { it.timeMs }
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Add Chapter: ${marker.title}"
+            )
+        )
+        _feedback.tryEmit("Added chapter '${marker.title}' at ${formatTimecode(marker.timeMs)}")
+    }
+
+    fun deleteChapterMarker(markerId: String) {
+        val state = _uiState.value
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(
+            timeline = beforeDoc.timeline.copy(
+                chapterMarkers = beforeDoc.timeline.chapterMarkers.filterNot { it.id == markerId }
+            )
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Delete Chapter Marker"
+            )
+        )
+    }
+
+    fun populateDualLanguageCaptions(targetLang: String, usePhonetic: Boolean) {
+        val state = _uiState.value
+        val caps = state.timeline.captions
+        if (caps.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(autoCaptionLoading = true, autoCaptionStatus = "Generating Dual-Language subtitle lines…") }
+            val updated = if (usePhonetic) {
+                caps.map { cap ->
+                    val phonetic = PhoneticTransliterator.toPhoneticEnglish(cap.text)
+                    cap.copy(
+                        secondaryText = phonetic.ifBlank { cap.text },
+                        showDualLanguage = true
+                    )
+                }
+            } else {
+                val translated = MultiProviderTranscriptionEngine.transformExistingCaptions(
+                    context = appContext,
+                    captions = caps,
+                    outputMode = CaptionOutputMode.TRANSLATE,
+                    targetOutputLanguage = targetLang
+                ).getOrNull()
+                if (translated != null && translated.size == caps.size) {
+                    caps.mapIndexed { idx, cap ->
+                        cap.copy(secondaryText = translated[idx].text, showDualLanguage = true)
+                    }
+                } else {
+                    caps.map { cap ->
+                        cap.copy(
+                            secondaryText = PhoneticTransliterator.toPhoneticEnglish(cap.text).ifBlank { cap.text },
+                            showDualLanguage = true
+                        )
+                    }
+                }
+            }
+            historyManager.breakCoalescing()
+            dispatchCommand(
+                ReplaceCaptionsCommand(
+                    beforeCaptions = caps,
+                    afterCaptions = updated,
+                    label = if (usePhonetic) "Dual Captions (Phonetic)" else "Dual Captions ($targetLang)"
+                )
+            )
+            _uiState.update { it.copy(autoCaptionLoading = false, autoCaptionStatus = "Dual-Language subtitles ready (${updated.size} cues)") }
+            _feedback.tryEmit("Updated ${updated.size} captions with Dual-Language second line")
+        }
+    }
+
+    fun insertBrandKitWatermark(config: BrandKitConfig) {
+        val state = _uiState.value
+        val dur = state.timeline.totalDurationMs.coerceAtLeast(5000L)
+        val layer = if (!config.logoUri.isNullOrBlank()) {
+            OverlayLayer(
+                type = OverlayType.IMAGE,
+                displayName = "${config.channelName} Logo",
+                imageUri = config.logoUri,
+                startTimeMs = 0L,
+                durationMs = dur,
+                offsetX = config.watermarkCorner.offsetX,
+                offsetY = config.watermarkCorner.offsetY,
+                scale = 0.42f,
+                opacity = config.watermarkOpacity,
+                zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+            )
+        } else {
+            OverlayLayer(
+                type = OverlayType.TEXT,
+                displayName = "${config.channelName} Watermark",
+                text = "@${config.channelName}",
+                fontId = config.defaultFontId,
+                fontSizeSp = 18f,
+                textColorArgb = config.primaryColorArgb,
+                hasStroke = true,
+                startTimeMs = 0L,
+                durationMs = dur,
+                offsetX = config.watermarkCorner.offsetX,
+                offsetY = config.watermarkCorner.offsetY,
+                opacity = config.watermarkOpacity,
+                zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+            )
+        }
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            AddOverlayCommand(layer, "Brand Watermark"),
+            newSelection = SelectedItem.OverlayItem(layer.id)
+        )
+        _feedback.tryEmit("Added Brand Kit watermark")
+    }
+
+    fun insertBrandKitCard(config: BrandKitConfig, isIntro: Boolean) {
+        val state = _uiState.value
+        val totalDur = state.timeline.totalDurationMs.coerceAtLeast(3500L)
+        val start = if (isIntro) 0L else (totalDur - 3500L).coerceAtLeast(0L)
+        val card = OverlayLayer(
+            type = OverlayType.TEXT,
+            displayName = if (isIntro) "Brand Intro" else "Brand Outro",
+            text = if (isIntro) config.introHeadline else config.outroHeadline,
+            fontId = config.defaultFontId,
+            fontSizeSp = 34f,
+            textColorArgb = config.primaryColorArgb,
+            hasBackground = true,
+            backgroundColorArgb = 0xCC0A0C10,
+            textMotionPreset = if (isIntro) TextMotionPreset.POP_SPRING else TextMotionPreset.SLIDE_UP,
+            startTimeMs = start,
+            durationMs = 3500L,
+            zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            AddOverlayCommand(card, if (isIntro) "Insert Brand Intro" else "Insert Brand Outro"),
+            newSelection = SelectedItem.OverlayItem(card.id)
+        )
+        seekTo(start)
+        _feedback.tryEmit(if (isIntro) "Inserted Brand Intro card at 00:00" else "Inserted Brand Outro card at end")
+    }
+
+    fun exportProjectBundle(onBundleReady: (java.io.File) -> Unit) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            runCatching {
+                ProjectBundleManager.exportProjectBundleZip(
+                    context = appContext,
+                    projectTitle = state.projectTitle,
+                    aspectRatio = state.aspectRatio,
+                    timeline = state.timeline
+                )
+            }.onSuccess { res ->
+                _feedback.tryEmit("Backup ready: ${res.bundleFile.name} (${res.sizeKb} KB, ${res.includedMediaCount} assets)")
+                onBundleReady(res.bundleFile)
+            }.onFailure { err ->
+                _feedback.tryEmit("Backup failed: ${err.message}")
+            }
+        }
+    }
+
+    fun importProjectBundle(bundleUri: Uri) {
+        val state = _uiState.value
+        viewModelScope.launch {
+            runCatching {
+                ProjectBundleManager.importProjectBundleZip(appContext, bundleUri)
+            }.onSuccess { manifest ->
+                val beforeDoc = state.toDocumentState()
+                val afterDoc = EditorDocumentState(
+                    projectTitle = manifest.projectTitle,
+                    aspectRatio = AspectRatio.fromNameOrDefault(manifest.aspectRatioName),
+                    timeline = manifest.timeline
+                )
+                historyManager.breakCoalescing()
+                dispatchCommand(
+                    TimelineSnapshotCommand(
+                        beforeDocument = beforeDoc,
+                        afterDocument = afterDoc,
+                        label = "Import Bundle: ${manifest.projectTitle}"
+                    )
+                )
+                _feedback.tryEmit("Restored project bundle '${manifest.projectTitle}'")
+            }.onFailure { err ->
+                _feedback.tryEmit("Import bundle error: ${err.message}")
+            }
         }
     }
 

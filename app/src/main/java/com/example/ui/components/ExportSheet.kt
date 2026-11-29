@@ -60,6 +60,7 @@ import androidx.compose.material3.SwitchDefaults
 import com.example.model.AspectRatio
 import com.example.model.ExportBitrateTier
 import com.example.model.ExportConfig
+import com.example.model.ExportOutputFormat
 import com.example.model.ExportResolution
 import com.example.model.ExportState
 import com.example.model.ExportVideoCodec
@@ -90,6 +91,8 @@ fun ExportBottomSheet(
     onUpdateConfig: (ExportConfig) -> Unit,
     onStartExport: () -> Unit,
     onQueueBackgroundExport: () -> Unit = {},
+    onExportProjectBundle: () -> Unit = {},
+    onImportProjectBundle: () -> Unit = {},
     onUploadToYouTube: (outputUri: String, title: String) -> Unit = { _, _ -> },
     onCancelExport: () -> Unit,
     onDismiss: () -> Unit
@@ -171,6 +174,53 @@ fun ExportBottomSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = TrackOverlayEmerald
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // 0. Output Format Selector (MP4, Animated GIF, Audio WAV, PNG Frame)
+                    SectionHeaderRow(
+                        icon = Icons.Default.MovieCreation,
+                        title = "Export Format",
+                        trailing = config.outputFormat.label
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ExportOutputFormat.entries.forEach { fmt ->
+                            val picked = config.outputFormat == fmt
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 52.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(
+                                        width = if (picked) 2.dp else 1.dp,
+                                        color = if (picked) CinemaAmber else BorderHairline,
+                                        shape = RoundedCornerShape(9.dp)
+                                    )
+                                    .clickable { onUpdateConfig(config.copy(outputFormat = fmt)) }
+                                    .padding(horizontal = 4.dp, vertical = 7.dp)
+                                    .testTag("export_format_${fmt.name.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Text(
+                                    text = fmt.extension.uppercase(),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (picked) CinemaAmber else ChalkWhite
+                                )
+                                Text(
+                                    text = fmt.label.substringBefore(" "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilverMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(16.dp))
@@ -522,25 +572,62 @@ fun ExportBottomSheet(
                         Icon(Icons.Default.MovieCreation, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Render ${config.resolution.label} MP4 Now",
+                            text = when (config.outputFormat) {
+                                ExportOutputFormat.MP4_VIDEO -> "Render ${config.resolution.label} MP4 Now"
+                                ExportOutputFormat.ANIMATED_GIF -> "Export Animated GIF"
+                                ExportOutputFormat.AUDIO_WAV -> "Export Lossless WAV Audio"
+                                ExportOutputFormat.FRAME_PNG -> "Save Current Frame PNG"
+                            },
                             style = MaterialTheme.typography.titleSmall
                         )
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = onQueueBackgroundExport,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("queue_background_export_button")
+                    if (config.outputFormat == ExportOutputFormat.MP4_VIDEO) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onQueueBackgroundExport,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("queue_background_export_button")
+                        ) {
+                            Icon(Icons.Default.QueuePlayNext, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Add to Background Render Queue",
+                                color = ChalkWhite,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    // Project Backup & Share Bundle (.lumacut.zip)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.QueuePlayNext, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Add to Background Render Queue",
-                            color = ChalkWhite,
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                        OutlinedButton(
+                            onClick = onExportProjectBundle,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("export_project_bundle_button")
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Backup .ZIP", style = MaterialTheme.typography.labelSmall, color = ChalkWhite, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onImportProjectBundle,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .testTag("import_project_bundle_button")
+                        ) {
+                            Icon(Icons.Default.Storage, contentDescription = null, tint = SilverMuted, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text("Import .ZIP", style = MaterialTheme.typography.labelSmall, color = ChalkWhite, maxLines = 1)
+                        }
                     }
                 }
 

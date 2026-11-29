@@ -96,6 +96,7 @@ fun CaptionStudioInspector(
     onRunOfflineVideoAutoCaptions: (sourceLang: String, outputMode: CaptionOutputMode, targetLang: String) -> Unit = { _, _, _ -> },
     onToggleOfflineMicDictation: (sourceLang: String, outputMode: CaptionOutputMode) -> Unit = { _, _ -> },
     onTransformExistingCaptions: (outputMode: CaptionOutputMode, targetLang: String) -> Unit = { _, _ -> },
+    onPopulateDualLanguageCaptions: (targetLang: String, usePhonetic: Boolean) -> Unit = { _, _ -> },
     onOpenAiLoginSetup: () -> Unit = {},
     onOpenOfflineModelsSetup: () -> Unit = {},
     onOpenLocalTtsStudio: () -> Unit = {},
@@ -646,6 +647,81 @@ fun CaptionStudioInspector(
                         .padding(horizontal = 14.dp)
                         .testTag("caption_text_input")
                 )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Dual-Language Subtitles Row (e.g. Telugu top + English Translation or Phonetic bottom)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, if (selectedCaption.showDualLanguage) CinemaAmber else BorderHairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Dual-Language Subtitles", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
+                            Text("Show original + translation or phonetic line together", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = selectedCaption.showDualLanguage,
+                            onCheckedChange = { enabled ->
+                                onUpdateCaption { it.copy(showDualLanguage = enabled) }
+                            },
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedThumbColor = OnAmber,
+                                checkedTrackColor = CinemaAmber
+                            ),
+                            modifier = Modifier.testTag("caption_dual_language_switch")
+                        )
+                    }
+                    if (selectedCaption.showDualLanguage) {
+                        OutlinedTextField(
+                            value = selectedCaption.secondaryText,
+                            onValueChange = { txt -> onUpdateCaption { it.copy(secondaryText = txt) } },
+                            placeholder = { Text("2nd line (e.g. English translation or phonetic)…") },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = CinemaAmber,
+                                unfocusedBorderColor = BorderHairline,
+                                focusedTextColor = ChalkWhite,
+                                unfocusedTextColor = ChalkWhite
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("caption_secondary_text_input")
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            FilledTonalButton(
+                                onClick = { onPopulateDualLanguageCaptions("English", true) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = ActiveRail, contentColor = CinemaAmber),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("caption_dual_phonetic_all_button")
+                            ) {
+                                Text("Auto Phonetic All", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                            FilledTonalButton(
+                                onClick = { onPopulateDualLanguageCaptions(targetOutputLanguage, false) },
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = ActiveRail, contentColor = ChalkWhite),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .testTag("caption_dual_translate_all_button")
+                            ) {
+                                Text("Auto Translate ($targetOutputLanguage)", style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 

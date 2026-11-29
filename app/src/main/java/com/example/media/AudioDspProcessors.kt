@@ -6,6 +6,8 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import com.example.model.AudioExtensionPreset
 import com.example.model.AudioSettings
+import com.example.model.AudioVolumeKeyframe
+import com.example.model.StemIsolationMode
 import com.example.model.VoiceEffectPreset
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -367,6 +369,78 @@ object AudioExtensionDspMath {
         return (mid + side).coerceIn(-1f, 1f) to (mid - side).coerceIn(-1f, 1f)
     }
 
+    /**
+     * Evaluates clip-local volume from sorted [AudioVolumeKeyframe] points using smooth
+     * linear interpolation, falling back to [baseVolume] when no keyframes are present.
+     */
+    fun evaluateVolumeEnvelope(
+        keyframes: List<AudioVolumeKeyframe>,
+        localMs: Long,
+        baseVolume: Float
+    ): Float {
+        if (keyframes.isEmpty()) return baseVolume.coerceIn(0f, 2f)
+        val sorted = keyframes.sortedBy { it.timeOffsetMs }
+        if (sorted.size == 1 || localMs <= sorted.first().timeOffsetMs) {
+            return sorted.first().volume.coerceIn(0f, 2f)
+        }
+        if (localMs >= sorted.last().timeOffsetMs) {
+            return sorted.last().volume.coerceIn(0f, 2f)
+        }
+        for (i in 0 until sorted.lastIndex) {
+            val k0 = sorted[i]
+            val k1 = sorted[i + 1]
+            if (localMs in k0.timeOffsetMs..k1.timeOffsetMs) {
+                val span = (k1.timeOffsetMs - k0.timeOffsetMs).coerceAtLeast(1L)
+                val t = ((localMs - k0.timeOffsetMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                return (k0.volume + (k1.volume - k0.volume) * t).coerceIn(0f, 2f)
+            }
+        }
+        return baseVolume.coerceIn(0f, 2f)
+    }
+
+    /**
+     * Computes linear makeup gain needed to bring an estimated integrated RMS level
+     * toward a target LUFS loudness (e.g., -14.0 LUFS for YouTube/Instagram/Reels),
+     * safely clamped to avoid extreme noise floor amplification.
+     */
+    fun computeLufsMakeupGain(measuredRms: Float, targetLufs: Float = -14f): Float {
+        val safeRms = measuredRms.coerceAtLeast(0.002f)
+        val measuredDb = (20.0 * kotlin.math.log10(safeRms.toDouble())).toFloat()
+        val deltaDb = (targetLufs.coerceIn(-24f, -6f) - measuredDb).coerceIn(-12f, 14f)
+        return 10.0.pow(deltaDb / 20.0).toFloat().coerceIn(0.25f, 4.0f)
+    }
+
+    /**
+     * On-device stereo Mid/Side Vocal & Music Stem Separation:
+     * - [StemIsolationMode.VOCALS_ONLY]: isolates center-panned vocal energy (`Mid`) with sub-bass rumble attenuation.
+     * - [StemIsolationMode.INSTRUMENTAL_ONLY]: suppresses center vocals via phase-cancelled Side (`L - R`) while preserving stereo bass warmth.
+     */
+    fun applyStemSeparation(
+        left: Float,
+        right: Float,
+        mode: StemIsolationMode,
+        lowMidState: Float
+    ): Pair<Float, Float> {
+        return when (mode) {
+            StemIsolationMode.FULL_MIX -> left.coerceIn(-1f, 1f) to right.coerceIn(-1f, 1f)
+            StemIsolationMode.VOCALS_ONLY -> {
+                val mid = 0.5f * (left + right)
+                val side = 0.5f * (left - right)
+                // Keep center vocal band while cancelling wide instruments and deep sub-bass
+                val vocal = ((mid - lowMidState * 0.55f) - side * 0.25f) * 1.18f
+                val clamped = tanh(vocal.toDouble()).toFloat().coerceIn(-1f, 1f)
+                clamped to clamped
+            }
+            StemIsolationMode.INSTRUMENTAL_ONLY -> {
+                val side = 0.5f * (left - right)
+                // Re-inject low-end kick/bass mono energy so instrumental keeps punch without vocal center
+                val instL = (side * 1.25f + lowMidState * 0.65f).coerceIn(-1f, 1f)
+                val instR = (-side * 1.25f + lowMidState * 0.65f).coerceIn(-1f, 1f)
+                instL to instR
+            }
+        }
+    }
+
     fun applyExtensionPresetSample(
         preset: AudioExtensionPreset,
         sample: Float,
@@ -448,6 +522,9 @@ class AudioExtensionAudioProcessor(
     private var delayBuffer = FloatArray(1)
     private var delayWritePos = 0
     private var delayFrames = 1
+    private var processedFrames = 0L
+    private var rmsSquareAccum = 0.02f
+    private var lufsGainSmoothed = 1f
 
     override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
@@ -466,6 +543,9 @@ class AudioExtensionAudioProcessor(
         delayFrames = (sr * delaySec).toInt().coerceAtLeast(64)
         delayBuffer = FloatArray(delayFrames * ch)
         delayWritePos = 0
+        processedFrames = 0L
+        rmsSquareAccum = 0.02f
+        lufsGainSmoothed = 1f
         return inputAudioFormat
     }
 
@@ -474,6 +554,9 @@ class AudioExtensionAudioProcessor(
         hpState.fill(0f)
         delayBuffer.fill(0f)
         delayWritePos = 0
+        processedFrames = 0L
+        rmsSquareAccum = 0.02f
+        lufsGainSmoothed = 1f
     }
 
     override fun onReset() {
@@ -503,7 +586,19 @@ class AudioExtensionAudioProcessor(
             else -> 0.34f * settings.reverbMix.coerceIn(0f, 1f)
         }
 
+        val sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8000)
+        val hasVolumeCurve = settings.volumeKeyframes.isNotEmpty()
+        val baseVolSafe = settings.volume.coerceAtLeast(0.05f)
+
         for (f in 0 until frameCount) {
+            val localMs = (processedFrames * 1000L) / sampleRate
+            val envGain = if (hasVolumeCurve) {
+                (AudioExtensionDspMath.evaluateVolumeEnvelope(settings.volumeKeyframes, localMs, settings.volume) / baseVolSafe)
+                    .coerceIn(0f, 2.5f)
+            } else {
+                1f
+            }
+
             for (c in 0 until channels) {
                 val raw = inputBuffer.short.toFloat() / 32768f
                 val bufIdx = (delayWritePos * channels + c).coerceIn(0, delayBuffer.lastIndex)
@@ -539,6 +634,18 @@ class AudioExtensionAudioProcessor(
                 frameSamples[c] = s
             }
 
+            if (channels >= 2 && settings.stemMode != StemIsolationMode.FULL_MIX) {
+                val lowMid = 0.5f * (lowState[0] + lowState[1])
+                val (sl, sr) = AudioExtensionDspMath.applyStemSeparation(
+                    left = frameSamples[0],
+                    right = frameSamples[1],
+                    mode = settings.stemMode,
+                    lowMidState = lowMid
+                )
+                frameSamples[0] = sl
+                frameSamples[1] = sr
+            }
+
             if (channels >= 2 && abs(effectiveWidth - 1f) > 0.02f) {
                 val (l, r) = AudioExtensionDspMath.applyStereoWidth(
                     frameSamples[0],
@@ -549,13 +656,31 @@ class AudioExtensionAudioProcessor(
                 frameSamples[1] = r
             }
 
+            var framePower = 0f
             for (c in 0 until channels) {
-                val outShort = (frameSamples[c] * 32767f).toInt()
+                framePower += frameSamples[c] * frameSamples[c]
+            }
+            framePower /= channels.toFloat()
+
+            val lufsGain = if (settings.normalizeLoudnessLufs) {
+                rmsSquareAccum = rmsSquareAccum * 0.9992f + framePower * 0.0008f
+                val estRms = kotlin.math.sqrt(rmsSquareAccum.coerceAtLeast(1e-6f))
+                val targetGain = AudioExtensionDspMath.computeLufsMakeupGain(estRms, settings.targetLufs)
+                lufsGainSmoothed += (targetGain - lufsGainSmoothed) * 0.002f
+                lufsGainSmoothed
+            } else {
+                1f
+            }
+
+            for (c in 0 until channels) {
+                val shaped = tanh((frameSamples[c] * envGain * lufsGain).toDouble()).toFloat()
+                val outShort = (shaped * 32767f).toInt()
                     .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                     .toShort()
                 out.putShort(outShort)
             }
             delayWritePos = (delayWritePos + 1) % delayFrames.coerceAtLeast(1)
+            processedFrames++
         }
         out.flip()
     }

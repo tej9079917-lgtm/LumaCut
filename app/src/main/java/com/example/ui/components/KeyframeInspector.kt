@@ -76,7 +76,8 @@ import kotlin.math.roundToInt
 enum class MotionPreset(val label: String) {
     KEN_BURNS_IN("Ken Burns In"),
     PAN_LEFT_RIGHT("Pan L→R"),
-    SPIN_POP("Spin Pop")
+    SPIN_POP("Spin Pop"),
+    FADE_REVEAL("Fade In/Out")
 }
 
 @Composable
@@ -84,8 +85,12 @@ fun KeyframeInspector(
     clip: MainClip?,
     clipStartMs: Long,
     playheadMs: Long,
+    selectedOverlay: com.example.model.OverlayLayer? = null,
     onUpdateTransformAtPlayhead: (ClipTransform) -> Unit,
     onAddOrRemoveKeyframeAtPlayhead: () -> Unit,
+    onPlaceKeyframeAtLocalMs: (Long) -> Unit = { onAddOrRemoveKeyframeAtPlayhead() },
+    onMoveKeyframe: (keyframeId: String, newLocalMs: Long) -> Unit = { _, _ -> },
+    onFinishMoveKeyframe: () -> Unit = {},
     onUpdateActiveEasing: (KeyframeEasing) -> Unit,
     onJumpToKeyframe: (Long) -> Unit,
     onJumpPrevKeyframe: () -> Unit,
@@ -100,7 +105,8 @@ fun KeyframeInspector(
             .fillMaxWidth()
             .testTag("keyframe_inspector")
     ) {
-        if (clip == null) {
+        val isAnimatingOverlay = selectedOverlay != null
+        if (clip == null && selectedOverlay == null) {
             Column(modifier = Modifier.padding(bottom = 14.dp)) {
                 InspectorHeader(
                     title = "Motion & Keyframes",
@@ -108,7 +114,7 @@ fun KeyframeInspector(
                     helpTopic = FeatureHelpTopic.KEYFRAMES
                 )
                 Text(
-                    text = "Select a video or photo clip on the timeline to animate position, scale, and rotation.",
+                    text = "Select a video clip, photo, or overlay layer on the timeline to animate position, scale, rotation, and opacity.",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverMuted,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -117,20 +123,33 @@ fun KeyframeInspector(
             return@Surface
         }
 
-        val localMs = (playheadMs - clipStartMs).coerceIn(0L, clip.durationMs)
-        val sortedKeyframes = remember(clip.keyframes) { clip.keyframes.sortedBy { it.timeOffsetMs } }
-        val activeKeyframe = remember(clip.keyframes, localMs) {
-            KeyframeEvaluator.findKeyframeNear(clip, localMs, toleranceMs = 90L)
+        val targetTitle = if (isAnimatingOverlay) {
+            selectedOverlay!!.displayName.ifBlank { selectedOverlay.text.take(18) }
+        } else {
+            clip!!.displayName
         }
-        val currentTransform = remember(clip, localMs) {
-            KeyframeEvaluator.evaluate(clip, localMs)
+        val targetStartMs = if (isAnimatingOverlay) selectedOverlay!!.startTimeMs else clipStartMs
+        val targetDurationMs = if (isAnimatingOverlay) selectedOverlay!!.durationMs else clip!!.durationMs
+        val targetKeyframes = if (isAnimatingOverlay) selectedOverlay!!.keyframes else clip!!.keyframes
+        val localMs = (playheadMs - targetStartMs).coerceIn(0L, targetDurationMs.coerceAtLeast(1L))
+        val sortedKeyframes = remember(targetKeyframes) { targetKeyframes.sortedBy { it.timeOffsetMs } }
+        val activeKeyframe = remember(targetKeyframes, localMs) {
+            KeyframeEvaluator.findKeyframeNearList(targetKeyframes, localMs, toleranceMs = 90L)
         }
-        val hasPrevKf = remember(clip.keyframes, localMs) {
-            KeyframeEvaluator.previousKeyframeTimeMs(clip, localMs) != null
+        val currentTransform = remember(clip, selectedOverlay, localMs, playheadMs) {
+            if (isAnimatingOverlay) {
+                KeyframeEvaluator.evaluateOverlay(selectedOverlay!!, playheadMs)
+            } else {
+                KeyframeEvaluator.evaluate(clip!!, localMs)
+            }
         }
-        val hasNextKf = remember(clip.keyframes, localMs) {
-            KeyframeEvaluator.nextKeyframeTimeMs(clip, localMs) != null
+        val hasPrevKf = remember(targetKeyframes, localMs) {
+            KeyframeEvaluator.previousKeyframeTimeMsList(targetKeyframes, localMs) != null
         }
+        val hasNextKf = remember(targetKeyframes, localMs) {
+            KeyframeEvaluator.nextKeyframeTimeMsList(targetKeyframes, localMs) != null
+        }
+        val selectedLaneState = remember { androidx.compose.runtime.mutableStateOf(KeyframePropertyLane.POSITION) }
 
         Column(
             modifier = Modifier
@@ -139,14 +158,14 @@ fun KeyframeInspector(
                 .padding(bottom = 12.dp)
         ) {
             InspectorHeader(
-                title = "Motion • ${clip.displayName}",
+                title = "Keyframes • $targetTitle",
                 onClose = onClose,
                 helpTopic = FeatureHelpTopic.KEYFRAMES,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(
                             onClick = onResetAllMotion,
-                            enabled = clip.keyframes.isNotEmpty() || !clip.baseTransform.isIdentity,
+                            enabled = targetKeyframes.isNotEmpty() || (!isAnimatingOverlay && !clip!!.baseTransform.isIdentity),
                             modifier = Modifier.testTag("kf_reset_all_button")
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = "Reset motion", modifier = Modifier.size(14.dp))
@@ -209,9 +228,9 @@ fun KeyframeInspector(
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = if (activeKeyframe != null) {
-                            "Remove Keyframe (${String.format("%.2fs", localMs / 1000f)})"
+                            "Remove Marker (${String.format("%.2fs", localMs / 1000f)})"
                         } else {
-                            "Add Keyframe (${String.format("%.2fs", localMs / 1000f)})"
+                            "Place Marker (${String.format("%.2fs", localMs / 1000f)})"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (activeKeyframe != null) ErrorCrimson else OnAmber,
@@ -240,7 +259,29 @@ fun KeyframeInspector(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 2. Keyframe Timeline Pills OR Quick Motion Presets
+            // 1b. Interactive Multi-Lane Keyframe Animation Timeline (Position, Scale, Opacity, Rotation)
+            KeyframeAnimationTimeline(
+                durationMs = targetDurationMs,
+                localPlayheadMs = localMs,
+                keyframes = sortedKeyframes,
+                selectedLane = selectedLaneState.value,
+                onSelectLane = { selectedLaneState.value = it },
+                onScrubLocalMs = { scrubbedLocal ->
+                    onJumpToKeyframe(targetStartMs + scrubbedLocal)
+                },
+                onSelectKeyframe = { kf ->
+                    onJumpToKeyframe(targetStartMs + kf.timeOffsetMs)
+                },
+                onPlaceKeyframeAtLocalMs = { tappedLocal ->
+                    onPlaceKeyframeAtLocalMs(tappedLocal)
+                },
+                onMoveKeyframe = onMoveKeyframe,
+                onFinishDragKeyframe = onFinishMoveKeyframe
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // 2. Keyframe Timeline Pills & Quick Motion Presets
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,7 +302,7 @@ fun KeyframeInspector(
                                     if (isAtKf) CinemaAmber else BorderHairline,
                                     RoundedCornerShape(7.dp)
                                 )
-                                .clickable { onJumpToKeyframe(clipStartMs + kf.timeOffsetMs) }
+                                .clickable { onJumpToKeyframe(targetStartMs + kf.timeOffsetMs) }
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                                 .testTag("kf_pill_$idx"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -311,7 +352,7 @@ fun KeyframeInspector(
                 }
             }
 
-            // 3. Interactive Motion Curve Editor & Easing Selector (visible when clip has keyframes)
+            // 3. Interactive Motion Curve Editor & Easing Selector (visible when layer has keyframes)
             if (sortedKeyframes.isNotEmpty()) {
                 val activeEasing = activeKeyframe?.easing
                     ?: sortedKeyframes.lastOrNull { it.timeOffsetMs <= localMs }?.easing
@@ -340,7 +381,7 @@ fun KeyframeInspector(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 4. Precision Transform Sliders (Position X, Position Y, Scale, Rotation)
+            // 4. Precision Transform Sliders (Position X, Position Y, Scale, Opacity, Rotation)
             KeyframeSliderRow(
                 icon = Icons.Default.OpenWith,
                 label = "Pos X",
@@ -375,17 +416,6 @@ fun KeyframeInspector(
                 testTag = "slider_kf_scale"
             )
             KeyframeSliderRow(
-                icon = Icons.Default.RotateRight,
-                label = "Rotate",
-                valueText = String.format("%+d°", currentTransform.rotationDegrees.roundToInt()),
-                value = currentTransform.rotationDegrees,
-                range = -180f..180f,
-                isModified = abs(currentTransform.rotationDegrees) >= 0.5f,
-                onValueChange = { onUpdateTransformAtPlayhead(currentTransform.copy(rotationDegrees = it)) },
-                onResetSingle = { onUpdateTransformAtPlayhead(currentTransform.copy(rotationDegrees = 0f)) },
-                testTag = "slider_kf_rotation"
-            )
-            KeyframeSliderRow(
                 icon = Icons.Default.Opacity,
                 label = "Opacity",
                 valueText = "${(currentTransform.opacity * 100f).roundToInt()}%",
@@ -395,6 +425,17 @@ fun KeyframeInspector(
                 onValueChange = { onUpdateTransformAtPlayhead(currentTransform.copy(opacity = it)) },
                 onResetSingle = { onUpdateTransformAtPlayhead(currentTransform.copy(opacity = 1f)) },
                 testTag = "slider_kf_opacity"
+            )
+            KeyframeSliderRow(
+                icon = Icons.Default.RotateRight,
+                label = "Rotate",
+                valueText = String.format("%+d°", currentTransform.rotationDegrees.roundToInt()),
+                value = currentTransform.rotationDegrees,
+                range = -180f..180f,
+                isModified = abs(currentTransform.rotationDegrees) >= 0.5f,
+                onValueChange = { onUpdateTransformAtPlayhead(currentTransform.copy(rotationDegrees = it)) },
+                onResetSingle = { onUpdateTransformAtPlayhead(currentTransform.copy(rotationDegrees = 0f)) },
+                testTag = "slider_kf_rotation"
             )
         }
     }

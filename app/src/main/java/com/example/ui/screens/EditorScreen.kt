@@ -4,8 +4,10 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import androidx.core.content.FileProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -125,17 +127,23 @@ import com.example.model.OverlayType
 import com.example.model.TransitionSpec
 import com.example.model.formatTimecode
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.DashboardCustomize
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.automation.LocalMcpJsonRpcServer
 import com.example.data.AddOnCategory
 import com.example.data.AddOnPackManager
+import com.example.data.BrandKitManager
 import com.example.data.RenderJobStatus
 import com.example.media.RenderQueueManager
 import com.example.security.AiCaptionProvider
@@ -146,12 +154,16 @@ import com.example.ui.components.AiCaptionSetupBottomSheet
 import com.example.ui.components.AiCreativeStudioInspector
 import com.example.ui.components.AudioMixerInspector
 import com.example.ui.components.AutomationConsoleBottomSheet
+import com.example.ui.components.BrandKitSheet
 import com.example.ui.components.CanvasAspectInspector
 import com.example.ui.components.CaptionStudioInspector
+import com.example.ui.components.ChapterMarkersSheet
 import com.example.ui.components.LocalTtsStudioBottomSheet
 import com.example.ui.components.ClipSeamInfo
 import com.example.ui.components.ColorAdjustInspector
 import com.example.ui.components.CutoutInspector
+import com.example.ui.components.DoodleBrushState
+import com.example.ui.components.DoodleInspectorPanel
 import com.example.ui.components.EditHistoryBottomSheet
 import com.example.ui.components.EditorRadialMenuOverlay
 import com.example.ui.components.ExportBottomSheet
@@ -168,13 +180,16 @@ import com.example.ui.components.ProCameraModal
 import com.example.ui.components.RadialMenuTriggerButton
 import com.example.ui.components.RadialToolAction
 import com.example.ui.components.RenderQueueBottomSheet
+import com.example.ui.components.SmartToolsStudioSheet
 import com.example.ui.components.SpeedInspector
 import com.example.ui.components.StudioHelpDirectoryModal
 import com.example.ui.components.TextStyleInspector
+import com.example.ui.components.ThumbnailDesignerSheet
 import com.example.ui.components.TransformCropZoomInspector
 import com.example.ui.components.TransitionInspector
 import com.example.ui.components.TransitionPickerModal
 import com.example.ui.components.VideoOverlayChromaInspector
+import com.example.ui.components.VisualFilterGalleryModal
 import com.example.ui.components.VisualFxInspector
 import com.example.ui.components.YouTubeStudioBottomSheet
 import com.example.ui.theme.ActiveRail
@@ -197,6 +212,7 @@ import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.EditorViewModel
 import com.example.viewmodel.InspectorTab
 import com.example.viewmodel.SelectedItem
+import kotlinx.coroutines.launch
 
 private enum class WorkspaceLayoutMode(val label: String) {
     BALANCED("Balanced"),
@@ -250,6 +266,14 @@ fun EditorScreen(
     var addOnStoreCategory by remember { mutableStateOf<AddOnCategory?>(null) }
     var showRadialMenu by remember { mutableStateOf(false) }
     var showStudioHelpDirectory by remember { mutableStateOf(false) }
+    var showVisualFilterGallery by remember { mutableStateOf(false) }
+    var showSmartToolsSheet by remember { mutableStateOf(false) }
+    var showThumbnailDesigner by remember { mutableStateOf(false) }
+    var showChapterMarkersSheet by remember { mutableStateOf(false) }
+    var showBrandKitSheet by remember { mutableStateOf(false) }
+    var doodleBrush by remember { mutableStateOf(DoodleBrushState()) }
+    val brandKitConfig by BrandKitManager.brandKit.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { BrandKitManager.load(context) }
     var youtubeSheetTab by remember { mutableStateOf<Int?>(null) }
     var youtubeUploadUri by remember { mutableStateOf<String?>(null) }
     var youtubeUploadTitle by remember { mutableStateOf("") }
@@ -357,6 +381,12 @@ fun EditorScreen(
         uri?.let { viewModel.importCustomCutoutBackground(it) }
     }
 
+    val pickProjectBundleZip = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importProjectBundle(it) }
+    }
+
     val requestVoiceoverMicPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -434,6 +464,11 @@ fun EditorScreen(
         when {
             showRadialMenu -> showRadialMenu = false
             showTransitionPickerModal -> showTransitionPickerModal = false
+            showVisualFilterGallery -> showVisualFilterGallery = false
+            showSmartToolsSheet -> showSmartToolsSheet = false
+            showThumbnailDesigner -> showThumbnailDesigner = false
+            showChapterMarkersSheet -> showChapterMarkersSheet = false
+            showBrandKitSheet -> showBrandKitSheet = false
             addOnStoreCategory != null -> addOnStoreCategory = null
             showStudioHelpDirectory -> showStudioHelpDirectory = false
             state.showProCamera -> viewModel.closeProCamera()
@@ -529,6 +564,10 @@ fun EditorScreen(
                             onToggleScopeMode = { viewModel.setScopeMode(it) },
                             isSamplingChromaColor = state.isSamplingChromaColor,
                             showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                            isDoodleMode = state.activeInspector == InspectorTab.DOODLE,
+                            doodleBrush = doodleBrush,
+                            compareBeforeAfter = state.compareBeforeAfter,
+                            onCommitDoodleStroke = { viewModel.addDoodleStroke(it) },
                             onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
                             onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                             onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
@@ -557,6 +596,9 @@ fun EditorScreen(
                             fonts = fonts,
                             viewModel = viewModel,
                             compactDocked = true,
+                            doodleBrush = doodleBrush,
+                            onUpdateDoodleBrush = { doodleBrush = it },
+                            onOpenVisualFilterGallery = { showVisualFilterGallery = true },
                             onImportFont = onImportFontAction,
                             onImportCubeLut = onImportCubeLutAction,
                             onImportSrt = onImportSrtAction,
@@ -714,6 +756,10 @@ fun EditorScreen(
                                     onToggleScopeMode = { viewModel.setScopeMode(it) },
                                     isSamplingChromaColor = state.isSamplingChromaColor,
                                     showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                                    isDoodleMode = state.activeInspector == InspectorTab.DOODLE,
+                                    doodleBrush = doodleBrush,
+                                    compareBeforeAfter = state.compareBeforeAfter,
+                                    onCommitDoodleStroke = { viewModel.addDoodleStroke(it) },
                                     onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
                                     onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                                     onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
@@ -735,6 +781,35 @@ fun EditorScreen(
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                if (state.timeline.mainClips.isNotEmpty()) {
+                                    Surface(
+                                        color = if (state.compareBeforeAfter) CinemaAmber else StudioSlate.copy(alpha = 0.88f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(top = 8.dp, end = 8.dp)
+                                            .clickable { viewModel.toggleCompareBeforeAfter() }
+                                            .testTag("toggle_before_after_compare")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Compare,
+                                                contentDescription = "Toggle Before and After Split Comparison",
+                                                tint = if (state.compareBeforeAfter) OnAmber else ChalkWhite,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (state.compareBeforeAfter) "Split ON" else "Compare",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (state.compareBeforeAfter) OnAmber else ChalkWhite
+                                            )
+                                        }
+                                    }
+                                }
                                 if (hasRadialSelection) {
                                     RadialMenuTriggerButton(
                                         selectedClipName = radialClipTitle,
@@ -783,6 +858,10 @@ fun EditorScreen(
                                     onToggleScopeMode = { viewModel.setScopeMode(it) },
                                     isSamplingChromaColor = state.isSamplingChromaColor,
                                     showCropGuide = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                                    isDoodleMode = state.activeInspector == InspectorTab.DOODLE,
+                                    doodleBrush = doodleBrush,
+                                    compareBeforeAfter = state.compareBeforeAfter,
+                                    onCommitDoodleStroke = { viewModel.addDoodleStroke(it) },
                                     onSampledChromaColor = { viewModel.applySampledChromaColor(it) },
                                     onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
                                     onSelectCaption = { viewModel.selectItem(SelectedItem.CaptionItem(it), InspectorTab.CAPTIONS) },
@@ -856,6 +935,9 @@ fun EditorScreen(
                                     fonts = fonts,
                                     viewModel = viewModel,
                                     compactDocked = false,
+                                    doodleBrush = doodleBrush,
+                                    onUpdateDoodleBrush = { doodleBrush = it },
+                                    onOpenVisualFilterGallery = { showVisualFilterGallery = true },
                                     onImportFont = onImportFontAction,
                                     onImportCubeLut = onImportCubeLutAction,
                                     onImportSrt = onImportSrtAction,
@@ -902,6 +984,11 @@ fun EditorScreen(
                         onImportAudio = { pickAudioFile.launch(arrayOf("audio/*")) },
                         onOpenInspector = { viewModel.openInspector(it) },
                         onOpenTransitions = { showTransitionPickerModal = true },
+                        onOpenVisualFilterGallery = { showVisualFilterGallery = true },
+                        onOpenSmartTools = { showSmartToolsSheet = true },
+                        onOpenThumbnailDesigner = { showThumbnailDesigner = true },
+                        onOpenChapters = { showChapterMarkersSheet = true },
+                        onOpenBrandKit = { showBrandKitSheet = true },
                         onInsertFreezeFrame = { viewModel.insertFreezeFrameAtPlayhead() },
                         onSplit = { viewModel.splitSelectedAtPlayhead() },
                         onDuplicate = { viewModel.duplicateSelected() },
@@ -967,6 +1054,27 @@ fun EditorScreen(
             onUpdateConfig = { viewModel.updateExportConfig(it) },
             onStartExport = { viewModel.startMp4Export() },
             onQueueBackgroundExport = { viewModel.queueCurrentProjectForBackgroundExport() },
+            onExportProjectBundle = {
+                viewModel.exportProjectBundle { bundleFile ->
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            bundleFile
+                        )
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, "${state.projectTitle} — LumaCut Project Backup")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(Intent.createChooser(shareIntent, "Share Project Backup (.lumacut.zip)"))
+                    }
+                }
+            },
+            onImportProjectBundle = {
+                pickProjectBundleZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+            },
             onUploadToYouTube = { uri, title ->
                 viewModel.closeExportSheet()
                 youtubeUploadUri = uri
@@ -1116,6 +1224,116 @@ fun EditorScreen(
     if (showStudioHelpDirectory) {
         StudioHelpDirectoryModal(
             onDismiss = { showStudioHelpDirectory = false }
+        )
+    }
+
+    if (showVisualFilterGallery) {
+        val activeRange = state.timeline.mainClipAt(state.playheadMs)
+        val targetClip = state.selectedMainClip ?: activeRange?.clip ?: state.timeline.mainClips.firstOrNull()
+        val localMs = if (activeRange != null && activeRange.clip.id == targetClip?.id) {
+            (state.playheadMs - activeRange.startMs).coerceAtLeast(0L)
+        } else {
+            (targetClip?.durationMs ?: 0L) / 2L
+        }
+        VisualFilterGalleryModal(
+            clip = targetClip,
+            localTimelineMs = localMs,
+            currentPreset = targetClip?.filterPreset ?: FilterPreset.ORIGINAL,
+            currentIntensity = targetClip?.filterIntensity ?: 1f,
+            installedPackIds = installedPackIds,
+            onApplyFilter = { preset, intensity ->
+                viewModel.updateSelectedFilter(preset, intensity)
+                showVisualFilterGallery = false
+            },
+            onApplyToAllClips = { preset, intensity ->
+                viewModel.updateSelectedFilter(preset, intensity)
+                viewModel.applyFilterToAllClips()
+                showVisualFilterGallery = false
+            },
+            onOpenAddOnStore = { category ->
+                showVisualFilterGallery = false
+                addOnStoreCategory = category
+            },
+            onDismiss = { showVisualFilterGallery = false }
+        )
+    }
+
+    if (showSmartToolsSheet) {
+        SmartToolsStudioSheet(
+            timeline = state.timeline,
+            selectedMainClip = state.selectedMainClip ?: state.timeline.mainClipAt(state.playheadMs)?.clip,
+            selectedOverlay = state.selectedOverlay,
+            isProcessing = state.smartToolProcessing,
+            statusMessage = state.smartToolStatus,
+            onRunSilenceRemover = { clipId, db, minMs -> viewModel.runAutoSilenceRemover(clipId, db, minMs) },
+            onRunBeatSync = { beatsPerCut -> viewModel.runAutoBeatSync(beatsPerCut) },
+            onRunAutoReframe916 = { clipId, zoom -> viewModel.runAutoReframe916(clipId, zoom) },
+            onRunMotionTrackOverlay = { ovId, ax, ay -> viewModel.runMotionTrackOverlay(ovId, ax, ay) },
+            onToggleReverseClip = { clipId -> viewModel.toggleReverseClip(clipId) },
+            onCreateCompoundClip = { viewModel.createCompoundClipGroup() },
+            onUngroupCompoundClips = { viewModel.ungroupCompoundClips() },
+            onUpdateSplitScreen = { layout, border -> viewModel.updateSplitScreenLayout(layout, border) },
+            onRunColorMatch = { refId, tgtId -> viewModel.runColorMatch(refId, tgtId) },
+            onDismiss = {
+                viewModel.clearSmartToolStatus()
+                showSmartToolsSheet = false
+            }
+        )
+    }
+
+    if (showThumbnailDesigner) {
+        val activeRange = state.timeline.mainClipAt(state.playheadMs)
+        val targetClip = state.selectedMainClip ?: activeRange?.clip ?: state.timeline.mainClips.firstOrNull()
+        val localMs = if (activeRange != null && activeRange.clip.id == targetClip?.id) {
+            (state.playheadMs - activeRange.startMs).coerceAtLeast(0L)
+        } else {
+            (targetClip?.durationMs ?: 0L) / 2L
+        }
+        ThumbnailDesignerSheet(
+            clip = targetClip,
+            localTimelineMs = localMs,
+            projectTitle = state.projectTitle,
+            onExportedMessage = { msg ->
+                scope.launch { snackbarHostState.showSnackbar(msg) }
+            },
+            onDismiss = { showThumbnailDesigner = false }
+        )
+    }
+
+    if (showChapterMarkersSheet) {
+        ChapterMarkersSheet(
+            markers = state.timeline.chapterMarkers,
+            playheadMs = state.playheadMs,
+            onAddMarker = { title, timeMs, color -> viewModel.addChapterMarker(title, timeMs, color) },
+            onDeleteMarker = { id -> viewModel.deleteChapterMarker(id) },
+            onJumpToTimeMs = { timeMs ->
+                viewModel.seekTo(timeMs)
+                showChapterMarkersSheet = false
+            },
+            onDismiss = { showChapterMarkersSheet = false }
+        )
+    }
+
+    if (showBrandKitSheet) {
+        BrandKitSheet(
+            initialConfig = brandKitConfig,
+            onSaveBrandKit = { updated -> BrandKitManager.save(context, updated) },
+            onInsertWatermark = { cfg ->
+                BrandKitManager.save(context, cfg)
+                viewModel.insertBrandKitWatermark(cfg)
+                showBrandKitSheet = false
+            },
+            onInsertIntroCard = { cfg ->
+                BrandKitManager.save(context, cfg)
+                viewModel.insertBrandKitCard(cfg, isIntro = true)
+                showBrandKitSheet = false
+            },
+            onInsertOutroCard = { cfg ->
+                BrandKitManager.save(context, cfg)
+                viewModel.insertBrandKitCard(cfg, isIntro = false)
+                showBrandKitSheet = false
+            },
+            onDismiss = { showBrandKitSheet = false }
         )
     }
 
@@ -1539,6 +1757,9 @@ private fun ActiveInspectorHost(
     fonts: List<com.example.model.StudioFont>,
     viewModel: EditorViewModel,
     compactDocked: Boolean = false,
+    doodleBrush: DoodleBrushState = DoodleBrushState(),
+    onUpdateDoodleBrush: (DoodleBrushState) -> Unit = {},
+    onOpenVisualFilterGallery: () -> Unit = {},
     onImportFont: () -> Unit,
     onImportCubeLut: () -> Unit,
     onImportSrt: () -> Unit,
@@ -1558,11 +1779,20 @@ private fun ActiveInspectorHost(
 ) {
     when (state.activeInspector) {
         InspectorTab.FILTERS -> {
-            val clip = state.selectedMainClip ?: state.timeline.mainClipAt(state.playheadMs)?.clip
+            val activeRange = state.timeline.mainClipAt(state.playheadMs)
+            val clip = state.selectedMainClip ?: activeRange?.clip
+            val localMs = if (activeRange != null && activeRange.clip.id == clip?.id) {
+                (state.playheadMs - activeRange.startMs).coerceAtLeast(0L)
+            } else {
+                (clip?.durationMs ?: 0L) / 2L
+            }
             FilterInspector(
                 currentPreset = clip?.filterPreset ?: FilterPreset.ORIGINAL,
                 intensity = clip?.filterIntensity ?: 1f,
+                liveClip = clip,
+                localTimelineMs = localMs,
                 installedPackIds = installedPackIds,
+                onOpenVisualGallery = onOpenVisualFilterGallery,
                 onOpenAddOnStore = onOpenAddOnStore,
                 onSelectFilter = { p, i -> viewModel.updateSelectedFilter(p, i) },
                 onApplyAll = { viewModel.applyFilterToAllClips() },
@@ -1619,6 +1849,7 @@ private fun ActiveInspectorHost(
             )
         }
         InspectorTab.KEYFRAMES -> {
+            val selectedOverlay = state.selectedOverlay
             val targetId = (state.selection as? SelectedItem.MainClipItem)?.clipId
                 ?: state.timeline.mainClipAt(state.playheadMs)?.clip?.id
             val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId }
@@ -1626,8 +1857,18 @@ private fun ActiveInspectorHost(
                 clip = range?.clip,
                 clipStartMs = range?.startMs ?: 0L,
                 playheadMs = state.playheadMs,
-                onUpdateTransformAtPlayhead = { viewModel.updateClipTransformAtPlayhead(it) },
-                onAddOrRemoveKeyframeAtPlayhead = { viewModel.toggleKeyframeAtPlayhead() },
+                selectedOverlay = selectedOverlay,
+                onUpdateTransformAtPlayhead = { transform ->
+                    if (selectedOverlay != null) {
+                        viewModel.updateOverlayTransformAtPlayhead(transform)
+                    } else {
+                        viewModel.updateClipTransformAtPlayhead(transform)
+                    }
+                },
+                onAddOrRemoveKeyframeAtPlayhead = { viewModel.toggleSelectedLayerKeyframeAtPlayhead() },
+                onPlaceKeyframeAtLocalMs = { localMs -> viewModel.placeKeyframeAtLocalMs(localMs) },
+                onMoveKeyframe = { id, newLocalMs -> viewModel.moveKeyframeToLocalMs(id, newLocalMs) },
+                onFinishMoveKeyframe = { viewModel.breakHistoryCoalescing() },
                 onUpdateActiveEasing = { viewModel.updateActiveKeyframeEasing(it) },
                 onJumpToKeyframe = { viewModel.seekTo(it) },
                 onJumpPrevKeyframe = { viewModel.jumpToRelativeKeyframe(next = false) },
@@ -1650,12 +1891,22 @@ private fun ActiveInspectorHost(
         }
         InspectorTab.AUDIO -> {
             val audioClip = state.selectedAudioClip
-            val mainClip = state.selectedMainClip ?: state.timeline.mainClipAt(state.playheadMs)?.clip
+            val activeMainRange = state.timeline.mainClipAt(state.playheadMs)
+            val mainClip = state.selectedMainClip ?: activeMainRange?.clip
             val label = audioClip?.displayName ?: mainClip?.displayName ?: "Track"
             val settings = audioClip?.audio ?: mainClip?.audio ?: AudioSettings()
+            val clipDurMs = audioClip?.durationMs ?: mainClip?.durationMs ?: 5000L
+            val clipLocalMs = when {
+                audioClip != null -> (state.playheadMs - audioClip.startTimeMs).coerceIn(0L, clipDurMs)
+                activeMainRange != null && activeMainRange.clip.id == mainClip?.id ->
+                    (state.playheadMs - activeMainRange.startMs).coerceIn(0L, clipDurMs)
+                else -> 0L
+            }
             AudioMixerInspector(
                 trackLabel = label,
                 settings = settings,
+                clipLocalMs = clipLocalMs,
+                clipDurationMs = clipDurMs,
                 canExtractAudio = audioClip == null && mainClip?.mediaType == MainMediaType.VIDEO,
                 isRecordingVoiceover = state.isRecordingVoiceover,
                 voiceoverLevel = state.voiceoverLevel,
@@ -1768,6 +2019,9 @@ private fun ActiveInspectorHost(
                 onTransformExistingCaptions = { mode, targetLang ->
                     viewModel.transformExistingCaptions(mode, targetLang)
                 },
+                onPopulateDualLanguageCaptions = { targetLang, usePhonetic ->
+                    viewModel.populateDualLanguageCaptions(targetLang, usePhonetic)
+                },
                 onOpenAiLoginSetup = onOpenAiLoginSetup,
                 onOpenOfflineModelsSetup = onOpenOfflineModelsSetup,
                 onOpenLocalTtsStudio = onOpenLocalTtsStudio,
@@ -1873,6 +2127,16 @@ private fun ActiveInspectorHost(
                 onClose = { viewModel.closeInspector() }
             )
         }
+        InspectorTab.DOODLE -> {
+            DoodleInspectorPanel(
+                brush = doodleBrush,
+                totalStrokes = state.timeline.doodleStrokes.size,
+                onUpdateBrush = onUpdateDoodleBrush,
+                onUndoLastStroke = { viewModel.undoLastDoodleStroke() },
+                onClearAllStrokes = { viewModel.clearAllDoodleStrokes() },
+                onClose = { viewModel.closeInspector() }
+            )
+        }
         InspectorTab.NONE -> Unit
     }
 }
@@ -1889,6 +2153,11 @@ private fun ContextualToolRail(
     onImportAudio: () -> Unit,
     onOpenInspector: (InspectorTab) -> Unit,
     onOpenTransitions: () -> Unit,
+    onOpenVisualFilterGallery: () -> Unit = {},
+    onOpenSmartTools: () -> Unit = {},
+    onOpenThumbnailDesigner: () -> Unit = {},
+    onOpenChapters: () -> Unit = {},
+    onOpenBrandKit: () -> Unit = {},
     onInsertFreezeFrame: () -> Unit,
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
@@ -1915,11 +2184,54 @@ private fun ContextualToolRail(
                 is SelectedItem.None, is SelectedItem.TransitionItem -> {
                     ToolRailButton(
                         icon = Icons.Default.AutoAwesome,
+                        label = "Smart AI",
+                        tint = CinemaAmber,
+                        onClick = onOpenSmartTools,
+                        testTag = "tool_smart_edit_studio"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.PhotoLibrary,
+                        label = "Filter Lab",
+                        tint = TrackOverlayEmerald,
+                        onClick = onOpenVisualFilterGallery,
+                        testTag = "tool_visual_filter_gallery"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.AutoAwesome,
                         label = "AI Studio",
                         tint = CinemaAmber,
                         isActive = state.activeInspector == InspectorTab.AI_STUDIO,
                         onClick = { onOpenInspector(InspectorTab.AI_STUDIO) },
                         testTag = "tool_ai_studio"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.Brush,
+                        label = "Doodle",
+                        tint = TrackAudioRose,
+                        isActive = state.activeInspector == InspectorTab.DOODLE,
+                        onClick = { onOpenInspector(InspectorTab.DOODLE) },
+                        testTag = "tool_doodle"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.Wallpaper,
+                        label = "Cover",
+                        tint = CinemaAmber,
+                        onClick = onOpenThumbnailDesigner,
+                        testTag = "tool_thumbnail_designer"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.Bookmark,
+                        label = "Chapters",
+                        tint = TrackVideoBlue,
+                        onClick = onOpenChapters,
+                        testTag = "tool_chapter_markers"
+                    )
+                    ToolRailButton(
+                        icon = Icons.Default.Verified,
+                        label = "Brand Kit",
+                        tint = TrackOverlayEmerald,
+                        onClick = onOpenBrandKit,
+                        testTag = "tool_brand_kit"
                     )
                     ToolRailButton(
                         icon = Icons.Default.VideoCameraBack,
@@ -2121,6 +2433,8 @@ private fun ContextualToolRail(
                     ToolRailButton(icon = Icons.Default.Animation, label = "Motion", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.KEYFRAMES, onClick = { onOpenInspector(InspectorTab.KEYFRAMES) }, testTag = "clip_keyframes_button")
                     ToolRailButton(icon = Icons.Default.Speed, label = "Speed", tint = TrackAudioRose, isActive = state.activeInspector == InspectorTab.SPEED, onClick = { onOpenInspector(InspectorTab.SPEED) }, testTag = "clip_speed_button")
                     ToolRailButton(icon = Icons.Default.Compare, label = "Transition", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSITION, onClick = onOpenTransitions, testTag = "clip_transition_button")
+                    ToolRailButton(icon = Icons.Default.PhotoLibrary, label = "Filter Lab", tint = TrackOverlayEmerald, onClick = onOpenVisualFilterGallery, testTag = "clip_filter_gallery_button")
+                    ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Smart AI", tint = CinemaAmber, onClick = onOpenSmartTools, testTag = "clip_smart_tools_button")
                     ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Filters", isActive = state.activeInspector == InspectorTab.FILTERS, onClick = { onOpenInspector(InspectorTab.FILTERS) })
                     ToolRailButton(icon = Icons.Default.Tune, label = "Color", isActive = state.activeInspector == InspectorTab.ADJUST, onClick = { onOpenInspector(InspectorTab.ADJUST) }, testTag = "clip_color_button")
                     ToolRailButton(icon = Icons.Default.ChevronLeft, label = "Move ◀", onClick = { onReorderMainClip(sel.clipId, true) })
@@ -2138,6 +2452,7 @@ private fun ContextualToolRail(
                     }
                     ToolRailButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Done", onClick = onClearSelection)
                     ToolRailButton(icon = Icons.Default.ContentCut, label = "Split", tint = CinemaAmber, onClick = onSplit, testTag = "overlay_split_button")
+                    ToolRailButton(icon = Icons.Default.Animation, label = "Keyframes", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.KEYFRAMES, onClick = { onOpenInspector(InspectorTab.KEYFRAMES) }, testTag = "overlay_keyframes_button")
                     ToolRailButton(icon = Icons.Default.Transform, label = "Transform", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSFORM_CROP, onClick = { onOpenInspector(InspectorTab.TRANSFORM_CROP) }, testTag = "overlay_transform_button")
                     ToolRailButton(
                         icon = when (overlayType) {

@@ -721,10 +721,10 @@ data class OverlayPropertyCommand(
     val before: OverlayLayer,
     val after: OverlayLayer,
     override val label: String = "Edit Overlay Style",
+    override val mergeKey: String? = "overlay_style:$overlayId",
     override val timestampMs: Long = System.currentTimeMillis()
 ) : EditCommand {
     override val category: CommandCategory = CommandCategory.STYLE
-    override val mergeKey: String = "overlay_style:$overlayId"
 
     override fun execute(state: EditorDocumentState): EditorDocumentState =
         replaceOverlay(state, after)
@@ -1214,5 +1214,19 @@ data class MainClipPanZoomCommand(
         )
 }
 
+data class TimelineSnapshotCommand(
+    val beforeDocument: EditorDocumentState,
+    val afterDocument: EditorDocumentState,
+    override val label: String,
+    override val category: CommandCategory = CommandCategory.CUT,
+    override val mergeKey: String? = null,
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override fun execute(state: EditorDocumentState): EditorDocumentState = afterDocument
+    override fun undo(state: EditorDocumentState): EditorDocumentState = beforeDocument
 
-
+    override fun mergeWith(newer: EditCommand): EditCommand? {
+        if (mergeKey == null || newer !is TimelineSnapshotCommand || newer.mergeKey != mergeKey) return null
+        return copy(afterDocument = newer.afterDocument, label = newer.label, timestampMs = newer.timestampMs)
+    }
+}

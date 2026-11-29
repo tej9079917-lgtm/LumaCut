@@ -239,6 +239,7 @@ fun MultilayerTimeline(
                 playheadMs = playheadMs,
                 pxPerMs = pxPerMs,
                 beatPositionsMs = allTimelineBeatsMs,
+                chapterMarkers = timeline.chapterMarkers,
                 pxPerSecDp = pxPerSecDp,
                 leadingPadding = halfViewportDp,
                 trailingPadding = halfViewportDp,
@@ -571,6 +572,7 @@ private fun TimeRulerRow(
     playheadMs: Long,
     pxPerMs: Float,
     beatPositionsMs: List<Long>,
+    chapterMarkers: List<com.example.model.TimelineChapterMarker> = emptyList(),
     pxPerSecDp: Float,
     leadingPadding: Dp,
     trailingPadding: Dp,
@@ -660,6 +662,26 @@ private fun TimeRulerRow(
                     modifier = Modifier
                         .offset(x = (s * pxPerSecDp + 3f).dp, y = 2.dp)
                 )
+            }
+            // Colored Chapter Marker Flag Pins along the ruler
+            for (marker in chapterMarkers) {
+                val xDp = ((marker.timeMs / 1000f) * pxPerSecDp).dp
+                Row(
+                    modifier = Modifier
+                        .offset(x = xDp, y = 1.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color(marker.colorArgb).copy(alpha = 0.92f))
+                        .clickable { latestOnScrubToMs(marker.timeMs.coerceIn(0L, latestPlayableMs)) }
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = marker.title.take(10),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianBg,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }

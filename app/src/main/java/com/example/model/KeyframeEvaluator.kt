@@ -108,24 +108,114 @@ object KeyframeEvaluator {
         }
     }
 
+    fun evaluateKeyframes(
+        keyframes: List<TransformKeyframe>,
+        base: ClipTransform,
+        localTimelineMs: Long,
+        durationMs: Long
+    ): ClipTransform {
+        if (keyframes.isEmpty()) return base
+        val clampedMs = localTimelineMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+        val sorted = keyframes.sortedBy { it.timeOffsetMs }
+        val raw = when {
+            sorted.size == 1 -> sorted.first().toTransform()
+            clampedMs <= sorted.first().timeOffsetMs -> sorted.first().toTransform()
+            clampedMs >= sorted.last().timeOffsetMs -> sorted.last().toTransform()
+            else -> {
+                var found = sorted.last().toTransform()
+                for (i in 0 until sorted.lastIndex) {
+                    val k0 = sorted[i]
+                    val k1 = sorted[i + 1]
+                    if (clampedMs in k0.timeOffsetMs..k1.timeOffsetMs) {
+                        val span = (k1.timeOffsetMs - k0.timeOffsetMs).coerceAtLeast(1L)
+                        val rawT = ((clampedMs - k0.timeOffsetMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
+                        val t = applyEasing(rawT, k1.easing)
+                        found = ClipTransform(
+                            offsetX = lerpFloat(k0.offsetX, k1.offsetX, t),
+                            offsetY = lerpFloat(k0.offsetY, k1.offsetY, t),
+                            scale = lerpFloat(k0.scale, k1.scale, t),
+                            rotationDegrees = lerpFloat(k0.rotationDegrees, k1.rotationDegrees, t),
+                            opacity = lerpFloat(k0.opacity, k1.opacity, t).coerceIn(0f, 1f)
+                        )
+                        break
+                    }
+                }
+                found
+            }
+        }
+        return raw.copy(
+            flipHorizontal = base.flipHorizontal,
+            flipVertical = base.flipVertical,
+            fullFrameFill = base.fullFrameFill,
+            crop = base.crop
+        )
+    }
+
+    fun evaluateOverlay(layer: OverlayLayer, globalTimelineMs: Long): ClipTransform {
+        val base = ClipTransform(
+            offsetX = layer.offsetX,
+            offsetY = layer.offsetY,
+            scale = layer.scale,
+            rotationDegrees = layer.rotationDegrees,
+            opacity = layer.opacity,
+            flipHorizontal = layer.flipHorizontal,
+            flipVertical = layer.flipVertical,
+            fullFrameFill = layer.fullFrameFill,
+            crop = layer.crop
+        )
+        if (layer.keyframes.isEmpty()) return base
+        val localMs = (globalTimelineMs - layer.startTimeMs).coerceIn(0L, layer.durationMs.coerceAtLeast(1L))
+        return evaluateKeyframes(layer.keyframes, base, localMs, layer.durationMs)
+    }
+
+    fun findKeyframeNearList(
+        keyframes: List<TransformKeyframe>,
+        localTimelineMs: Long,
+        toleranceMs: Long = 90L
+    ): TransformKeyframe? = keyframes.minByOrNull { abs(it.timeOffsetMs - localTimelineMs) }
+        ?.takeIf { abs(it.timeOffsetMs - localTimelineMs) <= toleranceMs }
+
+    fun moveKeyframeInList(
+        keyframes: List<TransformKeyframe>,
+        keyframeId: String,
+        newTimeOffsetMs: Long,
+        durationMs: Long
+    ): List<TransformKeyframe> {
+        val clamped = newTimeOffsetMs.coerceIn(0L, durationMs.coerceAtLeast(1L))
+        return keyframes
+            .map { if (it.id == keyframeId) it.copy(timeOffsetMs = clamped) else it }
+            .sortedBy { it.timeOffsetMs }
+    }
+
     fun findKeyframeNear(
         clip: MainClip,
         localTimelineMs: Long,
         toleranceMs: Long = 90L
-    ): TransformKeyframe? = clip.keyframes.minByOrNull { abs(it.timeOffsetMs - localTimelineMs) }
-        ?.takeIf { abs(it.timeOffsetMs - localTimelineMs) <= toleranceMs }
+    ): TransformKeyframe? = findKeyframeNearList(clip.keyframes, localTimelineMs, toleranceMs)
 
     fun previousKeyframeTimeMs(clip: MainClip, localTimelineMs: Long, toleranceMs: Long = 40L): Long? =
-        clip.keyframes
-            .map { it.timeOffsetMs }
-            .sorted()
-            .lastOrNull { it < localTimelineMs - toleranceMs }
+        previousKeyframeTimeMsList(clip.keyframes, localTimelineMs, toleranceMs)
 
     fun nextKeyframeTimeMs(clip: MainClip, localTimelineMs: Long, toleranceMs: Long = 40L): Long? =
-        clip.keyframes
-            .map { it.timeOffsetMs }
-            .sorted()
-            .firstOrNull { it > localTimelineMs + toleranceMs }
+        nextKeyframeTimeMsList(clip.keyframes, localTimelineMs, toleranceMs)
+
+    fun previousKeyframeTimeMsList(
+        keyframes: List<TransformKeyframe>,
+        localTimelineMs: Long,
+        toleranceMs: Long = 40L
+    ): Long? = keyframes
+        .map { it.timeOffsetMs }
+        .sorted()
+        .lastOrNull { it < localTimelineMs - toleranceMs }
+
+    fun nextKeyframeTimeMsList(
+        keyframes: List<TransformKeyframe>,
+        localTimelineMs: Long,
+        toleranceMs: Long = 40L
+    ): Long? = keyframes
+        .map { it.timeOffsetMs }
+        .sorted()
+        .firstOrNull { it > localTimelineMs + toleranceMs }
 
     private fun lerpFloat(start: Float, end: Float, t: Float): Float =
         start + (end - start) * t

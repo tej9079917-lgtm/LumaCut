@@ -302,6 +302,73 @@ enum class FeatureHelpTopic(
             "Scroll down to configure and verify Online AI Voice Clone keys."
         ),
         proTip = "If an OEM device marks a language as Online-Only, LumaCut automatically falls back to live Google Speech Services or Cloud Gemini AI."
+    ),
+    SMART_EDIT_TOOLS(
+        title = "Smart Editing & Automation Suite",
+        category = "Smart AI",
+        whatItDoes = "Includes Auto Silence Remover (Jump-Cut AI), Object & Face Motion Tracking, Auto-Reframe (16:9 → 9:16), Auto-Beat Sync Editing, Clip Reverse, Compound Clips, Split-Screen Reaction Layouts, and Color Match.",
+        howToUseSteps = listOf(
+            "Open Smart Tools from the editor tool rail.",
+            "Choose Jump-Cut Silence Remover to detect and trim silent pauses automatically, or Beat Sync to align clip cuts to music beats.",
+            "Use Auto-Reframe 9:16 to smoothly pan wide footage into vertical Reels/Shorts, or Motion Track to pin overlays/blur onto moving subjects.",
+            "Toggle Clip Reverse, group multiple clips into a Compound Clip, apply Split-Screen layouts, or Auto-Match colors from another clip."
+        ),
+        proTip = "Every smart automation edit pushes a single clean checkpoint to Undo History so you can experiment freely."
+    ),
+    FILTER_GALLERY(
+        title = "Real-Time Visual Filter Gallery",
+        category = "Color",
+        whatItDoes = "Extracts your exact current video or photo frame at the playhead and renders live thumbnail previews of every color grading preset before you pick one.",
+        howToUseSteps = listOf(
+            "Open Filters and tap 'Gallery' to launch the real-time Visual Filter Gallery.",
+            "Switch category tabs (All, Cinema, Film Stock, Neon, Travel) and compare live previews rendered on your actual playhead frame.",
+            "Press and hold the Compare button to inspect Original vs. Graded, adjust Intensity, and tap Apply."
+        ),
+        proTip = "Use the Before/After split slider directly on the preview monitor to verify skin tones and shadow contrast."
+    ),
+    THUMBNAIL_DESIGNER(
+        title = "YouTube & Reels Thumbnail Designer",
+        category = "Creators",
+        whatItDoes = "Captures any frame from your timeline, overlays bold headline & subtitle typography, outline glow, accent badge, and color filter, and exports a crisp PNG cover image to your gallery.",
+        howToUseSteps = listOf(
+            "Scrub the playhead to the exact heroic frame you want as your cover.",
+            "Open Thumbnail Studio from the top bar or tool rail.",
+            "Choose 16:9 YouTube (1280×720) or 9:16 Reels (1080×1920), enter headline text, pick glow/badge styles, and tap Export PNG Thumbnail."
+        ),
+        proTip = "Keep thumbnail headlines to 2–4 punchy words with high-contrast amber or white outline glow for maximum click-through rate."
+    ),
+    DOODLE_CALLOUTS(
+        title = "Doodle & Callout Drawing Layer",
+        category = "Creators",
+        whatItDoes = "Lets you draw freehand Pen strokes, translucent Highlighter marks, Arrows, Circles, and Boxes directly over your video preview for tutorials, sports breakdowns, and reviews.",
+        howToUseSteps = listOf(
+            "Open Doodle from the tool rail to activate interactive drawing directly on the video preview stage.",
+            "Pick a tool (Pen, Highlighter, Arrow, Circle, or Box), color swatch, stroke width, and visible duration.",
+            "Draw directly with your finger on the preview monitor; use Undo Stroke or Clear anytime."
+        ),
+        proTip = "Use the Arrow tool in amber or crimson to point out UI buttons or details during screen-recording tutorials."
+    ),
+    CHAPTER_MARKERS(
+        title = "Timeline Chapter Markers & YouTube Timestamps",
+        category = "Workflow",
+        whatItDoes = "Drops colored chapter flags onto the timeline ruler to organize scenes and automatically generates copy-ready YouTube description chapters (e.g., 00:00 Intro, 01:24 Demo).",
+        howToUseSteps = listOf(
+            "Scrub to a scene start and open Chapters from the timeline ruler or top bar.",
+            "Type a chapter label, pick a flag color, and tap Add Marker at Playhead.",
+            "Tap any chapter row or ruler flag to jump straight to that timestamp, or tap Copy YouTube Chapters to paste into YouTube Studio."
+        ),
+        proTip = "Start your first chapter at 00:00 (e.g. '00:00 Intro') so YouTube automatically activates timeline scrub chapters."
+    ),
+    BRAND_KIT(
+        title = "Creator Brand Kit",
+        category = "Creators",
+        whatItDoes = "Saves your channel name, logo image, primary & accent colors, default typography, watermark corner/opacity, and reusable Intro/Outro cards for 1-tap insertion in any project.",
+        howToUseSteps = listOf(
+            "Open Brand Kit from the top bar or tool rail.",
+            "Pick your channel logo from Photos, set brand colors, font, and intro/outro copy, then tap Save Brand Kit.",
+            "Tap 'Apply Watermark', 'Insert Intro Card', or 'Insert Outro Card' to drop branded assets straight onto your timeline."
+        ),
+        proTip = "Set watermark opacity around 55% in the bottom-right corner so your brand stays visible without distracting viewers."
     );
 
     val purpose: String

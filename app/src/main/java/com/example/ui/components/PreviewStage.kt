@@ -186,6 +186,10 @@ fun PreviewStage(
     onToggleScopeMode: (VideoScopeMode) -> Unit = {},
     isSamplingChromaColor: Boolean = false,
     showCropGuide: Boolean = false,
+    isDoodleMode: Boolean = false,
+    doodleBrush: DoodleBrushState = DoodleBrushState(),
+    compareBeforeAfter: Boolean = false,
+    onCommitDoodleStroke: (com.example.model.DoodleStroke) -> Unit = {},
     onSampledChromaColor: (Long) -> Unit = {},
     onSelectOverlay: (String) -> Unit,
     onSelectCaption: (String) -> Unit = {},
@@ -858,6 +862,128 @@ fun PreviewStage(
                         availableFonts = availableFonts,
                         onSelect = { onSelectCaption(caption.id) }
                     )
+                }
+
+                // 5C2. Split-Screen & Reaction Layout Divider Borders
+                if (timeline.splitScreenLayout != com.example.model.SplitScreenLayout.NONE) {
+                    val borderPx = with(LocalDensity.current) { timeline.splitScreenBorderDp.dp.toPx() }
+                    Canvas(modifier = Modifier.fillMaxSize().testTag("split_screen_divider_overlay")) {
+                        val lineColor = Color(0xFF0A0C10)
+                        val accentColor = CinemaAmber.copy(alpha = 0.55f)
+                        when (timeline.splitScreenLayout) {
+                            com.example.model.SplitScreenLayout.SPLIT_2_HORIZONTAL -> {
+                                drawLine(lineColor, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), strokeWidth = borderPx.coerceAtLeast(3f))
+                                drawLine(accentColor, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), strokeWidth = 1.5f)
+                            }
+                            com.example.model.SplitScreenLayout.SPLIT_2_VERTICAL -> {
+                                drawLine(lineColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), strokeWidth = borderPx.coerceAtLeast(3f))
+                                drawLine(accentColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), strokeWidth = 1.5f)
+                            }
+                            com.example.model.SplitScreenLayout.GRID_3_UP -> {
+                                drawLine(lineColor, Offset(0f, size.height * 0.55f), Offset(size.width, size.height * 0.55f), strokeWidth = borderPx.coerceAtLeast(3f))
+                                drawLine(lineColor, Offset(size.width * 0.5f, size.height * 0.55f), Offset(size.width * 0.5f, size.height), strokeWidth = borderPx.coerceAtLeast(3f))
+                                drawLine(accentColor, Offset(0f, size.height * 0.55f), Offset(size.width, size.height * 0.55f), strokeWidth = 1.5f)
+                            }
+                            com.example.model.SplitScreenLayout.PIP_REACTION -> {
+                                val boxW = size.width * 0.34f
+                                val boxH = size.height * 0.30f
+                                val pad = 12.dp.toPx()
+                                drawRoundRect(
+                                    color = CinemaAmber.copy(alpha = 0.85f),
+                                    topLeft = Offset(size.width - boxW - pad, pad),
+                                    size = Size(boxW, boxH),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12f, 12f),
+                                    style = Stroke(width = borderPx.coerceAtLeast(2.5f))
+                                )
+                            }
+                            com.example.model.SplitScreenLayout.NONE -> Unit
+                        }
+                    }
+                }
+
+                // 5C3. Doodle & Callout Drawing Layer (always renders active strokes; interactive when Doodle Mode is open)
+                val activeDoodles = remember(timeline.doodleStrokes, playheadMs) {
+                    timeline.activeDoodlesAt(playheadMs)
+                }
+                if (activeDoodles.isNotEmpty() || isDoodleMode) {
+                    DoodleStageLayer(
+                        activeStrokes = activeDoodles,
+                        drawingEnabled = isDoodleMode,
+                        brush = doodleBrush,
+                        playheadMs = playheadMs,
+                        onCommitStroke = onCommitDoodleStroke
+                    )
+                }
+
+                // 5C4. Interactive Before / After Split Comparison Wipe (Original Left vs Graded Right)
+                if (compareBeforeAfter && activeClip != null) {
+                    val splitLocalMs = (playheadMs - (activeRange?.startMs ?: 0L)).coerceAtLeast(0L)
+                    val ungradedFrame = rememberLiveClipFrameBitmap(clip = activeClip, localTimelineMs = splitLocalMs, maxDim = 640)
+                    var splitFrac by remember { mutableStateOf(0.5f) }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(compareBeforeAfter) {
+                                detectDragGestures { change, _ ->
+                                    change.consume()
+                                    val w = size.width.coerceAtLeast(1).toFloat()
+                                    splitFrac = (change.position.x / w).coerceIn(0.05f, 0.95f)
+                                }
+                            }
+                            .testTag("before_after_split_overlay")
+                    ) {
+                        if (ungradedFrame != null) {
+                            Image(
+                                bitmap = ungradedFrame,
+                                contentDescription = "Original ungraded frame",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(object : Shape {
+                                        override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                                            return Outline.Rectangle(Rect(0f, 0f, size.width * splitFrac, size.height))
+                                        }
+                                    })
+                            )
+                        }
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val sx = size.width * splitFrac
+                            drawLine(
+                                color = CinemaAmber,
+                                start = Offset(sx, 0f),
+                                end = Offset(sx, size.height),
+                                strokeWidth = 3.dp.toPx()
+                            )
+                            drawCircle(color = CinemaAmber, radius = 12.dp.toPx(), center = Offset(sx, size.height * 0.5f))
+                            drawCircle(color = ObsidianBg, radius = 5.dp.toPx(), center = Offset(sx, size.height * 0.5f))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "ORIGINAL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ChalkWhite,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ObsidianBg.copy(alpha = 0.78f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                            Text(
+                                text = "GRADED",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaAmber,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ObsidianBg.copy(alpha = 0.78f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                 }
 
                 // 5D. Live Crop Frame Rule-of-Thirds Guide (when Transform/Crop inspector is open)
@@ -1791,19 +1917,39 @@ private fun KaraokeCaptionStageNode(
             .testTag("stage_caption_${caption.id}"),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = annotated,
-            style = TextStyle(
-                fontFamily = fontFamily,
-                fontSize = caption.fontSizeSp.sp,
-                textAlign = TextAlign.Center,
-                shadow = Shadow(
-                    color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
-                    offset = Offset(0f, 2f),
-                    blurRadius = 6f
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = annotated,
+                style = TextStyle(
+                    fontFamily = fontFamily,
+                    fontSize = caption.fontSizeSp.sp,
+                    textAlign = TextAlign.Center,
+                    shadow = Shadow(
+                        color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f
+                    )
                 )
             )
-        )
+            if (caption.showDualLanguage && caption.secondaryText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = caption.secondaryText,
+                    style = TextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = (caption.fontSizeSp * 0.72f).coerceAtLeast(12f).sp,
+                        color = Color(caption.highlightColorArgb).copy(alpha = 0.95f),
+                        fontWeight = FontWeight.Medium,
+                        textAlign = TextAlign.Center,
+                        shadow = Shadow(
+                            color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
+                            offset = Offset(0f, 1.5f),
+                            blurRadius = 4f
+                        )
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -1955,13 +2101,16 @@ private fun InteractiveOverlayNode(
         }
     } else null
 
-    val effectiveScale = overlay.scale * (textMotionFrame?.scale ?: 1f)
-    val effectiveRotation = overlay.rotationDegrees + (textMotionFrame?.rotationDegrees ?: 0f)
+    val animatedOverlayTransform = remember(overlay, playheadMs) {
+        KeyframeEvaluator.evaluateOverlay(overlay, playheadMs)
+    }
+    val effectiveScale = animatedOverlayTransform.scale * (textMotionFrame?.scale ?: 1f)
+    val effectiveRotation = animatedOverlayTransform.rotationDegrees + (textMotionFrame?.rotationDegrees ?: 0f)
     val latestScale by rememberUpdatedState(effectiveScale)
     val latestRotation by rememberUpdatedState(effectiveRotation)
 
-    val pxOffsetX = ((overlay.offsetX + (textMotionFrame?.offsetXFraction ?: 0f)) * stageWidthPx).roundToInt()
-    val pxOffsetY = ((overlay.offsetY + (textMotionFrame?.offsetYFraction ?: 0f)) * stageHeightPx).roundToInt()
+    val pxOffsetX = ((animatedOverlayTransform.offsetX + (textMotionFrame?.offsetXFraction ?: 0f)) * stageWidthPx).roundToInt()
+    val pxOffsetY = ((animatedOverlayTransform.offsetY + (textMotionFrame?.offsetYFraction ?: 0f)) * stageHeightPx).roundToInt()
 
     val overlayLocalMs = (playheadMs - overlay.startTimeMs).coerceIn(0L, overlay.durationMs)
     val flipX = if (overlay.flipHorizontal) -1f else 1f
@@ -1979,7 +2128,7 @@ private fun InteractiveOverlayNode(
                 scaleX = effectiveScale * fullFillBoost * flipX
                 scaleY = effectiveScale * fullFillBoost * flipY
                 rotationZ = effectiveRotation
-                alpha = (overlay.opacity * (textMotionFrame?.alpha ?: 1f)).coerceIn(0f, 1f)
+                alpha = (animatedOverlayTransform.opacity * (textMotionFrame?.alpha ?: 1f)).coerceIn(0f, 1f)
             }
             .then(
                 if (isSelected) {

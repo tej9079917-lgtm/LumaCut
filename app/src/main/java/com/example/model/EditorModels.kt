@@ -299,7 +299,9 @@ data class CaptionClip(
     val hasBackgroundPill: Boolean = true,
     val backgroundPillArgb: Long = 0xCC0A0C10,
     val animationPreset: CaptionAnimationPreset = CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT,
-    val motionTrack: MotionTrackData = MotionTrackData()
+    val motionTrack: MotionTrackData = MotionTrackData(),
+    val secondaryText: String = "",
+    val showDualLanguage: Boolean = false
 ) {
     val durationMs: Long
         get() = (endTimeMs - startTimeMs).coerceAtLeast(250L)
@@ -560,6 +562,19 @@ enum class AudioExtensionPreset(
     CINEMA_SUB_BASS("Cinema Sub", "Deep trailer rumble", "pack_audio_podcast_pro")
 }
 
+enum class StemIsolationMode(val displayName: String, val subtitle: String) {
+    FULL_MIX("Full Mix", "Original stereo audio"),
+    VOCALS_ONLY("Vocals Only", "Center voice extraction"),
+    INSTRUMENTAL_ONLY("Music / Inst", "Phase-cancelled backing")
+}
+
+@JsonClass(generateAdapter = true)
+data class AudioVolumeKeyframe(
+    val id: String = UUID.randomUUID().toString(),
+    val timeOffsetMs: Long,
+    val volume: Float = 1f // 0f .. 2f
+)
+
 @JsonClass(generateAdapter = true)
 data class AudioSettings(
     val volume: Float = 1f,       // 0f .. 2f
@@ -580,7 +595,11 @@ data class AudioSettings(
     val reverbMix: Float = 0f,            // 0f .. 1f manual room reverb send
     val bassBoostDb: Float = 0f,          // 0f .. 12f dB extra sub-bass shelf
     val compressorAmount: Float = 0f,     // 0f .. 1f dynamic range compressor
-    val stereoWidth: Float = 1f           // 0f (mono) .. 1f (natural) .. 2f (wide)
+    val stereoWidth: Float = 1f,          // 0f (mono) .. 1f (natural) .. 2f (wide)
+    val volumeKeyframes: List<AudioVolumeKeyframe> = emptyList(),
+    val normalizeLoudnessLufs: Boolean = false,
+    val targetLufs: Float = -14f,         // Broadcast/YouTube/Reels -14 LUFS target
+    val stemMode: StemIsolationMode = StemIsolationMode.FULL_MIX
 ) {
     val hasActiveEq: Boolean
         get() = abs(eqLowDb) > 0.1f || abs(eqMidDb) > 0.1f || abs(eqHighDb) > 0.1f
@@ -590,7 +609,10 @@ data class AudioSettings(
             reverbMix > 0.02f ||
             bassBoostDb > 0.2f ||
             compressorAmount > 0.02f ||
-            abs(stereoWidth - 1f) > 0.03f
+            abs(stereoWidth - 1f) > 0.03f ||
+            volumeKeyframes.isNotEmpty() ||
+            normalizeLoudnessLufs ||
+            stemMode != StemIsolationMode.FULL_MIX
 
     val hasActiveDsp: Boolean
         get() = hasActiveEq ||
@@ -677,7 +699,9 @@ data class MainClip(
     val keyframes: List<TransformKeyframe> = emptyList(),
     val panZoom: PanZoomSpec = PanZoomSpec(),
     val aiCutout: AiCutoutSettings = AiCutoutSettings(),
-    val mask: MaskSettings = MaskSettings()
+    val mask: MaskSettings = MaskSettings(),
+    val isReversed: Boolean = false,
+    val compoundGroupId: String? = null
 ) {
     val rawTrimDurationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(250L)
@@ -734,7 +758,8 @@ data class OverlayLayer(
     val flipHorizontal: Boolean = false,
     val flipVertical: Boolean = false,
     val fullFrameFill: Boolean = false,
-    val crop: CropRect = CropRect()
+    val crop: CropRect = CropRect(),
+    val keyframes: List<TransformKeyframe> = emptyList()
 ) {
     val endTimeMs: Long
         get() = startTimeMs + durationMs.coerceAtLeast(300L)
@@ -784,6 +809,57 @@ data class ActiveTransitionWindow(
     val progress: Float // 0f..1f across the transition seam
 )
 
+enum class SplitScreenLayout(val displayName: String, val subtitle: String) {
+    NONE("Single Frame", "Standard full canvas"),
+    SPLIT_2_HORIZONTAL("2-Up Side", "Left & right split"),
+    SPLIT_2_VERTICAL("2-Up Stack", "Top & bottom reaction"),
+    GRID_3_UP("3-Up Grid", "Main + dual split"),
+    PIP_REACTION("PIP Reaction", "Corner webcam box")
+}
+
+enum class DoodleTool(val displayName: String) {
+    PEN("Pen"),
+    HIGHLIGHTER("Highlighter"),
+    ARROW("Arrow"),
+    CIRCLE("Circle"),
+    RECTANGLE("Box")
+}
+
+@JsonClass(generateAdapter = true)
+data class DoodlePoint(
+    val x: Float, // Normalized 0f..1f inside preview stage
+    val y: Float  // Normalized 0f..1f inside preview stage
+)
+
+@JsonClass(generateAdapter = true)
+data class DoodleStroke(
+    val id: String = UUID.randomUUID().toString(),
+    val tool: DoodleTool = DoodleTool.PEN,
+    val colorArgb: Long = 0xFFF59E0B,
+    val strokeWidthDp: Float = 5f,
+    val points: List<DoodlePoint> = emptyList(),
+    val startTimeMs: Long = 0L,
+    val durationMs: Long = 4000L
+) {
+    val endTimeMs: Long
+        get() = startTimeMs + durationMs.coerceAtLeast(300L)
+}
+
+@JsonClass(generateAdapter = true)
+data class TimelineChapterMarker(
+    val id: String = UUID.randomUUID().toString(),
+    val timeMs: Long,
+    val title: String,
+    val colorArgb: Long = 0xFFF59E0B
+)
+
+@JsonClass(generateAdapter = true)
+data class CompoundClipGroup(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val clipIds: List<String> = emptyList()
+)
+
 @JsonClass(generateAdapter = true)
 data class TimelineDocument(
     val mainClips: List<MainClip> = emptyList(),
@@ -792,7 +868,12 @@ data class TimelineDocument(
     val captions: List<CaptionClip> = emptyList(),
     val fxLayers: List<FxLayer> = emptyList(),
     val canvasBackdrop: CanvasBackdrop = CanvasBackdrop(),
-    val safeZoneOverlay: SafeZoneOverlay = SafeZoneOverlay.NONE
+    val safeZoneOverlay: SafeZoneOverlay = SafeZoneOverlay.NONE,
+    val splitScreenLayout: SplitScreenLayout = SplitScreenLayout.NONE,
+    val splitScreenBorderDp: Float = 3f,
+    val chapterMarkers: List<TimelineChapterMarker> = emptyList(),
+    val doodleStrokes: List<DoodleStroke> = emptyList(),
+    val compoundGroups: List<CompoundClipGroup> = emptyList()
 ) {
     fun mainClipRanges(): List<ClipTimeRange> {
         var cursor = 0L
@@ -858,6 +939,9 @@ data class TimelineDocument(
         fxLayers
             .filter { timeMs in it.startTimeMs..it.endTimeMs }
             .sortedBy { it.startTimeMs }
+
+    fun activeDoodlesAt(timeMs: Long): List<DoodleStroke> =
+        doodleStrokes.filter { timeMs in it.startTimeMs..it.endTimeMs }
 }
 
 data class StudioFont(
@@ -901,19 +985,37 @@ enum class ExportVideoCodec(
     }
 }
 
+enum class ExportOutputFormat(val label: String, val badge: String, val extension: String) {
+    MP4_VIDEO("MP4 Video", "H.264 / HEVC / AV1", "mp4"),
+    ANIMATED_GIF("Animated GIF", "Looping 12fps", "gif"),
+    AUDIO_WAV("Audio WAV", "Lossless 48kHz", "wav"),
+    FRAME_PNG("PNG Snapshot", "Current frame", "png")
+}
+
 data class ExportConfig(
     val resolution: ExportResolution = ExportResolution.FHD_1080P,
     val fps: Int = 30,
     val bitrateMbps: Int = 16,
     val codec: ExportVideoCodec = ExportVideoCodec.H264,
-    val tenBitColor: Boolean = false
+    val tenBitColor: Boolean = false,
+    val outputFormat: ExportOutputFormat = ExportOutputFormat.MP4_VIDEO
 ) {
     fun estimateFileSizeMb(durationMs: Long): Float {
         val seconds = (durationMs.coerceAtLeast(1000L) / 1000f)
-        // Video bitrate (adjusted subtly for HEVC/AV1 compression efficiency) + 192 kbps AAC audio overhead
-        val effectiveVideoBps = bitrateMbps * 1_000_000f * codec.efficiencyFactor * (if (tenBitColor) 1.12f else 1.0f)
-        val totalBitsPerSec = effectiveVideoBps + 192_000f
-        return ((totalBitsPerSec / 8f) * seconds / (1024f * 1024f)).coerceAtLeast(0.1f)
+        return when (outputFormat) {
+            ExportOutputFormat.MP4_VIDEO -> {
+                val effectiveVideoBps = bitrateMbps * 1_000_000f * codec.efficiencyFactor * (if (tenBitColor) 1.12f else 1.0f)
+                val totalBitsPerSec = effectiveVideoBps + 192_000f
+                ((totalBitsPerSec / 8f) * seconds / (1024f * 1024f)).coerceAtLeast(0.1f)
+            }
+            ExportOutputFormat.ANIMATED_GIF -> (seconds * 0.45f).coerceIn(0.2f, 45f)
+            ExportOutputFormat.AUDIO_WAV -> (seconds * 48_000f * 4f / (1024f * 1024f)).coerceAtLeast(0.1f)
+            ExportOutputFormat.FRAME_PNG -> when (resolution) {
+                ExportResolution.HD_720P -> 1.1f
+                ExportResolution.FHD_1080P -> 2.4f
+                ExportResolution.UHD_4K -> 6.8f
+            }
+        }
     }
 }
 

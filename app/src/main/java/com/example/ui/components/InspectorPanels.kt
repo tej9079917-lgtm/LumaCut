@@ -1,9 +1,16 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,14 +83,19 @@ import com.example.media.FontResolver
 import com.example.model.AspectRatio
 import com.example.model.AudioExtensionPreset
 import com.example.model.AudioSettings
+import com.example.model.AudioVolumeKeyframe
 import com.example.model.CanvasBackdrop
 import com.example.model.CanvasBackdropMode
 import com.example.model.CanvasGradientPreset
+import com.example.model.ColorAdjustments
+import com.example.model.ColorMatrixEngine
 import com.example.model.FeatureHelpTopic
 import com.example.model.FilterPreset
+import com.example.model.MainClip
 import com.example.model.OverlayBlendMode
 import com.example.model.OverlayLayer
 import com.example.model.SafeZoneOverlay
+import com.example.model.StemIsolationMode
 import com.example.model.StudioFont
 import com.example.model.TextMotionPreset
 import com.example.model.VoiceEffectPreset
@@ -144,12 +156,17 @@ fun InspectorHeader(
 fun FilterInspector(
     currentPreset: FilterPreset,
     intensity: Float,
+    liveClip: MainClip? = null,
+    localTimelineMs: Long = 0L,
     installedPackIds: Set<String> = emptySet(),
+    onOpenVisualGallery: () -> Unit = {},
     onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onSelectFilter: (FilterPreset, Float) -> Unit,
     onApplyAll: () -> Unit,
     onClose: () -> Unit
 ) {
+    val liveFrame = rememberLiveClipFrameBitmap(clip = liveClip, localTimelineMs = localTimelineMs, maxDim = 220)
+
     Surface(color = InspectorCharcoal, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(bottom = 10.dp)) {
             InspectorHeader(
@@ -158,6 +175,12 @@ fun FilterInspector(
                 helpTopic = FeatureHelpTopic.FILTERS,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = onOpenVisualGallery,
+                            modifier = Modifier.testTag("filter_open_visual_gallery_button")
+                        ) {
+                            Text("Gallery", style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
+                        }
                         TextButton(
                             onClick = { onOpenAddOnStore(AddOnCategory.FILTERS) },
                             modifier = Modifier.testTag("filter_open_addons_button")
@@ -169,7 +192,7 @@ fun FilterInspector(
                         TextButton(onClick = onApplyAll) {
                             Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Apply All", style = MaterialTheme.typography.labelMedium)
+                            Text("All", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -184,10 +207,13 @@ fun FilterInspector(
                 FilterPreset.entries.forEach { preset ->
                     val selected = preset == currentPreset
                     val isLocked = preset.requiredPackId != null && preset.requiredPackId !in installedPackIds
+                    val thumbFilter = remember(preset) {
+                        ColorMatrixEngine.toComposeColorFilter(preset, 1f, ColorAdjustments())
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(64.dp)
+                            .width(68.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 if (isLocked) {
@@ -201,7 +227,7 @@ fun FilterInspector(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(54.dp)
+                                .size(width = 64.dp, height = 52.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     Brush.linearGradient(
@@ -218,22 +244,40 @@ fun FilterInspector(
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
+                            if (liveFrame != null) {
+                                Image(
+                                    bitmap = liveFrame,
+                                    contentDescription = preset.displayName,
+                                    contentScale = ContentScale.Crop,
+                                    colorFilter = thumbFilter,
+                                    alpha = if (isLocked) 0.45f else 1f,
+                                    modifier = Modifier.fillMaxWidth().height(52.dp)
+                                )
+                            }
                             when {
                                 isLocked -> {
                                     Icon(
                                         imageVector = Icons.Default.Lock,
                                         contentDescription = "Download add-on pack",
-                                        tint = ChalkWhite.copy(alpha = 0.85f),
+                                        tint = ChalkWhite.copy(alpha = 0.9f),
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
                                 selected -> {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = "Selected",
-                                        tint = CinemaAmber,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(ObsidianBg.copy(alpha = 0.72f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected",
+                                            tint = CinemaAmber,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -265,6 +309,8 @@ fun FilterInspector(
 fun AudioMixerInspector(
     trackLabel: String,
     settings: AudioSettings,
+    clipLocalMs: Long = 0L,
+    clipDurationMs: Long = 5000L,
     canExtractAudio: Boolean = false,
     isRecordingVoiceover: Boolean = false,
     voiceoverLevel: Float = 0f,
@@ -774,6 +820,146 @@ fun AudioMixerInspector(
                 onValueChange = { onChange(settings.copy(stereoWidth = it)) },
                 testTag = "slider_audio_stereo_width"
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Loudness Normalization (-14 LUFS) + Vocal/Music Stem Separation + Volume Keyframe Curve
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(ObsidianBg)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // -14 LUFS Broadcast/YouTube Normalization
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Normalize Loudness (-14 LUFS)", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
+                        Text("YouTube, Instagram & Reels broadcast target", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    }
+                    Switch(
+                        checked = settings.normalizeLoudnessLufs,
+                        onCheckedChange = { onChange(settings.copy(normalizeLoudnessLufs = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = OnAmber, checkedTrackColor = CinemaAmber),
+                        modifier = Modifier.testTag("audio_lufs_normalize_switch")
+                    )
+                }
+
+                // Vocal / Instrumental Stem Separation
+                Text("Stem Separation (On-Device DSP)", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    StemIsolationMode.entries.forEach { mode ->
+                        val picked = settings.stemMode == mode
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (picked) AmberContainer else ActiveRail)
+                                .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { onChange(settings.copy(stemMode = mode)) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("audio_stem_${mode.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(mode.displayName, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+
+                // Audio Volume Keyframes Curve
+                val safeDur = clipDurationMs.coerceAtLeast(500L)
+                val clampedLocal = clipLocalMs.coerceIn(0L, safeDur)
+                val sortedVolKfs = remember(settings.volumeKeyframes) {
+                    settings.volumeKeyframes.sortedBy { it.timeOffsetMs }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Volume Keyframes (${sortedVolKfs.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CinemaAmber
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "+ Point (${String.format("%.1fs", clampedLocal / 1000f)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnAmber,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CinemaAmber)
+                                .clickable {
+                                    val filtered = settings.volumeKeyframes.filterNot {
+                                        kotlin.math.abs(it.timeOffsetMs - clampedLocal) <= 120L
+                                    }
+                                    val updated = (filtered + AudioVolumeKeyframe(
+                                        timeOffsetMs = clampedLocal,
+                                        volume = settings.volume
+                                    )).sortedBy { it.timeOffsetMs }
+                                    onChange(settings.copy(volumeKeyframes = updated))
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .testTag("audio_add_volume_kf_button")
+                        )
+                        if (sortedVolKfs.isNotEmpty()) {
+                            Text(
+                                text = "Clear",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ActiveRail)
+                                    .clickable { onChange(settings.copy(volumeKeyframes = emptyList())) }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    .testTag("audio_clear_volume_kf_button")
+                            )
+                        }
+                    }
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(InspectorCharcoal)
+                        .testTag("audio_volume_curve_canvas")
+                ) {
+                    val padX = 8f
+                    val trackW = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val path = Path()
+                    val steps = 28
+                    for (i in 0..steps) {
+                        val f = i.toFloat() / steps
+                        val tMs = (f * safeDur).toLong()
+                        val v = com.example.media.AudioExtensionDspMath.evaluateVolumeEnvelope(
+                            sortedVolKfs,
+                            tMs,
+                            settings.volume
+                        )
+                        val px = padX + f * trackW
+                        val py = size.height - ((v / 2f).coerceIn(0.05f, 0.95f) * size.height)
+                        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    drawPath(path, color = CinemaAmber, style = Stroke(width = 2.5f, cap = StrokeCap.Round))
+                    sortedVolKfs.forEach { kf ->
+                        val kx = padX + (kf.timeOffsetMs.toFloat() / safeDur).coerceIn(0f, 1f) * trackW
+                        val ky = size.height - ((kf.volume / 2f).coerceIn(0.05f, 0.95f) * size.height)
+                        drawCircle(color = ChalkWhite, radius = 5f, center = Offset(kx, ky))
+                        drawCircle(color = CinemaAmber, radius = 3f, center = Offset(kx, ky))
+                    }
+                    val phX = padX + (clampedLocal.toFloat() / safeDur).coerceIn(0f, 1f) * trackW
+                    drawLine(color = CinemaAmber.copy(alpha = 0.6f), start = Offset(phX, 0f), end = Offset(phX, size.height), strokeWidth = 1.5f)
+                }
+            }
 
             Spacer(modifier = Modifier.height(6.dp))
 
