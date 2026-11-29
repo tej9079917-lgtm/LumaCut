@@ -43,6 +43,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Animation
@@ -830,12 +832,14 @@ fun EditorScreen(
                             zoom = state.timelineZoom,
                             showScopes = state.showVideoScopes,
                             hasAudioBeats = state.timeline.audioClips.any { it.timelineBeatPositionsMs().isNotEmpty() },
+                            muteAllImportedVideos = state.timeline.muteAllImportedVideos,
                             onTogglePlay = { viewModel.togglePlayPause() },
                             onStepBack = { viewModel.stepFrame(-100L) },
                             onStepForward = { viewModel.stepFrame(100L) },
                             onSnapPrevBeat = { viewModel.snapPlayheadToBeat(next = false) },
                             onSnapNextBeat = { viewModel.snapPlayheadToBeat(next = true) },
                             onToggleScopes = { viewModel.toggleVideoScopes() },
+                            onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
                             onQuickSplit = { viewModel.splitSelectedAtPlayhead() },
                             onZoomChange = { viewModel.setTimelineZoom(it) }
                         )
@@ -1040,6 +1044,9 @@ fun EditorScreen(
             onRedo = { viewModel.redo() },
             onJumpToIndex = { idx -> viewModel.jumpToHistoryIndex(idx) },
             onClearHistory = { viewModel.clearHistory() },
+            onSaveCheckpoint = { name, note -> viewModel.saveCheckpoint(name, note) },
+            onRestoreCheckpoint = { id -> viewModel.restoreCheckpoint(id) },
+            onDeleteCheckpoint = { id -> viewModel.deleteCheckpoint(id) },
             onDismiss = { viewModel.closeHistorySheet() }
         )
     }
@@ -1631,12 +1638,14 @@ private fun TransportControlBar(
     zoom: Float,
     showScopes: Boolean,
     hasAudioBeats: Boolean,
+    muteAllImportedVideos: Boolean,
     onTogglePlay: () -> Unit,
     onStepBack: () -> Unit,
     onStepForward: () -> Unit,
     onSnapPrevBeat: () -> Unit,
     onSnapNextBeat: () -> Unit,
     onToggleScopes: () -> Unit,
+    onToggleMuteAllVideos: () -> Unit,
     onQuickSplit: () -> Unit,
     onZoomChange: (Float) -> Unit
 ) {
@@ -1718,6 +1727,35 @@ private fun TransportControlBar(
                     )
                 }
             }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.22f) else ActiveRail)
+                    .border(
+                        1.dp,
+                        if (muteAllImportedVideos) ErrorCrimson else BorderHairline,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onToggleMuteAllVideos() }
+                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                    .testTag("mute_all_videos_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
+                    else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = if (muteAllImportedVideos) "Unmute all imported videos" else "Mute all imported videos",
+                    tint = if (muteAllImportedVideos) ErrorCrimson else SilverMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = if (muteAllImportedVideos) "Muted" else "Vid",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (muteAllImportedVideos) ErrorCrimson else SilverMuted
+                )
+            }
+            Spacer(modifier = Modifier.width(2.dp))
             IconButton(
                 onClick = onToggleScopes,
                 modifier = Modifier.size(32.dp).testTag("toggle_scopes_button")
@@ -1912,6 +1950,8 @@ private fun ActiveInspectorHost(
                 voiceoverLevel = state.voiceoverLevel,
                 voiceoverElapsedMs = state.voiceoverElapsedMs,
                 installedPackIds = installedPackIds,
+                muteAllImportedVideos = state.timeline.muteAllImportedVideos,
+                onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
                 onOpenAddOnStore = onOpenAddOnStore,
                 onToggleVoiceoverRecording = onToggleVoiceover,
                 onExtractAudio = { viewModel.extractAudioFromSelectedClip() },

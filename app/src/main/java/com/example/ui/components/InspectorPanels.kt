@@ -316,6 +316,8 @@ fun AudioMixerInspector(
     voiceoverLevel: Float = 0f,
     voiceoverElapsedMs: Long = 0L,
     installedPackIds: Set<String> = emptySet(),
+    muteAllImportedVideos: Boolean = false,
+    onToggleMuteAllVideos: () -> Unit = {},
     onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onToggleVoiceoverRecording: () -> Unit = {},
     onExtractAudio: () -> Unit = {},
@@ -380,6 +382,56 @@ fun AudioMixerInspector(
                     }
                 }
             )
+
+            // Global Mute All Imported Videos Strip (mutes V1/V2 video clips only, keeps music & voiceovers active)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.16f) else ObsidianBg)
+                    .border(
+                        1.dp,
+                        if (muteAllImportedVideos) ErrorCrimson else BorderHairline,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable { onToggleMuteAllVideos() }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("inspector_mute_all_videos_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    contentDescription = "Mute all imported videos",
+                    tint = if (muteAllImportedVideos) ErrorCrimson else SilverMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (muteAllImportedVideos) "All Imported Videos Muted" else "Mute All Imported Videos",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (muteAllImportedVideos) ErrorCrimson else ChalkWhite
+                    )
+                    Text(
+                        text = "Silences existing & future videos • Music & voiceovers keep playing",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
+                    )
+                }
+                FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
+                Switch(
+                    checked = muteAllImportedVideos,
+                    onCheckedChange = { onToggleMuteAllVideos() },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = ChalkWhite,
+                        checkedTrackColor = ErrorCrimson,
+                        uncheckedThumbColor = SilverMuted,
+                        uncheckedTrackColor = ActiveRail
+                    ),
+                    modifier = Modifier.testTag("inspector_mute_all_videos_switch")
+                )
+            }
 
             // Direct Voiceover Recording Strip onto Audio Track
             Row(

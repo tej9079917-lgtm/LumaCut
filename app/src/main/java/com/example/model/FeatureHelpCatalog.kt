@@ -84,15 +84,28 @@ enum class FeatureHelpTopic(
         proTip = "Pair 'Podcast Pro' or 'Vocal Compressor' with a subtle +2 dB High EQ boost for crisp, broadcast-ready dialogue."
     ),
     UNDO_REDO(
-        title = "Undo, Redo & Edit History",
+        title = "Global Command Manager, History & Checkpoints",
         category = "Workflow",
-        whatItDoes = "Tracks every timeline action—splits, trims, cuts, deletes, duplicates, transitions, filters, audio changes, and captions—so you can step backward or forward anytime.",
+        whatItDoes = "Routes every timeline edit through a persistent Global Command Manager with cross-session Undo/Redo, grouped multi-step transactions, and named Checkpoints that stay saved even after restarting the app.",
         howToUseSteps = listOf(
-            "Tap the Undo arrow in the top bar to revert the most recent edit.",
-            "Tap the Redo arrow to re-apply an undone action.",
-            "Tap the History clock icon to view the full timeline of checkpoints and jump directly to any past state."
+            "Tap Undo or Redo in the top bar anytime—even after closing and reopening a project.",
+            "Tap the History icon to browse the full Actions log (including grouped batch edits) and tap any step to jump straight to it.",
+            "Switch to the Checkpoints tab and tap + Save Checkpoint to bookmark milestones like 'Rough Cut' or 'Before Grade'.",
+            "Tap Restore on any checkpoint to load it safely—restoring a checkpoint can itself be undone in one tap."
         ),
-        proTip = "Continuous handle drags and slider adjustments automatically group into clean single undo steps so you can undo an entire trim in one tap."
+        proTip = "Save a checkpoint before running major Smart AI jump-cuts or color experiments so you can compare versions effortlessly."
+    ),
+    MUTE_ALL_VIDEOS(
+        title = "Mute All Imported Videos",
+        category = "Audio",
+        whatItDoes = "Silences original audio across all existing video clips (primary V1 clips and V2 video overlays) AND automatically mutes every newly imported video while enabled—while keeping your music, voiceovers, AI TTS, and SFX tracks playing cleanly.",
+        howToUseSteps = listOf(
+            "Tap the 'Mute Videos' pill in the timeline transport bar or inside the Audio Mixer inspector.",
+            "All imported video clips immediately mute and display a muted indicator, while music and voiceover tracks remain audible.",
+            "Import additional clips from Gallery, Pro Camera, or YouTube—they arrive automatically muted while the toggle is active.",
+            "Tap 'Videos Muted' again (or tap Undo) anytime to restore each video clip's previous audio state."
+        ),
+        proTip = "You can also enable 'Auto-Mute Imported Videos by Default' in Studio Settings so every new project starts with camera audio silenced."
     ),
     EXPORT_RENDER(
         title = "Export MP4 Configuration & Render Queue",

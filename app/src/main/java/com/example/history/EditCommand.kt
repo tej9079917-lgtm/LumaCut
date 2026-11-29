@@ -11,8 +11,10 @@ import com.example.model.ColorAdjustments
 import com.example.model.FilterPreset
 import com.example.model.FxLayer
 import com.example.model.MainClip
+import com.example.model.MainMediaType
 import com.example.model.MaskSettings
 import com.example.model.OverlayLayer
+import com.example.model.OverlayType
 import com.example.model.PanZoomSpec
 import com.example.model.SafeZoneOverlay
 import com.example.model.TimelineDocument
@@ -55,6 +57,7 @@ sealed interface EditCommand {
     val category: CommandCategory
     val mergeKey: String?
     val timestampMs: Long
+    val groupedCount: Int get() = 1
 
     fun execute(state: EditorDocumentState): EditorDocumentState
     fun undo(state: EditorDocumentState): EditorDocumentState
@@ -1220,6 +1223,7 @@ data class TimelineSnapshotCommand(
     override val label: String,
     override val category: CommandCategory = CommandCategory.CUT,
     override val mergeKey: String? = null,
+    override val groupedCount: Int = 1,
     override val timestampMs: Long = System.currentTimeMillis()
 ) : EditCommand {
     override fun execute(state: EditorDocumentState): EditorDocumentState = afterDocument
@@ -1227,6 +1231,156 @@ data class TimelineSnapshotCommand(
 
     override fun mergeWith(newer: EditCommand): EditCommand? {
         if (mergeKey == null || newer !is TimelineSnapshotCommand || newer.mergeKey != mergeKey) return null
-        return copy(afterDocument = newer.afterDocument, label = newer.label, timestampMs = newer.timestampMs)
+        return copy(
+            afterDocument = newer.afterDocument,
+            label = newer.label,
+            groupedCount = maxOf(groupedCount, newer.groupedCount),
+            timestampMs = newer.timestampMs
+        )
     }
 }
+
+/**
+ * Atomic transaction grouping multiple sequential [EditCommand] operations into a
+ * single Undo/Redo history entry. Executes forward and undoes cleanly in reverse order.
+ */
+data class CompositeEditCommand(
+    val commands: List<EditCommand>,
+    override val label: String,
+    override val category: CommandCategory = CommandCategory.CUT,
+    override val mergeKey: String? = null,
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val groupedCount: Int get() = commands.size.coerceAtLeast(1)
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        var current = state
+        for (cmd in commands) {
+            current = cmd.execute(current)
+        }
+        return current
+    }
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState {
+        var current = state
+        for (cmd in commands.asReversed()) {
+            current = cmd.undo(current)
+        }
+        return current
+    }
+}
+
+/**
+ * Globally toggles Mute All Imported Videos across all primary V1 video clips and V2 video
+ * overlays while leaving dedicated music, voiceover, TTS, and SFX audio tracks completely audible.
+ */
+data class ToggleMuteAllVideosCommand(
+    val targetMuted: Boolean,
+    val previousGlobalFlag: Boolean,
+    val previousPriorMap: Map<String, Boolean>,
+    val previousClipMuteMap: Map<String, Boolean>,
+    val previousOverlayMuteMap: Map<String, Boolean>,
+    override val label: String = if (targetMuted) "Mute All Videos" else "Unmute All Videos",
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val category: CommandCategory = CommandCategory.AUDIO
+    override val mergeKey: String? = null
+    override val groupedCount: Int
+        get() = (previousClipMuteMap.size + previousOverlayMuteMap.size).coerceAtLeast(1)
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val timeline = state.timeline
+        return if (targetMuted) {
+            val savedPrior = timeline.mainClips
+                .filter { it.mediaType == MainMediaType.VIDEO }
+                .associate { it.id to it.audio.isMuted }
+            state.copy(
+                timeline = timeline.copy(
+                    muteAllImportedVideos = true,
+                    priorVideoMuteStates = savedPrior,
+                    mainClips = timeline.mainClips.map { clip ->
+                        if (clip.mediaType == MainMediaType.VIDEO) {
+                            clip.copy(audio = clip.audio.copy(isMuted = true))
+                        } else {
+                            clip
+                        }
+                    },
+                    overlays = timeline.overlays.map { layer ->
+                        if (layer.type == OverlayType.VIDEO) {
+                            layer.copy(isVideoMuted = true)
+                        } else {
+                            layer
+                        }
+                    }
+                )
+            )
+        } else {
+            val prior = timeline.priorVideoMuteStates
+            val hasMixedPrior = prior.values.any { !it } && prior.values.any { it }
+            state.copy(
+                timeline = timeline.copy(
+                    muteAllImportedVideos = false,
+                    priorVideoMuteStates = emptyMap(),
+                    mainClips = timeline.mainClips.map { clip ->
+                        if (clip.mediaType == MainMediaType.VIDEO) {
+                            val restoredMuted = if (hasMixedPrior) (prior[clip.id] ?: false) else false
+                            clip.copy(audio = clip.audio.copy(isMuted = restoredMuted))
+                        } else {
+                            clip
+                        }
+                    },
+                    overlays = timeline.overlays.map { layer ->
+                        if (layer.type == OverlayType.VIDEO) {
+                            layer.copy(isVideoMuted = false)
+                        } else {
+                            layer
+                        }
+                    }
+                )
+            )
+        }
+    }
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState {
+        val timeline = state.timeline
+        return state.copy(
+            timeline = timeline.copy(
+                muteAllImportedVideos = previousGlobalFlag,
+                priorVideoMuteStates = previousPriorMap,
+                mainClips = timeline.mainClips.map { clip ->
+                    if (clip.mediaType == MainMediaType.VIDEO && previousClipMuteMap.containsKey(clip.id)) {
+                        clip.copy(audio = clip.audio.copy(isMuted = previousClipMuteMap[clip.id] ?: false))
+                    } else {
+                        clip
+                    }
+                },
+                overlays = timeline.overlays.map { layer ->
+                    if (layer.type == OverlayType.VIDEO && previousOverlayMuteMap.containsKey(layer.id)) {
+                        layer.copy(isVideoMuted = previousOverlayMuteMap[layer.id] ?: true)
+                    } else {
+                        layer
+                    }
+                }
+            )
+        )
+    }
+
+    companion object {
+        fun from(timeline: TimelineDocument, targetMuted: Boolean): ToggleMuteAllVideosCommand {
+            val clipMuteMap = timeline.mainClips
+                .filter { it.mediaType == MainMediaType.VIDEO }
+                .associate { it.id to it.audio.isMuted }
+            val overlayMuteMap = timeline.overlays
+                .filter { it.type == OverlayType.VIDEO }
+                .associate { it.id to it.isVideoMuted }
+            return ToggleMuteAllVideosCommand(
+                targetMuted = targetMuted,
+                previousGlobalFlag = timeline.muteAllImportedVideos,
+                previousPriorMap = timeline.priorVideoMuteStates,
+                previousClipMuteMap = clipMuteMap,
+                previousOverlayMuteMap = overlayMuteMap
+            )
+        }
+    }
+}
+

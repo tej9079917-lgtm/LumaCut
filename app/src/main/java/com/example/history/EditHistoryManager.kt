@@ -5,7 +5,18 @@ data class HistoryEntryUi(
     val label: String,
     val category: CommandCategory,
     val isApplied: Boolean,
-    val isCurrent: Boolean
+    val isCurrent: Boolean,
+    val groupedCount: Int = 1,
+    val timestampMs: Long = 0L
+)
+
+data class CheckpointUi(
+    val id: String,
+    val name: String,
+    val note: String = "",
+    val clipCount: Int = 0,
+    val durationMs: Long = 0L,
+    val createdAtMs: Long = System.currentTimeMillis()
 )
 
 data class HistorySnapshotUi(
@@ -15,7 +26,10 @@ data class HistorySnapshotUi(
     val redoLabel: String? = null,
     val appliedCount: Int = 0,
     val totalCount: Int = 0,
-    val entries: List<HistoryEntryUi> = emptyList()
+    val entries: List<HistoryEntryUi> = emptyList(),
+    val checkpoints: List<CheckpointUi> = emptyList(),
+    val isPersistedCrossSession: Boolean = false,
+    val activeTransactionLabel: String? = null
 )
 
 data class HistoryStepResult(

@@ -338,9 +338,10 @@ class Media3ExportEngine(private val context: Context) {
         val videoOverlaysDesc = timeline.overlays
             .filter { it.type == OverlayType.VIDEO && !it.videoUri.isNullOrBlank() }
             .sortedByDescending { it.zIndex }
-        val anyAudioSoloed = timeline.mainClips.any { it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted } ||
-            timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
-        val hasAnyVideoWithAudio = timeline.mainClips.any {
+        val anyAudioSoloed = (!timeline.muteAllImportedVideos && timeline.mainClips.any {
+            it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted
+        }) || timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
+        val hasAnyVideoWithAudio = !timeline.muteAllImportedVideos && timeline.mainClips.any {
             it.mediaType == MainMediaType.VIDEO && !it.audio.isMuted && (!anyAudioSoloed || it.audio.isSolo)
         }
 
@@ -520,6 +521,7 @@ class Media3ExportEngine(private val context: Context) {
 
             // 5. Clip audio speed + pitch-shifting, Denoise, Voice Effects, Voice Isolation/Noise Gate, 3-Band EQ & gain/fade
             val clipAudioActive = clip.mediaType == MainMediaType.VIDEO &&
+                !timeline.muteAllImportedVideos &&
                 !clip.audio.isMuted &&
                 (!anyAudioSoloed || clip.audio.isSolo)
             val audioProcessors = mutableListOf<AudioProcessor>()

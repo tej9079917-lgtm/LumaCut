@@ -8,14 +8,22 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ProjectEntity::class, CustomFontEntity::class, RenderJobEntity::class],
-    version = 2,
+    entities = [
+        ProjectEntity::class,
+        CustomFontEntity::class,
+        RenderJobEntity::class,
+        ProjectHistoryEntity::class,
+        ProjectCheckpointEntity::class
+    ],
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun projectDao(): ProjectDao
     abstract fun customFontDao(): CustomFontDao
     abstract fun renderJobDao(): RenderJobDao
+    abstract fun projectHistoryDao(): ProjectHistoryDao
+    abstract fun projectCheckpointDao(): ProjectCheckpointDao
 
     companion object {
         @Volatile
@@ -48,6 +56,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_history_entries` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `stepOrder` INTEGER NOT NULL,
+                        `isApplied` INTEGER NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `categoryName` TEXT NOT NULL,
+                        `groupedCount` INTEGER NOT NULL,
+                        `beforeDocumentJson` TEXT NOT NULL,
+                        `afterDocumentJson` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `project_checkpoints` (
+                        `id` TEXT NOT NULL,
+                        `projectId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `note` TEXT NOT NULL,
+                        `clipCount` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `documentJson` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -55,7 +100,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "lumacut_studio.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

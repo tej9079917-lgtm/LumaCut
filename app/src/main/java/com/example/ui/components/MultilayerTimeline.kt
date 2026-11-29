@@ -1245,7 +1245,7 @@ private fun MainTrackRow(
                                 if (clip.mediaType == MainMediaType.VIDEO && clip.audio.hasActiveAudioExtension) {
                                     TrackMicroTag("EXT", CinemaAmber)
                                 }
-                                if (clip.mediaType == MainMediaType.VIDEO && clip.audio.isMuted) {
+                                if (clip.mediaType == MainMediaType.VIDEO && (clip.audio.isMuted || timeline.muteAllImportedVideos)) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.VolumeOff,
                                         contentDescription = "Muted",

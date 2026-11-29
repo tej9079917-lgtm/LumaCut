@@ -571,9 +571,17 @@ object FrameThumbnailExtractor {
         onProgress: (Int, String) -> Unit = { _, _ -> }
     ): AuxiliaryExportResult = withContext(Dispatchers.IO) {
         onProgress(15, "Decoding timeline audio stream…")
-        val targetUriStr = timeline.audioClips.firstOrNull()?.uri
-            ?: timeline.mainClips.firstOrNull { it.mediaType == MainMediaType.VIDEO }?.uri
-            ?: throw IllegalStateException("Add a video with sound or an audio clip before exporting WAV.")
+        val targetUriStr = timeline.audioClips.firstOrNull { !it.audio.isMuted }?.uri
+            ?: timeline.mainClips.firstOrNull {
+                it.mediaType == MainMediaType.VIDEO && !timeline.muteAllImportedVideos && !it.audio.isMuted
+            }?.uri
+            ?: throw IllegalStateException(
+                if (timeline.muteAllImportedVideos) {
+                    "All imported videos are muted. Add an audio track or unmute videos before exporting WAV."
+                } else {
+                    "Add a video with sound or an audio clip before exporting WAV."
+                }
+            )
 
         val decoded = decodeAudioTrackToPcm16(context, Uri.parse(targetUriStr))
         onProgress(80, "Writing lossless WAV container…")

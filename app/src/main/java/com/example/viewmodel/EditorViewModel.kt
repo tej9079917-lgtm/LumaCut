@@ -13,6 +13,7 @@ import com.example.ai.GeminiColoristService
 import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.automation.EditorAutomationBridge
 import com.example.data.BrandKitConfig
+import com.example.data.GlobalMutePreferences
 import com.example.data.ProjectBundleManager
 import com.example.data.StudioRepository
 import com.example.data.TextStyleAddOnPreset
@@ -38,10 +39,10 @@ import com.example.history.DeleteMainClipCommand
 import com.example.history.DeleteOverlayCommand
 import com.example.history.DuplicateMainClipCommand
 import com.example.history.EditCommand
-import com.example.history.EditHistoryManager
 import com.example.history.EditorDocumentState
 import com.example.history.ExtractAudioCommand
 import com.example.history.FilterChangeCommand
+import com.example.history.GlobalCommandManager
 import com.example.history.HistorySnapshotUi
 import com.example.history.MainClipCutoutCommand
 import com.example.history.MainClipMaskCommand
@@ -57,6 +58,7 @@ import com.example.history.SafeZoneOverlayCommand
 import com.example.history.SplitAudioClipCommand
 import com.example.history.SplitMainClipCommand
 import com.example.history.SplitOverlayCommand
+import com.example.history.ToggleMuteAllVideosCommand
 import com.example.history.TransformOverlayCommand
 import com.example.history.TransitionChangeCommand
 import com.example.history.TrimAudioClipCommand
@@ -284,7 +286,8 @@ class EditorViewModel(
     private val exportEngine = Media3ExportEngine(this.appContext)
     private val voiceoverRecorder = VoiceoverRecorder(this.appContext)
     private val offlineSpeechEngine = OfflineSpeechCaptionEngine(this.appContext)
-    private val historyManager = EditHistoryManager(maxCapacity = 60, coalesceWindowMs = 900L)
+    private val commandManager = GlobalCommandManager.getInstance(this.appContext)
+    private val historyManager: GlobalCommandManager get() = commandManager
 
     private val _uiState = MutableStateFlow(EditorUiState(projectId = projectId))
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
@@ -311,36 +314,48 @@ class EditorViewModel(
 
     private fun loadProject() {
         viewModelScope.launch {
+            val defaultMuteVideos = GlobalMutePreferences.load(appContext)
             val loaded = repository.loadProject(projectId)
             if (loaded != null) {
-                val cleanHistory = historyManager.clear()
+                val hydratedHistory = commandManager.attachProject(loaded.summary.id)
+                val effectiveTimeline = if (
+                    loaded.timeline.mainClips.isEmpty() &&
+                    loaded.timeline.overlays.isEmpty() &&
+                    !loaded.timeline.muteAllImportedVideos &&
+                    defaultMuteVideos
+                ) {
+                    loaded.timeline.copy(muteAllImportedVideos = true)
+                } else {
+                    loaded.timeline
+                }
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         projectId = loaded.summary.id,
                         projectTitle = loaded.summary.title,
                         aspectRatio = loaded.summary.aspectRatio,
-                        timeline = loaded.timeline,
-                        history = cleanHistory
+                        timeline = effectiveTimeline,
+                        history = hydratedHistory
                     )
                 }
             } else {
                 val created = repository.createProject("New Cinema Edit", AspectRatio.PORTRAIT_9_16)
-                val cleanHistory = historyManager.clear()
+                val hydratedHistory = commandManager.attachProject(created.id)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         projectId = created.id,
                         projectTitle = created.title,
                         aspectRatio = created.aspectRatio,
-                        history = cleanHistory
+                        timeline = TimelineDocument(muteAllImportedVideos = defaultMuteVideos),
+                        history = hydratedHistory
                     )
                 }
             }
         }
     }
 
-    // --- Command Dispatch & History Controls ---
+    // --- Global Command Manager & History / Checkpoint Controls ---
 
     private fun dispatchCommand(
         command: EditCommand,
@@ -348,7 +363,37 @@ class EditorViewModel(
         newInspector: InspectorTab? = null
     ): Boolean {
         val current = _uiState.value
-        val result = historyManager.execute(command, current.toDocumentState()) ?: return false
+        val result = commandManager.execute(command, current.toDocumentState()) ?: return false
+        val clampedPlayhead = current.playheadMs.coerceIn(0L, result.newState.timeline.totalDurationMs.coerceAtLeast(0L))
+        _uiState.update {
+            it.copy(
+                projectTitle = result.newState.projectTitle,
+                aspectRatio = result.newState.aspectRatio,
+                timeline = result.newState.timeline,
+                playheadMs = clampedPlayhead,
+                selection = newSelection ?: it.selection,
+                activeInspector = newInspector ?: it.activeInspector,
+                history = result.summary
+            )
+        }
+        scheduleAutosave()
+        return true
+    }
+
+    private fun executeGroupedCommands(
+        label: String,
+        category: CommandCategory,
+        commands: List<EditCommand>,
+        newSelection: SelectedItem? = null,
+        newInspector: InspectorTab? = null
+    ): Boolean {
+        val current = _uiState.value
+        val result = commandManager.executeGroupedTransaction(
+            label = label,
+            category = category,
+            commands = commands,
+            currentState = current.toDocumentState()
+        ) ?: return false
         val clampedPlayhead = current.playheadMs.coerceIn(0L, result.newState.timeline.totalDurationMs.coerceAtLeast(0L))
         _uiState.update {
             it.copy(
@@ -368,7 +413,7 @@ class EditorViewModel(
     fun undo() {
         pausePlayback()
         val current = _uiState.value
-        val result = historyManager.undo(current.toDocumentState()) ?: return
+        val result = commandManager.undo(current.toDocumentState()) ?: return
         applyHistoryJumpState(result.newState, result.summary)
         _feedback.tryEmit("Undid: ${result.commandLabel}")
     }
@@ -376,7 +421,7 @@ class EditorViewModel(
     fun redo() {
         pausePlayback()
         val current = _uiState.value
-        val result = historyManager.redo(current.toDocumentState()) ?: return
+        val result = commandManager.redo(current.toDocumentState()) ?: return
         applyHistoryJumpState(result.newState, result.summary)
         _feedback.tryEmit("Redid: ${result.commandLabel}")
     }
@@ -384,19 +429,60 @@ class EditorViewModel(
     fun jumpToHistoryIndex(targetAppliedCount: Int) {
         pausePlayback()
         val current = _uiState.value
-        val result = historyManager.jumpTo(targetAppliedCount, current.toDocumentState()) ?: return
+        val result = commandManager.jumpTo(targetAppliedCount, current.toDocumentState()) ?: return
         applyHistoryJumpState(result.newState, result.summary)
         _feedback.tryEmit("Restored: ${result.commandLabel}")
     }
 
     fun clearHistory() {
-        val summary = historyManager.clear()
+        val summary = commandManager.clearHistory()
         _uiState.update { it.copy(history = summary) }
-        _feedback.tryEmit("History cleared")
+        _feedback.tryEmit("Action history cleared • Checkpoints preserved")
+    }
+
+    fun saveCheckpoint(name: String, note: String = "") {
+        val current = _uiState.value
+        val (cp, summary) = commandManager.saveCheckpoint(
+            name = name,
+            note = note,
+            currentState = current.toDocumentState()
+        )
+        _uiState.update { it.copy(history = summary) }
+        _feedback.tryEmit("Saved checkpoint: ${cp.name}")
+    }
+
+    fun restoreCheckpoint(checkpointId: String) {
+        pausePlayback()
+        val current = _uiState.value
+        val result = commandManager.restoreCheckpoint(checkpointId, current.toDocumentState()) ?: return
+        applyHistoryJumpState(result.newState, result.summary)
+        _feedback.tryEmit("Restored ${result.commandLabel.removePrefix("Restore: ")}")
+    }
+
+    fun deleteCheckpoint(checkpointId: String) {
+        val summary = commandManager.deleteCheckpoint(checkpointId)
+        _uiState.update { it.copy(history = summary) }
+        _feedback.tryEmit("Checkpoint deleted")
+    }
+
+    fun toggleMuteAllImportedVideos() {
+        val currentTimeline = _uiState.value.timeline
+        val targetMuted = !currentTimeline.muteAllImportedVideos
+        commandManager.breakCoalescing()
+        val applied = dispatchCommand(
+            ToggleMuteAllVideosCommand.from(currentTimeline, targetMuted = targetMuted)
+        )
+        if (applied) {
+            if (targetMuted) {
+                _feedback.tryEmit("Muted all imported videos • Music & voiceovers stay active")
+            } else {
+                _feedback.tryEmit("Restored audio on imported videos")
+            }
+        }
     }
 
     fun breakHistoryCoalescing() {
-        historyManager.breakCoalescing()
+        commandManager.breakCoalescing()
     }
 
     fun openHistorySheet() {
@@ -646,6 +732,7 @@ class EditorViewModel(
             val result = repository.mediaStorage.importVideoFromUri(Uri.fromFile(file))
             _uiState.update { it.copy(isImporting = false) }
             result.onSuccess { meta ->
+                val autoMute = _uiState.value.timeline.muteAllImportedVideos
                 val clip = MainClip(
                     uri = meta.uriString,
                     displayName = meta.displayName,
@@ -655,14 +742,16 @@ class EditorViewModel(
                     trimEndMs = meta.durationMs,
                     thumbnailPath = meta.thumbnailPath,
                     filterPreset = liveLut,
-                    filterIntensity = if (liveLut == FilterPreset.ORIGINAL) 1f else 0.9f
+                    filterIntensity = if (liveLut == FilterPreset.ORIGINAL) 1f else 0.9f,
+                    audio = AudioSettings(isMuted = autoMute)
                 )
                 dispatchCommand(
                     command = AddMainClipsCommand(listOf(clip), "Pro Camera Capture"),
                     newSelection = SelectedItem.MainClipItem(clip.id)
                 )
                 val lutNote = if (liveLut != FilterPreset.ORIGINAL) " with ${liveLut.displayName} LUT" else ""
-                _feedback.tryEmit("Captured clip added to V1$lutNote")
+                val muteNote = if (autoMute) " (muted)" else ""
+                _feedback.tryEmit("Captured clip added to V1$lutNote$muteNote")
             }.onFailure {
                 _feedback.tryEmit("Could not import camera recording")
             }
@@ -890,6 +979,7 @@ class EditorViewModel(
         pausePlayback()
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true) }
+            val autoMute = _uiState.value.timeline.muteAllImportedVideos
             val imported = mutableListOf<MainClip>()
             for (uri in uris) {
                 repository.mediaStorage.importVideoFromUri(uri).onSuccess { meta ->
@@ -901,7 +991,8 @@ class EditorViewModel(
                             sourceDurationMs = meta.durationMs,
                             trimStartMs = 0L,
                             trimEndMs = meta.durationMs,
-                            thumbnailPath = meta.thumbnailPath
+                            thumbnailPath = meta.thumbnailPath,
+                            audio = AudioSettings(isMuted = autoMute)
                         )
                     )
                 }
@@ -913,7 +1004,8 @@ class EditorViewModel(
                     command = AddMainClipsCommand(imported, label),
                     newSelection = SelectedItem.MainClipItem(imported.last().id)
                 )
-                _feedback.tryEmit("Added ${imported.size} video clip${if (imported.size > 1) "s" else ""}")
+                val muteNote = if (autoMute) " (auto-muted)" else ""
+                _feedback.tryEmit("Added ${imported.size} video clip${if (imported.size > 1) "s" else ""}$muteNote")
             } else {
                 _feedback.tryEmit("Could not import selected video")
             }
@@ -1003,14 +1095,16 @@ class EditorViewModel(
                     displayName = meta.displayName,
                     sourceDurationMs = meta.durationMs,
                     trimStartMs = 0L,
-                    scale = 1.0f
+                    scale = 1.0f,
+                    isVideoMuted = state.timeline.muteAllImportedVideos
                 )
                 dispatchCommand(
                     command = AddOverlayCommand(layer, "Add Video Overlay"),
                     newSelection = SelectedItem.OverlayItem(layer.id),
                     newInspector = InspectorTab.VIDEO_OVERLAY
                 )
-                _feedback.tryEmit("Added video overlay • Toggle Chroma Key to remove background")
+                val muteNote = if (state.timeline.muteAllImportedVideos) " (auto-muted)" else ""
+                _feedback.tryEmit("Added video overlay$muteNote • Toggle Chroma Key to remove background")
             }.onFailure {
                 _feedback.tryEmit("Could not import overlay video")
             }
@@ -3071,6 +3165,7 @@ class EditorViewModel(
 
     fun importYouTubeAssetToTimeline(asset: YouTubeImportedAsset) {
         pausePlayback()
+        val autoMute = _uiState.value.timeline.muteAllImportedVideos
         val addedClips = mutableListOf<MainClip>()
         val downloaded = asset.downloadedVideoMeta
         if (downloaded != null) {
@@ -3082,7 +3177,8 @@ class EditorViewModel(
                     sourceDurationMs = downloaded.durationMs,
                     trimStartMs = 0L,
                     trimEndMs = downloaded.durationMs,
-                    thumbnailPath = downloaded.thumbnailPath
+                    thumbnailPath = downloaded.thumbnailPath,
+                    audio = AudioSettings(isMuted = autoMute)
                 )
             )
         } else if (!asset.thumbnailLocalUri.isNullOrBlank()) {
@@ -3100,21 +3196,33 @@ class EditorViewModel(
             )
         }
 
+        val groupedCommands = mutableListOf<EditCommand>()
         if (addedClips.isNotEmpty()) {
-            dispatchCommand(
-                command = AddMainClipsCommand(addedClips, "Import YouTube: ${asset.title.take(24)}"),
-                newSelection = SelectedItem.MainClipItem(addedClips.last().id)
-            )
+            groupedCommands.add(AddMainClipsCommand(addedClips, "Import YouTube: ${asset.title.take(24)}"))
         }
         if (asset.importedCaptions.isNotEmpty()) {
-            dispatchCommand(
-                command = AddCaptionsCommand(asset.importedCaptions, "YouTube Captions (${asset.importedCaptions.size})"),
-                newSelection = SelectedItem.CaptionItem(asset.importedCaptions.first().id),
-                newInspector = InspectorTab.CAPTIONS
+            groupedCommands.add(AddCaptionsCommand(asset.importedCaptions, "YouTube Captions (${asset.importedCaptions.size})"))
+        }
+        if (groupedCommands.isNotEmpty()) {
+            val selection = when {
+                asset.importedCaptions.isNotEmpty() -> SelectedItem.CaptionItem(asset.importedCaptions.first().id)
+                addedClips.isNotEmpty() -> SelectedItem.MainClipItem(addedClips.last().id)
+                else -> null
+            }
+            val inspector = if (asset.importedCaptions.isNotEmpty()) InspectorTab.CAPTIONS else null
+            executeGroupedCommands(
+                label = if (groupedCommands.size > 1) "Import YouTube + Captions" else groupedCommands.first().label,
+                category = CommandCategory.MEDIA,
+                commands = groupedCommands,
+                newSelection = selection,
+                newInspector = inspector
             )
         }
         val summary = buildString {
             append("Imported '${asset.title.take(28)}'")
+            if (downloaded != null && autoMute) {
+                append(" (muted)")
+            }
             if (asset.importedCaptions.isNotEmpty()) {
                 append(" + ${asset.importedCaptions.size} captions")
             }

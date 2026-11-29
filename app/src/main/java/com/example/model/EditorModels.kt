@@ -759,7 +759,8 @@ data class OverlayLayer(
     val flipVertical: Boolean = false,
     val fullFrameFill: Boolean = false,
     val crop: CropRect = CropRect(),
-    val keyframes: List<TransformKeyframe> = emptyList()
+    val keyframes: List<TransformKeyframe> = emptyList(),
+    val isVideoMuted: Boolean = true
 ) {
     val endTimeMs: Long
         get() = startTimeMs + durationMs.coerceAtLeast(300L)
@@ -873,7 +874,9 @@ data class TimelineDocument(
     val splitScreenBorderDp: Float = 3f,
     val chapterMarkers: List<TimelineChapterMarker> = emptyList(),
     val doodleStrokes: List<DoodleStroke> = emptyList(),
-    val compoundGroups: List<CompoundClipGroup> = emptyList()
+    val compoundGroups: List<CompoundClipGroup> = emptyList(),
+    val muteAllImportedVideos: Boolean = false,
+    val priorVideoMuteStates: Map<String, Boolean> = emptyMap()
 ) {
     fun mainClipRanges(): List<ClipTimeRange> {
         var cursor = 0L

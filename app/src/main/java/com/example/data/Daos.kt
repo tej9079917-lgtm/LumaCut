@@ -84,3 +84,34 @@ interface RenderJobDao {
     suspend fun clearFinishedJobs()
 }
 
+@Dao
+interface ProjectHistoryDao {
+    @Query("SELECT * FROM project_history_entries WHERE projectId = :projectId ORDER BY stepOrder ASC")
+    suspend fun getHistoryForProject(projectId: String): List<ProjectHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(entries: List<ProjectHistoryEntity>)
+
+    @Query("DELETE FROM project_history_entries WHERE projectId = :projectId")
+    suspend fun clearProjectHistory(projectId: String)
+}
+
+@Dao
+interface ProjectCheckpointDao {
+    @Query("SELECT * FROM project_checkpoints WHERE projectId = :projectId ORDER BY createdAtMs DESC")
+    suspend fun getCheckpointsForProject(projectId: String): List<ProjectCheckpointEntity>
+
+    @Query("SELECT * FROM project_checkpoints WHERE id = :id LIMIT 1")
+    suspend fun getCheckpointById(id: String): ProjectCheckpointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckpoint(checkpoint: ProjectCheckpointEntity)
+
+    @Query("DELETE FROM project_checkpoints WHERE id = :id")
+    suspend fun deleteCheckpointById(id: String)
+
+    @Query("DELETE FROM project_checkpoints WHERE projectId = :projectId")
+    suspend fun deleteAllForProject(projectId: String)
+}
+
+

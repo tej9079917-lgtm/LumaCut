@@ -57,3 +57,30 @@ data class RenderJobEntity(
     val status: RenderJobStatus get() = RenderJobStatus.fromStored(statusName)
 }
 
+@Entity(tableName = "project_history_entries")
+data class ProjectHistoryEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val stepOrder: Int,
+    val isApplied: Boolean,
+    val label: String,
+    val categoryName: String,
+    val groupedCount: Int,
+    val beforeDocumentJson: String,
+    val afterDocumentJson: String,
+    val timestampMs: Long
+)
+
+@Entity(tableName = "project_checkpoints")
+data class ProjectCheckpointEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val name: String,
+    val note: String,
+    val clipCount: Int,
+    val durationMs: Long,
+    val documentJson: String,
+    val createdAtMs: Long
+)
+
+

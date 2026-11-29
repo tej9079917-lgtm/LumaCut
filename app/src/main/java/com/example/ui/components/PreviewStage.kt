@@ -234,17 +234,20 @@ fun PreviewStage(
     val activeOverlays = remember(timeline, playheadMs) { timeline.activeOverlaysAt(playheadMs) }
     val activeCaptions = remember(timeline, playheadMs) { timeline.activeCaptionsAt(playheadMs) }
     val activeFxLayers = remember(timeline, playheadMs) { timeline.activeFxLayersAt(playheadMs) }
-    val anyAudioSoloed = remember(timeline.mainClips, timeline.audioClips) {
-        timeline.mainClips.any { it.audio.isSolo } || timeline.audioClips.any { it.audio.isSolo }
+    val anyAudioSoloed = remember(timeline.mainClips, timeline.audioClips, timeline.muteAllImportedVideos) {
+        (!timeline.muteAllImportedVideos && timeline.mainClips.any { it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted }) ||
+            timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
     }
-    val voiceDuckWindowsMs = remember(timeline.mainClips, timeline.audioClips) {
+    val voiceDuckWindowsMs = remember(timeline.mainClips, timeline.audioClips, timeline.muteAllImportedVideos) {
         buildList {
             timeline.audioClips
                 .filter { !it.audio.isMuted && !it.audio.autoDuckMusic }
                 .forEach { add(it.startTimeMs..it.endTimeMs) }
-            timeline.mainClipRanges()
-                .filter { it.clip.mediaType == MainMediaType.VIDEO && !it.clip.audio.isMuted && !it.clip.audio.autoDuckMusic }
-                .forEach { add(it.startMs..it.endMs) }
+            if (!timeline.muteAllImportedVideos) {
+                timeline.mainClipRanges()
+                    .filter { it.clip.mediaType == MainMediaType.VIDEO && !it.clip.audio.isMuted && !it.clip.audio.autoDuckMusic }
+                    .forEach { add(it.startMs..it.endMs) }
+            }
         }
     }
 
@@ -351,6 +354,7 @@ fun PreviewStage(
         playheadMs,
         isPlaying,
         anyAudioSoloed,
+        timeline.muteAllImportedVideos,
         activeRange?.clip?.id,
         activeRange?.clip?.audio,
         activeRange?.clip?.playbackSpeed,
@@ -368,7 +372,9 @@ fun PreviewStage(
                 videoPlayer.playbackParameters = targetParams
             }
 
-            val effectiveMuted = clip.audio.isMuted || (anyAudioSoloed && !clip.audio.isSolo)
+            val effectiveMuted = clip.audio.isMuted ||
+                timeline.muteAllImportedVideos ||
+                (anyAudioSoloed && !clip.audio.isSolo)
             val gain = computeLiveEnvelopeGain(
                 localMs = localMs,
                 durationMs = clip.durationMs,

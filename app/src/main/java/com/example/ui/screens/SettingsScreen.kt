@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -66,6 +68,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.GlobalMutePreferences
 import com.example.media.OfflineLanguagePackState
 import com.example.media.OfflinePackStatus
 import com.example.media.OfflineSpeechModelManager
@@ -114,6 +117,11 @@ fun SettingsScreen(
     val statusMessage by modelManager.statusMessage.collectAsStateWithLifecycle()
     val disabledTags by modelManager.disabledOfflineTags.collectAsStateWithLifecycle()
     val voiceCloneState by credentialStore.voiceCloneState.collectAsStateWithLifecycle()
+    val autoMuteImportedVideos by GlobalMutePreferences.autoMuteImportedVideosDefault.collectAsStateWithLifecycle()
+
+    LaunchedEffect(context) {
+        GlobalMutePreferences.load(context)
+    }
 
     var diagnosticReport by remember { mutableStateOf(SpeechDiagnosticReport(isChecking = true)) }
     var languageFilter by remember { mutableStateOf(LanguageFilter.ALL) }
@@ -229,7 +237,75 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Google Speech Services & Telugu Registration Diagnostic Component
+            // 1. Audio & Workflow Defaults (Auto-Mute Imported Videos)
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(InspectorCharcoal)
+                        .border(
+                            1.dp,
+                            if (autoMuteImportedVideos) ErrorCrimson.copy(alpha = 0.65f) else BorderHairline,
+                            RoundedCornerShape(14.dp)
+                        )
+                        .clickable {
+                            val next = !autoMuteImportedVideos
+                            GlobalMutePreferences.setAutoMuteImportedVideosDefault(context, next)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (next) "New projects will auto-mute imported videos (music & voiceovers stay active)"
+                                    else "New projects will keep imported video audio active"
+                                )
+                            }
+                        }
+                        .padding(14.dp)
+                        .testTag("settings_auto_mute_videos_card"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = if (autoMuteImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = "Auto-mute imported videos",
+                        tint = if (autoMuteImportedVideos) ErrorCrimson else CinemaAmber,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-Mute Imported Videos",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ChalkWhite
+                        )
+                        Text(
+                            text = "Default for new projects: mute video clips automatically while keeping music and voiceovers playing.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                    }
+                    FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
+                    Switch(
+                        checked = autoMuteImportedVideos,
+                        onCheckedChange = { enabled ->
+                            GlobalMutePreferences.setAutoMuteImportedVideosDefault(context, enabled)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (enabled) "New projects will auto-mute imported videos"
+                                    else "New projects will keep imported video audio active"
+                                )
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ChalkWhite,
+                            checkedTrackColor = ErrorCrimson,
+                            uncheckedThumbColor = SilverMuted,
+                            uncheckedTrackColor = ActiveRail
+                        ),
+                        modifier = Modifier.testTag("settings_auto_mute_videos_switch")
+                    )
+                }
+            }
+
+            // 2. Google Speech Services & Telugu Registration Diagnostic Component
             item {
                 SpeechServicesDiagnosticCard(
                     report = diagnosticReport,
