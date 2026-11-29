@@ -27,4 +27,8 @@
     <string name="cd_play_pause">Play or pause preview</string>
     <string name="cd_export">Export video to gallery</string>
     <string name="cd_studio_hero">LumaCut dark cinema studio backdrop</string>
+    <string name="audio_mixer_mute_all_clips_title">Mute All Clips</string>
+    <string name="audio_mixer_master_badge">MASTER</string>
+    <string name="audio_mixer_mute_all_clips_subtitle">Globally mutes imported video audio tracks while preserving background music</string>
+    <string name="cd_mute_all_clips_master">Mute all imported video clips master toggle</string>
 </resources>

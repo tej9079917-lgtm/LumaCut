@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,10 +43,12 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FontDownload
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -62,6 +65,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,8 +77,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.AddOnCategory
 import com.example.data.AddOnPackCatalog
 import com.example.data.TextStyleAddOnPreset
@@ -110,6 +116,8 @@ import com.example.ui.theme.InspectorCharcoal
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.OnAmber
 import com.example.ui.theme.SilverMuted
+import com.example.ui.theme.TrackOverlayEmerald
+import com.example.ui.theme.TrackVideoBlue
 import kotlin.math.roundToInt
 
 @Composable
@@ -317,6 +325,8 @@ fun AudioMixerInspector(
     voiceoverElapsedMs: Long = 0L,
     installedPackIds: Set<String> = emptySet(),
     muteAllImportedVideos: Boolean = false,
+    importedVideoCount: Int = 0,
+    musicTrackCount: Int = 0,
     onToggleMuteAllVideos: () -> Unit = {},
     onOpenAddOnStore: (AddOnCategory) -> Unit = {},
     onToggleVoiceoverRecording: () -> Unit = {},
@@ -383,54 +393,165 @@ fun AudioMixerInspector(
                 }
             )
 
-            // Global Mute All Imported Videos Strip (mutes V1/V2 video clips only, keeps music & voiceovers active)
-            Row(
+            // Master 'Mute All Clips' Toggle Card (globally mutes imported video audio while preserving background music)
+            val masterBgColor by animateColorAsState(
+                targetValue = if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.16f) else ObsidianBg,
+                label = "mute_all_clips_bg"
+            )
+            val masterBorderColor by animateColorAsState(
+                targetValue = if (muteAllImportedVideos) ErrorCrimson else BorderHairline,
+                label = "mute_all_clips_border"
+            )
+            val videoStatusText = when {
+                importedVideoCount == 0 && muteAllImportedVideos -> "Future Videos • Auto-Muted"
+                importedVideoCount == 0 -> "No Video Clips"
+                importedVideoCount == 1 && muteAllImportedVideos -> "1 Video Clip • Muted"
+                importedVideoCount == 1 -> "1 Video Clip • Active"
+                muteAllImportedVideos -> "$importedVideoCount Video Clips • Muted"
+                else -> "$importedVideoCount Video Clips • Active"
+            }
+            val musicStatusText = when (musicTrackCount) {
+                0 -> "Music • Preserved"
+                1 -> "1 Music Track • Active"
+                else -> "$musicTrackCount Music Tracks • Active"
+            }
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.16f) else ObsidianBg)
-                    .border(
-                        1.dp,
-                        if (muteAllImportedVideos) ErrorCrimson else BorderHairline,
-                        RoundedCornerShape(10.dp)
-                    )
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(masterBgColor)
+                    .border(1.dp, masterBorderColor, RoundedCornerShape(12.dp))
                     .clickable { onToggleMuteAllVideos() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                    .testTag("inspector_mute_all_videos_card"),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("mute_all_clips_master_card"),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                Icon(
-                    imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                    contentDescription = "Mute all imported videos",
-                    tint = if (muteAllImportedVideos) ErrorCrimson else SilverMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (muteAllImportedVideos) "All Imported Videos Muted" else "Mute All Imported Videos",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (muteAllImportedVideos) ErrorCrimson else ChalkWhite
-                    )
-                    Text(
-                        text = "Silences existing & future videos • Music & voiceovers keep playing",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = SilverMuted
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.24f) else ActiveRail
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
+                            else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = stringResource(R.string.cd_mute_all_clips_master),
+                            tint = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.audio_mixer_mute_all_clips_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (muteAllImportedVideos) ErrorCrimson else ChalkWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(
+                                        if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.28f) else AmberContainer
+                                    )
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.audio_mixer_master_badge),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber
+                                )
+                            }
+                        }
+                        Text(
+                            text = stringResource(R.string.audio_mixer_mute_all_clips_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
+                    Switch(
+                        checked = muteAllImportedVideos,
+                        onCheckedChange = { onToggleMuteAllVideos() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ChalkWhite,
+                            checkedTrackColor = ErrorCrimson,
+                            uncheckedThumbColor = SilverMuted,
+                            uncheckedTrackColor = ActiveRail
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mute_all_clips_master_toggle")
                     )
                 }
-                FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
-                Switch(
-                    checked = muteAllImportedVideos,
-                    onCheckedChange = { onToggleMuteAllVideos() },
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = ChalkWhite,
-                        checkedTrackColor = ErrorCrimson,
-                        uncheckedThumbColor = SilverMuted,
-                        uncheckedTrackColor = ActiveRail
-                    ),
-                    modifier = Modifier.testTag("inspector_mute_all_videos_switch")
-                )
+
+                // Live Audio Bus Routing Indicators (Video Clips vs. Background Music)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.18f) else TrackVideoBlue.copy(alpha = 0.16f)
+                            )
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Videocam,
+                            contentDescription = null,
+                            tint = if (muteAllImportedVideos) ErrorCrimson else TrackVideoBlue,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = videoStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (muteAllImportedVideos) ErrorCrimson else TrackVideoBlue
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(TrackOverlayEmerald.copy(alpha = 0.15f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = TrackOverlayEmerald,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = musicStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TrackOverlayEmerald
+                        )
+                    }
+                }
             }
 
             // Direct Voiceover Recording Strip onto Audio Track

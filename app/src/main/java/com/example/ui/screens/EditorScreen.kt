@@ -1940,6 +1940,9 @@ private fun ActiveInspectorHost(
                     (state.playheadMs - activeMainRange.startMs).coerceIn(0L, clipDurMs)
                 else -> 0L
             }
+            val importedVideoCount = state.timeline.mainClips.count { it.mediaType == MainMediaType.VIDEO } +
+                state.timeline.overlays.count { it.type == OverlayType.VIDEO }
+            val musicTrackCount = state.timeline.audioClips.size
             AudioMixerInspector(
                 trackLabel = label,
                 settings = settings,
@@ -1951,6 +1954,8 @@ private fun ActiveInspectorHost(
                 voiceoverElapsedMs = state.voiceoverElapsedMs,
                 installedPackIds = installedPackIds,
                 muteAllImportedVideos = state.timeline.muteAllImportedVideos,
+                importedVideoCount = importedVideoCount,
+                musicTrackCount = musicTrackCount,
                 onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
                 onOpenAddOnStore = onOpenAddOnStore,
                 onToggleVoiceoverRecording = onToggleVoiceover,
