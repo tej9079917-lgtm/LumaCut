@@ -249,38 +249,47 @@ fun SettingsScreen(
                             if (autoMuteImportedVideos) ErrorCrimson.copy(alpha = 0.65f) else BorderHairline,
                             RoundedCornerShape(14.dp)
                         )
-                        .clickable {
-                            val next = !autoMuteImportedVideos
-                            GlobalMutePreferences.setAutoMuteImportedVideosDefault(context, next)
-                            scope.launch {
-                                snackbarHostState.showSnackbar(
-                                    if (next) "New projects will auto-mute imported videos (music & voiceovers stay active)"
-                                    else "New projects will keep imported video audio active"
-                                )
-                            }
-                        }
                         .padding(14.dp)
                         .testTag("settings_auto_mute_videos_card"),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = if (autoMuteImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        contentDescription = "Auto-mute imported videos",
-                        tint = if (autoMuteImportedVideos) ErrorCrimson else CinemaAmber,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Auto-Mute Imported Videos",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = ChalkWhite
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                val next = !autoMuteImportedVideos
+                                GlobalMutePreferences.setAutoMuteImportedVideosDefault(context, next)
+                                scope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        if (next) "New projects will auto-mute imported videos (music & voiceovers stay active)"
+                                        else "New projects will keep imported video audio active"
+                                    )
+                                }
+                            }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (autoMuteImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = "Auto-mute imported videos",
+                            tint = if (autoMuteImportedVideos) ErrorCrimson else CinemaAmber,
+                            modifier = Modifier.size(22.dp)
                         )
-                        Text(
-                            text = "Default for new projects: mute video clips automatically while keeping music and voiceovers playing.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SilverMuted
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Auto-Mute Imported Videos",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ChalkWhite
+                            )
+                            Text(
+                                text = "Default for new projects: mute video clips automatically while keeping music and voiceovers playing.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                        }
                     }
                     FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
                     Switch(

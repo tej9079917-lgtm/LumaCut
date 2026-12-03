@@ -566,6 +566,24 @@ class Media3ExportEngine(private val context: Context) {
                         fadeOutUs = clip.audio.fadeOutMs * 1000L
                     )
                 )
+            } else if (clip.mediaType == MainMediaType.VIDEO && hasAnyVideoWithAudio) {
+                // Keep sequence audio clock aligned in mixed muted/unmuted V1 timelines by outputting digital silence
+                if (abs(clip.safeSpeed - 1f) > 0.01f) {
+                    val sonic = SonicAudioProcessor().apply {
+                        setSpeed(clip.safeSpeed)
+                        setPitch(1f)
+                    }
+                    audioProcessors.add(sonic)
+                }
+                audioProcessors.add(
+                    FadeAndGainAudioProcessor(
+                        clipDurationUs = clip.durationMs * 1000L,
+                        volume = 0f,
+                        isMuted = true,
+                        fadeInUs = 0L,
+                        fadeOutUs = 0L
+                    )
+                )
             }
 
             val editedBuilder = EditedMediaItem.Builder(mediaItemBuilder.build())
@@ -576,7 +594,7 @@ class Media3ExportEngine(private val context: Context) {
                     .setDurationUs(clip.durationMs * 1000L)
                     .setFrameRate(fps)
                     .setRemoveAudio(true)
-            } else if (!clipAudioActive || !hasAnyVideoWithAudio) {
+            } else if (!hasAnyVideoWithAudio) {
                 editedBuilder.setRemoveAudio(true)
             }
 

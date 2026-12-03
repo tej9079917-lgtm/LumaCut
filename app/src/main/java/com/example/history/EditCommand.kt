@@ -79,13 +79,39 @@ data class AddMainClipsCommand(
     override val category: CommandCategory = CommandCategory.MEDIA
     override val mergeKey: String? = null
 
-    override fun execute(state: EditorDocumentState): EditorDocumentState =
-        state.copy(timeline = state.timeline.copy(mainClips = state.timeline.mainClips + clips))
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val globalMuted = state.timeline.muteAllImportedVideos
+        val appliedClips = if (globalMuted) {
+            clips.map { clip ->
+                if (clip.mediaType == MainMediaType.VIDEO) {
+                    clip.copy(audio = clip.audio.copy(isMuted = true))
+                } else clip
+            }
+        } else {
+            clips
+        }
+        val updatedPrior = if (globalMuted) {
+            state.timeline.priorVideoMuteStates + clips
+                .filter { it.mediaType == MainMediaType.VIDEO }
+                .associate { it.id to it.audio.isMuted }
+        } else {
+            state.timeline.priorVideoMuteStates
+        }
+        return state.copy(
+            timeline = state.timeline.copy(
+                mainClips = state.timeline.mainClips + appliedClips,
+                priorVideoMuteStates = updatedPrior
+            )
+        )
+    }
 
     override fun undo(state: EditorDocumentState): EditorDocumentState {
         val ids = clips.map { it.id }.toSet()
         return state.copy(
-            timeline = state.timeline.copy(mainClips = state.timeline.mainClips.filterNot { it.id in ids })
+            timeline = state.timeline.copy(
+                mainClips = state.timeline.mainClips.filterNot { it.id in ids },
+                priorVideoMuteStates = state.timeline.priorVideoMuteStates - ids
+            )
         )
     }
 }
@@ -98,8 +124,14 @@ data class AddOverlayCommand(
     override val category: CommandCategory = CommandCategory.MEDIA
     override val mergeKey: String? = null
 
-    override fun execute(state: EditorDocumentState): EditorDocumentState =
-        state.copy(timeline = state.timeline.copy(overlays = state.timeline.overlays + overlay))
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val appliedOverlay = if (state.timeline.muteAllImportedVideos && overlay.type == OverlayType.VIDEO) {
+            overlay.copy(isVideoMuted = true)
+        } else {
+            overlay
+        }
+        return state.copy(timeline = state.timeline.copy(overlays = state.timeline.overlays + appliedOverlay))
+    }
 
     override fun undo(state: EditorDocumentState): EditorDocumentState =
         state.copy(
@@ -459,15 +491,32 @@ data class DuplicateMainClipCommand(
     override val mergeKey: String? = null
 
     override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val globalMuted = state.timeline.muteAllImportedVideos
+        val appliedDup = if (globalMuted && duplicatedClip.mediaType == MainMediaType.VIDEO) {
+            duplicatedClip.copy(audio = duplicatedClip.audio.copy(isMuted = true))
+        } else {
+            duplicatedClip
+        }
         val list = state.timeline.mainClips.toMutableList()
-        list.add(insertIndex.coerceIn(0, list.size), duplicatedClip)
-        return state.copy(timeline = state.timeline.copy(mainClips = list))
+        list.add(insertIndex.coerceIn(0, list.size), appliedDup)
+        val updatedPrior = if (globalMuted && duplicatedClip.mediaType == MainMediaType.VIDEO) {
+            state.timeline.priorVideoMuteStates + (duplicatedClip.id to duplicatedClip.audio.isMuted)
+        } else {
+            state.timeline.priorVideoMuteStates
+        }
+        return state.copy(
+            timeline = state.timeline.copy(
+                mainClips = list,
+                priorVideoMuteStates = updatedPrior
+            )
+        )
     }
 
     override fun undo(state: EditorDocumentState): EditorDocumentState =
         state.copy(
             timeline = state.timeline.copy(
-                mainClips = state.timeline.mainClips.filterNot { it.id == duplicatedClip.id }
+                mainClips = state.timeline.mainClips.filterNot { it.id == duplicatedClip.id },
+                priorVideoMuteStates = state.timeline.priorVideoMuteStates - duplicatedClip.id
             )
         )
 }
@@ -679,27 +728,39 @@ data class AudioSettingsCommand(
     val isAudioTrack: Boolean,
     val before: AudioSettings,
     val after: AudioSettings,
+    val previousGlobalVideoMute: Boolean? = null,
+    val nextGlobalVideoMute: Boolean? = null,
     override val label: String = "Adjust Audio Mixer",
     override val timestampMs: Long = System.currentTimeMillis()
 ) : EditCommand {
     override val category: CommandCategory = CommandCategory.AUDIO
-    override val mergeKey: String = "audio_${if (isAudioTrack) "track" else "clip"}:$targetId"
+    override val mergeKey: String? = if (before.isMuted != after.isMuted || before.isSolo != after.isSolo || nextGlobalVideoMute != previousGlobalVideoMute) {
+        null
+    } else {
+        "audio_${if (isAudioTrack) "track" else "clip"}:$targetId"
+    }
 
     override fun execute(state: EditorDocumentState): EditorDocumentState =
-        applyAudio(state, after)
+        applyAudio(state, after, nextGlobalVideoMute)
 
     override fun undo(state: EditorDocumentState): EditorDocumentState =
-        applyAudio(state, before)
+        applyAudio(state, before, previousGlobalVideoMute)
 
     override fun mergeWith(newer: EditCommand): EditCommand? {
         if (newer !is AudioSettingsCommand ||
+            mergeKey == null ||
+            newer.mergeKey != mergeKey ||
             newer.targetId != targetId ||
             newer.isAudioTrack != isAudioTrack
         ) return null
         return copy(after = newer.after, label = newer.label, timestampMs = newer.timestampMs)
     }
 
-    private fun applyAudio(state: EditorDocumentState, settings: AudioSettings): EditorDocumentState =
+    private fun applyAudio(
+        state: EditorDocumentState,
+        settings: AudioSettings,
+        globalVideoMuteOverride: Boolean?
+    ): EditorDocumentState =
         if (isAudioTrack) {
             state.copy(
                 timeline = state.timeline.copy(
@@ -711,6 +772,7 @@ data class AudioSettingsCommand(
         } else {
             state.copy(
                 timeline = state.timeline.copy(
+                    muteAllImportedVideos = globalVideoMuteOverride ?: state.timeline.muteAllImportedVideos,
                     mainClips = state.timeline.mainClips.map {
                         if (it.id == targetId) it.copy(audio = settings) else it
                     }
@@ -1058,8 +1120,18 @@ data class ReplaceMainClipsCommand(
 ) : EditCommand {
     override val mergeKey: String? = null
 
-    override fun execute(state: EditorDocumentState): EditorDocumentState =
-        state.copy(timeline = state.timeline.copy(mainClips = afterClips))
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val applied = if (state.timeline.muteAllImportedVideos) {
+            afterClips.map { clip ->
+                if (clip.mediaType == MainMediaType.VIDEO) {
+                    clip.copy(audio = clip.audio.copy(isMuted = true))
+                } else clip
+            }
+        } else {
+            afterClips
+        }
+        return state.copy(timeline = state.timeline.copy(mainClips = applied))
+    }
 
     override fun undo(state: EditorDocumentState): EditorDocumentState =
         state.copy(timeline = state.timeline.copy(mainClips = beforeClips))

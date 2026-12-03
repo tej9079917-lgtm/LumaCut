@@ -324,6 +324,7 @@ fun AudioMixerInspector(
     voiceoverLevel: Float = 0f,
     voiceoverElapsedMs: Long = 0L,
     installedPackIds: Set<String> = emptySet(),
+    isAudioTrack: Boolean = false,
     muteAllImportedVideos: Boolean = false,
     importedVideoCount: Int = 0,
     musicTrackCount: Int = 0,
@@ -344,6 +345,7 @@ fun AudioMixerInspector(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 10.dp)
         ) {
+            val effectiveClipMuted = settings.isMuted || (!isAudioTrack && muteAllImportedVideos)
             InspectorHeader(
                 title = "Fairlight • $trackLabel",
                 onClose = onClose,
@@ -352,12 +354,14 @@ fun AudioMixerInspector(
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (settings.isSolo) AmberContainer else ActiveRail)
                                 .border(1.dp, if (settings.isSolo) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
                                 .clickable { onChange(settings.copy(isSolo = !settings.isSolo)) }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                                .testTag("audio_solo_toggle")
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("audio_solo_toggle"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "S",
@@ -367,25 +371,31 @@ fun AudioMixerInspector(
                         }
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(7.dp))
-                                .background(if (settings.isMuted) ErrorCrimson.copy(alpha = 0.25f) else ActiveRail)
-                                .border(1.dp, if (settings.isMuted) ErrorCrimson else BorderHairline, RoundedCornerShape(7.dp))
-                                .clickable { onChange(settings.copy(isMuted = !settings.isMuted)) }
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                                .testTag("audio_mute_toggle")
+                                .background(if (effectiveClipMuted) ErrorCrimson.copy(alpha = 0.25f) else ActiveRail)
+                                .border(1.dp, if (effectiveClipMuted) ErrorCrimson else BorderHairline, RoundedCornerShape(7.dp))
+                                .clickable {
+                                    val nextMuted = !effectiveClipMuted
+                                    val nextVol = if (!nextMuted && settings.volume <= 0.005f) 1.0f else settings.volume
+                                    onChange(settings.copy(isMuted = nextMuted, volume = nextVol))
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("audio_mute_toggle"),
+                            contentAlignment = Alignment.Center
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Icon(
-                                    imageVector = if (settings.isMuted) Icons.AutoMirrored.Filled.VolumeOff
+                                    imageVector = if (effectiveClipMuted) Icons.AutoMirrored.Filled.VolumeOff
                                     else Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = "Mute toggle",
-                                    tint = if (settings.isMuted) ErrorCrimson else ChalkWhite,
+                                    contentDescription = if (effectiveClipMuted) "Unmute clip" else "Mute clip",
+                                    tint = if (effectiveClipMuted) ErrorCrimson else ChalkWhite,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "M",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (settings.isMuted) ErrorCrimson else ChalkWhite
+                                    color = if (effectiveClipMuted) ErrorCrimson else ChalkWhite
                                 )
                             }
                         }
@@ -423,7 +433,6 @@ fun AudioMixerInspector(
                     .clip(RoundedCornerShape(12.dp))
                     .background(masterBgColor)
                     .border(1.dp, masterBorderColor, RoundedCornerShape(12.dp))
-                    .clickable { onToggleMuteAllVideos() }
                     .padding(horizontal = 12.dp, vertical = 9.dp)
                     .testTag("mute_all_clips_master_card"),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -433,57 +442,67 @@ fun AudioMixerInspector(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.24f) else ActiveRail
-                            ),
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onToggleMuteAllVideos() }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
-                            else Icons.AutoMirrored.Filled.VolumeUp,
-                            contentDescription = stringResource(R.string.cd_mute_all_clips_master),
-                            tint = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.24f) else ActiveRail
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = stringResource(R.string.audio_mixer_mute_all_clips_title),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (muteAllImportedVideos) ErrorCrimson else ChalkWhite,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
+                                else Icons.AutoMirrored.Filled.VolumeUp,
+                                contentDescription = stringResource(R.string.cd_mute_all_clips_master),
+                                tint = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(
-                                        if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.28f) else AmberContainer
-                                    )
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = stringResource(R.string.audio_mixer_master_badge),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber
+                                    text = stringResource(R.string.audio_mixer_mute_all_clips_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (muteAllImportedVideos) ErrorCrimson else ChalkWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            if (muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.28f) else AmberContainer
+                                        )
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.audio_mixer_master_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (muteAllImportedVideos) ErrorCrimson else CinemaAmber
+                                    )
+                                }
                             }
+                            Text(
+                                text = stringResource(R.string.audio_mixer_mute_all_clips_subtitle),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            text = stringResource(R.string.audio_mixer_mute_all_clips_subtitle),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SilverMuted,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
                     }
                     FeatureHelpButton(topic = FeatureHelpTopic.MUTE_ALL_VIDEOS)
                     Switch(

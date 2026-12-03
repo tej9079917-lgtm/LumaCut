@@ -1697,10 +1697,12 @@ private fun TransportControlBar(
             Icon(Icons.Default.FastForward, contentDescription = "Step forward", tint = SilverMuted, modifier = Modifier.size(18.dp))
         }
 
-        // Beat-Sync Navigation, Quick Split & Zoom
+        // Beat-Sync Navigation, Mute All Videos, Quick Split & Zoom (scrollable so buttons never clip on phones)
         Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.End,
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (hasAudioBeats) {
@@ -1737,10 +1739,10 @@ private fun TransportControlBar(
                         RoundedCornerShape(8.dp)
                     )
                     .clickable { onToggleMuteAllVideos() }
-                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
                     .testTag("mute_all_videos_toggle"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = if (muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
@@ -1750,9 +1752,10 @@ private fun TransportControlBar(
                     modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (muteAllImportedVideos) "Muted" else "Vid",
+                    text = if (muteAllImportedVideos) "Muted" else "Mute",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (muteAllImportedVideos) ErrorCrimson else SilverMuted
+                    color = if (muteAllImportedVideos) ErrorCrimson else SilverMuted,
+                    maxLines = 1
                 )
             }
             Spacer(modifier = Modifier.width(2.dp))
@@ -1953,6 +1956,7 @@ private fun ActiveInspectorHost(
                 voiceoverLevel = state.voiceoverLevel,
                 voiceoverElapsedMs = state.voiceoverElapsedMs,
                 installedPackIds = installedPackIds,
+                isAudioTrack = audioClip != null,
                 muteAllImportedVideos = state.timeline.muteAllImportedVideos,
                 importedVideoCount = importedVideoCount,
                 musicTrackCount = musicTrackCount,

@@ -7,10 +7,13 @@ import com.example.data.ProjectHistoryEntity
 import com.example.history.AddAudioClipCommand
 import com.example.history.AddMainClipsCommand
 import com.example.history.AddOverlayCommand
+import com.example.history.AudioSettingsCommand
 import com.example.history.CommandCategory
+import com.example.history.DuplicateMainClipCommand
 import com.example.history.EditorDocumentState
 import com.example.history.GlobalCommandManager
 import com.example.history.ProjectTitleCommand
+import com.example.history.ReplaceMainClipsCommand
 import com.example.history.ToggleMuteAllVideosCommand
 import com.example.model.AspectRatio
 import com.example.model.AudioClip
@@ -303,5 +306,96 @@ class GlobalCommandAndMuteTest {
         assertEquals(original.aspectRatio, restored.aspectRatio)
         assertTrue(restored.timeline.muteAllImportedVideos)
         assertEquals(mapOf("v10" to false), restored.timeline.priorVideoMuteStates)
+    }
+
+    @Test
+    fun muteAllClips_persistsAcrossNewClipAdditionsDuplicationsAndReplacements() {
+        val manager = GlobalCommandManager()
+        var doc = EditorDocumentState(
+            projectTitle = "Reel",
+            aspectRatio = AspectRatio.PORTRAIT_9_16,
+            timeline = TimelineDocument(
+                mainClips = listOf(sampleVideoClip("v1", "Existing Clip", muted = false)),
+                audioClips = listOf(sampleAudioTrack("bgm", "Music Track", muted = false))
+            )
+        )
+
+        // Enable Mute All Clips
+        doc = manager.execute(ToggleMuteAllVideosCommand.from(doc.timeline, targetMuted = true), doc)!!.newState
+        assertTrue(doc.timeline.muteAllImportedVideos)
+        assertTrue(doc.timeline.mainClips.first { it.id == "v1" }.audio.isMuted)
+
+        // Add a brand new video clip constructed with isMuted = false -> command MUST auto-mute it & preserve flag
+        val newlyAddedClip = sampleVideoClip("v2", "Newly Imported Clip", muted = false)
+        doc = manager.execute(AddMainClipsCommand(listOf(newlyAddedClip), "Import Video"), doc)!!.newState
+        assertTrue(doc.timeline.muteAllImportedVideos)
+        assertTrue(doc.timeline.mainClips.first { it.id == "v2" }.audio.isMuted)
+        assertFalse(doc.timeline.audioClips.first { it.id == "bgm" }.audio.isMuted)
+
+        // Add a new video overlay with isVideoMuted = false -> command MUST auto-mute it
+        val newlyAddedOverlay = sampleVideoOverlay("ov_new", muted = false)
+        doc = manager.execute(AddOverlayCommand(newlyAddedOverlay, "Add Video Overlay"), doc)!!.newState
+        assertTrue(doc.timeline.overlays.first { it.id == "ov_new" }.isVideoMuted)
+
+        // Duplicate a video clip -> duplicated clip MUST remain muted
+        val dupClip = sampleVideoClip("v3_dup", "Duplicated Clip", muted = false)
+        doc = manager.execute(DuplicateMainClipCommand(2, dupClip, "Duplicate Clip"), doc)!!.newState
+        assertTrue(doc.timeline.mainClips.first { it.id == "v3_dup" }.audio.isMuted)
+
+        // Replace clips (e.g., auto-silence / beat-sync cut) -> replaced video clips MUST stay muted
+        val replaced = listOf(
+            sampleVideoClip("v1", "Existing Clip", muted = false),
+            sampleVideoClip("v2", "Newly Imported Clip", muted = false)
+        )
+        doc = manager.execute(ReplaceMainClipsCommand(doc.timeline.mainClips, replaced, "Beat Sync Cut"), doc)!!.newState
+        assertTrue(doc.timeline.muteAllImportedVideos)
+        assertTrue(doc.timeline.mainClips.all { it.audio.isMuted })
+
+        // Toggle Mute All Clips OFF -> restores both original and newly added video clips to unmuted
+        doc = manager.execute(ToggleMuteAllVideosCommand.from(doc.timeline, targetMuted = false), doc)!!.newState
+        assertFalse(doc.timeline.muteAllImportedVideos)
+        assertFalse(doc.timeline.mainClips.first { it.id == "v1" }.audio.isMuted)
+        assertFalse(doc.timeline.mainClips.first { it.id == "v2" }.audio.isMuted)
+    }
+
+    @Test
+    fun perClipUnmute_releasesGlobalMuteLock_keepsOtherClipsMuted_andReversesOnUndo() {
+        val manager = GlobalCommandManager()
+        var doc = EditorDocumentState(
+            projectTitle = "Interview",
+            aspectRatio = AspectRatio.LANDSCAPE_16_9,
+            timeline = TimelineDocument(
+                mainClips = listOf(
+                    sampleVideoClip("v1", "A-Roll", muted = false),
+                    sampleVideoClip("v2", "B-Roll", muted = false)
+                )
+            )
+        )
+
+        doc = manager.execute(ToggleMuteAllVideosCommand.from(doc.timeline, targetMuted = true), doc)!!.newState
+        assertTrue(doc.timeline.muteAllImportedVideos)
+        assertTrue(doc.timeline.mainClips.all { it.audio.isMuted })
+
+        // Explicitly unmute only v1 while global mute was active
+        val v1Before = doc.timeline.mainClips.first { it.id == "v1" }.audio
+        val unmuteV1 = AudioSettingsCommand(
+            targetId = "v1",
+            isAudioTrack = false,
+            before = v1Before,
+            after = v1Before.copy(isMuted = false),
+            previousGlobalVideoMute = true,
+            nextGlobalVideoMute = false,
+            label = "Unmute Video Clip"
+        )
+        doc = manager.execute(unmuteV1, doc)!!.newState
+        assertFalse(doc.timeline.muteAllImportedVideos)
+        assertFalse(doc.timeline.mainClips.first { it.id == "v1" }.audio.isMuted)
+        assertTrue(doc.timeline.mainClips.first { it.id == "v2" }.audio.isMuted)
+
+        // Undo restores global mute flag and re-mutes v1
+        doc = manager.undo(doc)!!.newState
+        assertTrue(doc.timeline.muteAllImportedVideos)
+        assertTrue(doc.timeline.mainClips.first { it.id == "v1" }.audio.isMuted)
+        assertTrue(doc.timeline.mainClips.first { it.id == "v2" }.audio.isMuted)
     }
 }

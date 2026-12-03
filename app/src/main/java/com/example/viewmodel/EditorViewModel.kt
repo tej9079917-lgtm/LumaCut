@@ -338,6 +338,9 @@ class EditorViewModel(
                         history = hydratedHistory
                     )
                 }
+                if (effectiveTimeline != loaded.timeline) {
+                    scheduleAutosave()
+                }
             } else {
                 val created = repository.createProject("New Cinema Edit", AspectRatio.PORTRAIT_9_16)
                 val hydratedHistory = commandManager.attachProject(created.id)
@@ -350,6 +353,9 @@ class EditorViewModel(
                         timeline = TimelineDocument(muteAllImportedVideos = defaultMuteVideos),
                         history = hydratedHistory
                     )
+                }
+                if (defaultMuteVideos) {
+                    scheduleAutosave()
                 }
             }
         }
@@ -979,11 +985,10 @@ class EditorViewModel(
         pausePlayback()
         viewModelScope.launch {
             _uiState.update { it.copy(isImporting = true) }
-            val autoMute = _uiState.value.timeline.muteAllImportedVideos
-            val imported = mutableListOf<MainClip>()
+            val rawImported = mutableListOf<MainClip>()
             for (uri in uris) {
                 repository.mediaStorage.importVideoFromUri(uri).onSuccess { meta ->
-                    imported.add(
+                    rawImported.add(
                         MainClip(
                             uri = meta.uriString,
                             displayName = meta.displayName,
@@ -991,14 +996,20 @@ class EditorViewModel(
                             sourceDurationMs = meta.durationMs,
                             trimStartMs = 0L,
                             trimEndMs = meta.durationMs,
-                            thumbnailPath = meta.thumbnailPath,
-                            audio = AudioSettings(isMuted = autoMute)
+                            thumbnailPath = meta.thumbnailPath
                         )
                     )
                 }
             }
             _uiState.update { it.copy(isImporting = false) }
-            if (imported.isNotEmpty()) {
+            if (rawImported.isNotEmpty()) {
+                // Re-read live global mute state AFTER media copy completes so mid-import toggles are honored
+                val autoMute = _uiState.value.timeline.muteAllImportedVideos
+                val imported = if (autoMute) {
+                    rawImported.map { it.copy(audio = it.audio.copy(isMuted = true)) }
+                } else {
+                    rawImported
+                }
                 val label = if (imported.size == 1) "Import Video" else "Import ${imported.size} Videos"
                 dispatchCommand(
                     command = AddMainClipsCommand(imported, label),
@@ -2288,6 +2299,9 @@ class EditorViewModel(
         when (val sel = state.selection) {
             is SelectedItem.AudioItem -> {
                 val clip = state.timeline.audioClips.firstOrNull { it.id == sel.audioId } ?: return
+                if (settings.isMuted != clip.audio.isMuted || settings.isSolo != clip.audio.isSolo) {
+                    commandManager.breakCoalescing()
+                }
                 dispatchCommand(
                     AudioSettingsCommand(
                         targetId = clip.id,
@@ -2302,29 +2316,49 @@ class EditorViewModel(
             }
             is SelectedItem.MainClipItem -> {
                 val clip = state.timeline.mainClips.firstOrNull { it.id == sel.clipId } ?: return
+                val releaseGlobalMute = state.timeline.muteAllImportedVideos && !settings.isMuted && settings.volume > 0.005f
+                if (settings.isMuted != clip.audio.isMuted || settings.isSolo != clip.audio.isSolo || releaseGlobalMute) {
+                    commandManager.breakCoalescing()
+                }
                 dispatchCommand(
                     AudioSettingsCommand(
                         targetId = clip.id,
                         isAudioTrack = false,
                         before = clip.audio,
                         after = settings,
-                        label = if (settings.isMuted != clip.audio.isMuted) {
+                        previousGlobalVideoMute = if (releaseGlobalMute) true else null,
+                        nextGlobalVideoMute = if (releaseGlobalMute) false else null,
+                        label = if (settings.isMuted != clip.audio.isMuted || releaseGlobalMute) {
                             if (settings.isMuted) "Mute Video Clip" else "Unmute Video Clip"
                         } else "Clip Audio: ${clip.displayName}"
                     )
                 )
+                if (releaseGlobalMute) {
+                    _feedback.tryEmit("Unmuted ${clip.displayName} • Other videos remain muted")
+                }
             }
             else -> {
                 val clip = state.timeline.mainClipAt(state.playheadMs)?.clip ?: return
+                val releaseGlobalMute = state.timeline.muteAllImportedVideos && !settings.isMuted && settings.volume > 0.005f
+                if (settings.isMuted != clip.audio.isMuted || settings.isSolo != clip.audio.isSolo || releaseGlobalMute) {
+                    commandManager.breakCoalescing()
+                }
                 dispatchCommand(
                     AudioSettingsCommand(
                         targetId = clip.id,
                         isAudioTrack = false,
                         before = clip.audio,
                         after = settings,
-                        label = "Clip Audio: ${clip.displayName}"
+                        previousGlobalVideoMute = if (releaseGlobalMute) true else null,
+                        nextGlobalVideoMute = if (releaseGlobalMute) false else null,
+                        label = if (settings.isMuted != clip.audio.isMuted || releaseGlobalMute) {
+                            if (settings.isMuted) "Mute Video Clip" else "Unmute Video Clip"
+                        } else "Clip Audio: ${clip.displayName}"
                     )
                 )
+                if (releaseGlobalMute) {
+                    _feedback.tryEmit("Unmuted ${clip.displayName} • Other videos remain muted")
+                }
             }
         }
     }

@@ -201,7 +201,7 @@ class GlobalCommandManager(
             topStep.command.mergeKey == command.mergeKey &&
             (command.timestampMs - topStep.command.timestampMs) in 0L..coalesceWindowMs
 
-        val mergedCmd = if (canMerge) topStep?.command?.mergeWith(command) else null
+        val mergedCmd = if (canMerge) topStep.command.mergeWith(command) else null
         if (mergedCmd != null && topStep != null) {
             undoStack.removeLast()
             undoStack.addLast(

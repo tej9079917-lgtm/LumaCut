@@ -107,6 +107,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -114,6 +115,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import coil.compose.AsyncImage
 import com.example.media.AutoDuckEvaluator
 import com.example.media.ChromaKeyGlEffect
@@ -206,11 +208,15 @@ fun PreviewStage(
 ) {
     val context = LocalContext.current
 
-    // Primary ExoPlayer for main-track video clips
-    val videoPlayer = remember(context) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_OFF
-        }
+    // Primary ExoPlayer + explicit DefaultTrackSelector for deterministic audio track muting
+    val videoTrackSelector = remember(context) { DefaultTrackSelector(context) }
+    val videoPlayer = remember(context, videoTrackSelector) {
+        ExoPlayer.Builder(context)
+            .setTrackSelector(videoTrackSelector)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+            }
     }
 
     // Auxiliary audio players mapped by AudioClip ID for live multi-track mixing
@@ -267,11 +273,70 @@ fun PreviewStage(
             .coerceIn(0L, clip.sourceDurationMs.coerceAtLeast(1L))
     }
 
+    fun isVideoClipEffectivelyMuted(clip: com.example.model.MainClip): Boolean =
+        clip.audio.isMuted ||
+            timeline.muteAllImportedVideos ||
+            (anyAudioSoloed && !clip.audio.isSolo)
+
+    fun syncVideoTrackSelectorAndVolume(muted: Boolean, gain: Float) {
+        val currentDisabled = videoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+        if (currentDisabled != muted) {
+            videoPlayer.trackSelectionParameters = videoPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted)
+                .build()
+        }
+        val targetVol = if (muted) 0f else gain.coerceIn(0f, 1f)
+        if (abs(videoPlayer.volume - targetVol) > 0.001f || (muted && videoPlayer.volume != 0f)) {
+            videoPlayer.volume = targetVol
+        }
+    }
+
+    // 0. Immediate TrackSelector & volume sync whenever Global Mute All Clips or active clip mute changes
+    LaunchedEffect(
+        timeline.muteAllImportedVideos,
+        anyAudioSoloed,
+        activeClip?.id,
+        activeClip?.mediaType,
+        activeClip?.audio
+    ) {
+        val range = activeRange
+        if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
+            val clip = range.clip
+            val effectiveMuted = isVideoClipEffectivelyMuted(clip)
+            val localMs = (latestPlayheadMs - range.startMs).coerceIn(0L, clip.durationMs)
+            val gain = computeLiveEnvelopeGain(
+                localMs = localMs,
+                durationMs = clip.durationMs,
+                volume = clip.audio.volume,
+                isMuted = effectiveMuted,
+                fadeInMs = clip.audio.fadeInMs,
+                fadeOutMs = clip.audio.fadeOutMs
+            )
+            syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = gain)
+        } else {
+            syncVideoTrackSelectorAndVolume(muted = timeline.muteAllImportedVideos, gain = 0f)
+        }
+    }
+
     // 1. Load media item & jump to clip entry when active video clip changes
     LaunchedEffect(activeClip?.id, activeClip?.uri, activeClip?.mediaType) {
         val range = latestActiveRange
         if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
             val clip = range.clip
+            val effectiveMuted = isVideoClipEffectivelyMuted(clip)
+            val localMs = (latestPlayheadMs - range.startMs).coerceIn(0L, clip.durationMs)
+            val initialGain = computeLiveEnvelopeGain(
+                localMs = localMs,
+                durationMs = clip.durationMs,
+                volume = clip.audio.volume,
+                isMuted = effectiveMuted,
+                fadeInMs = clip.audio.fadeInMs,
+                fadeOutMs = clip.audio.fadeOutMs
+            )
+            // Enforce TrackSelector mute BEFORE prepare() so zero audio leaks on clip load/switch
+            syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = initialGain)
+
             val targetPos = computeSourcePosMs(range, latestPlayheadMs)
             if (loadedVideoUri != clip.uri) {
                 loadedVideoUri = clip.uri
@@ -298,6 +363,19 @@ fun PreviewStage(
     LaunchedEffect(isPlaying, activeClip?.id, activeClip?.mediaType) {
         val range = latestActiveRange
         if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
+            val clip = range.clip
+            val effectiveMuted = isVideoClipEffectivelyMuted(clip)
+            val localMs = (latestPlayheadMs - range.startMs).coerceIn(0L, clip.durationMs)
+            val gain = computeLiveEnvelopeGain(
+                localMs = localMs,
+                durationMs = clip.durationMs,
+                volume = clip.audio.volume,
+                isMuted = effectiveMuted,
+                fadeInMs = clip.audio.fadeInMs,
+                fadeOutMs = clip.audio.fadeOutMs
+            )
+            syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = gain)
+
             if (isPlaying) {
                 val targetPos = computeSourcePosMs(range, latestPlayheadMs)
                 videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
@@ -372,9 +450,7 @@ fun PreviewStage(
                 videoPlayer.playbackParameters = targetParams
             }
 
-            val effectiveMuted = clip.audio.isMuted ||
-                timeline.muteAllImportedVideos ||
-                (anyAudioSoloed && !clip.audio.isSolo)
+            val effectiveMuted = isVideoClipEffectivelyMuted(clip)
             val gain = computeLiveEnvelopeGain(
                 localMs = localMs,
                 durationMs = clip.durationMs,
@@ -383,7 +459,7 @@ fun PreviewStage(
                 fadeInMs = clip.audio.fadeInMs,
                 fadeOutMs = clip.audio.fadeOutMs
             )
-            videoPlayer.volume = gain.coerceIn(0f, 1f)
+            syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = gain)
 
             // Only correct large drift while ExoPlayer is READY and actively playing, with cooldown
             if (isPlaying &&
@@ -466,6 +542,7 @@ fun PreviewStage(
                 }
             } else {
                 audioPlayers[audioClip.id]?.let { p ->
+                    p.volume = 0f
                     p.playWhenReady = false
                     p.pause()
                 }
@@ -818,6 +895,7 @@ fun PreviewStage(
                         playheadMs = playheadMs,
                         seekNonce = seekNonce,
                         isPlaying = isPlaying,
+                        globalMuteAllVideos = timeline.muteAllImportedVideos,
                         textMotionReplayNonce = if (isSelected) textMotionReplayNonce else 0,
                         stageWidthPx = stageWPx,
                         stageHeightPx = stageHPx,
@@ -2044,6 +2122,7 @@ private fun InteractiveOverlayNode(
     playheadMs: Long,
     seekNonce: Long,
     isPlaying: Boolean,
+    globalMuteAllVideos: Boolean = false,
     textMotionReplayNonce: Int,
     stageWidthPx: Float,
     stageHeightPx: Float,
@@ -2282,6 +2361,7 @@ private fun InteractiveOverlayNode(
                     playheadMs = playheadMs,
                     seekNonce = seekNonce,
                     isPlaying = isPlaying,
+                    globalMuteAllVideos = globalMuteAllVideos,
                     stageWidthPx = stageWidthPx,
                     stageHeightPx = stageHeightPx,
                     onRegisterTexture = onRegisterVideoTexture
@@ -2462,6 +2542,7 @@ private fun ChromaKeyVideoOverlayView(
     playheadMs: Long,
     seekNonce: Long,
     isPlaying: Boolean,
+    globalMuteAllVideos: Boolean = false,
     stageWidthPx: Float,
     stageHeightPx: Float,
     onRegisterTexture: (TextureView?) -> Unit = {}
@@ -2473,14 +2554,34 @@ private fun ChromaKeyVideoOverlayView(
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestOverlay by rememberUpdatedState(overlay)
+    val effectiveOverlayMuted = overlay.isVideoMuted || globalMuteAllVideos
 
-    val overlayPlayer = remember(overlay.id, uriStr) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = 0f
-            setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
-            prepare()
+    val overlayTrackSelector = remember(overlay.id, uriStr) { DefaultTrackSelector(context) }
+    val overlayPlayer = remember(overlay.id, uriStr, overlayTrackSelector) {
+        ExoPlayer.Builder(context)
+            .setTrackSelector(overlayTrackSelector)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                trackSelectionParameters = trackSelectionParameters
+                    .buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, effectiveOverlayMuted)
+                    .build()
+                volume = if (effectiveOverlayMuted) 0f else 1f
+                setMediaItem(MediaItem.fromUri(Uri.parse(uriStr)))
+                prepare()
+            }
+    }
+
+    LaunchedEffect(effectiveOverlayMuted) {
+        val currentDisabled = overlayPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+        if (currentDisabled != effectiveOverlayMuted) {
+            overlayPlayer.trackSelectionParameters = overlayPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, effectiveOverlayMuted)
+                .build()
         }
+        overlayPlayer.volume = if (effectiveOverlayMuted) 0f else 1f
     }
 
     var textureRef by remember(overlay.id, uriStr) { mutableStateOf<TextureView?>(null) }
