@@ -101,6 +101,14 @@ fun main() = application {
                     )
                     controller.importAudioFiles(files)
                 },
+                onPickLogoFile = {
+                    val files = openNativeFileDialog(
+                        title = "Select Brand Logo Image (PNG / JPG)",
+                        multiple = false,
+                        extensions = setOf("png", "jpg", "jpeg", "webp")
+                    )
+                    files.firstOrNull()?.let { controller.setBrandLogoFile(it) }
+                },
                 onPickExportDestination = {
                     val out = openSaveFileDialog(
                         title = "Export MP4 Video",

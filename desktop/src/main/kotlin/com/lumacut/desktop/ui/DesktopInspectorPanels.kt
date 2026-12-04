@@ -105,6 +105,7 @@ fun DesktopDockedInspector(
     state: DesktopEditorUiState,
     controller: DesktopEditorController,
     onImportAudio: () -> Unit,
+    onPickLogoFile: () -> Unit = {},
     onPickExportDestination: () -> Unit,
     onRevealInExplorer: (File) -> Unit,
     onCopyToClipboard: (String, String) -> Unit,
@@ -115,7 +116,7 @@ fun DesktopDockedInspector(
             .fillMaxHeight()
             .background(InspectorCharcoal)
     ) {
-        // Scrollable 7-Tab Inspector Header
+        // Scrollable Pro Inspector Tab Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -155,10 +156,13 @@ fun DesktopDockedInspector(
         ) {
             when (state.activeInspector) {
                 DesktopInspectorTab.CLIP -> ClipEditDesktopPanel(state, controller)
+                DesktopInspectorTab.BRAND -> BrandAndOutroDesktopPanel(state, controller, onPickLogoFile)
+                DesktopInspectorTab.PRO_FX -> DesktopProCreativeFxPanel(state, controller)
                 DesktopInspectorTab.AUDIO -> AudioMixerDesktopPanel(state, controller, onImportAudio)
                 DesktopInspectorTab.AI -> AiStudioDesktopPanel(state, controller)
                 DesktopInspectorTab.COLOR -> ColorGradeDesktopPanel(state, controller)
                 DesktopInspectorTab.TEXT -> TextOverlayDesktopPanel(state, controller)
+                DesktopInspectorTab.MCP -> DesktopMcpAutomationPanel(state, controller, onCopyToClipboard)
                 DesktopInspectorTab.MARKERS -> ChapterMarkersDesktopPanel(state, controller, onCopyToClipboard)
                 DesktopInspectorTab.HISTORY -> HistoryDesktopPanel(state, controller)
                 DesktopInspectorTab.EXPORT -> ExportDesktopPanel(state, controller, onPickExportDestination, onRevealInExplorer)
@@ -430,6 +434,9 @@ private fun AudioMixerDesktopPanel(
         Spacer(modifier = Modifier.width(6.dp))
         Text("Add Background Music / Voiceover", color = ChalkWhite)
     }
+
+    HorizontalDivider(color = BorderHairline)
+    DesktopVoiceProControls(state, controller)
 }
 
 @Composable
@@ -478,6 +485,19 @@ private fun AiStudioDesktopPanel(
     }
     if (!state.aiErrorMessage.isNullOrBlank()) {
         Text(state.aiErrorMessage, style = MaterialTheme.typography.labelSmall, color = ErrorCrimson)
+    }
+
+    // 0. 100% Local Offline Auto-Captions Card (Zero Cloud Uploads)
+    Button(
+        onClick = { controller.generateLocalOfflineAutoCaptions(selectedLang) },
+        enabled = !state.isGeneratingCaptions && state.timeline.videoClips.isNotEmpty(),
+        colors = ButtonDefaults.buttonColors(containerColor = TrackOverlayEmerald, contentColor = ObsidianBg),
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth().height(36.dp).testTag("desktop_local_offline_captions_button")
+    ) {
+        Icon(Icons.Default.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("100% Local Offline Auto-Captions", style = MaterialTheme.typography.labelMedium, color = ObsidianBg)
     }
 
     // 1. Multilingual Auto-Captions Section
@@ -910,6 +930,9 @@ private fun TextOverlayDesktopPanel(
             Text("Remove Title", color = ErrorCrimson)
         }
     }
+
+    HorizontalDivider(color = BorderHairline)
+    DesktopShapesAndMultilingualSection(state, controller)
 }
 
 @Composable
@@ -1062,16 +1085,35 @@ private fun ExportDesktopPanel(
     onPickExportDestination: () -> Unit,
     onRevealInExplorer: (File) -> Unit
 ) {
-    Text("Export MP4 (H.264 / AAC)", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
+    Text("Export Video (${state.exportCodec.label})", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
     Text(
         "Canvas ${state.timeline.aspectRatio.label}  •  Duration ${formatSharedTimecode(state.timeline.videoDurationMs)}",
         style = MaterialTheme.typography.bodySmall,
         color = SilverMuted
     )
 
-    Text("Resolution", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
+    Text("Video Codec (H.264 / HEVC / AV1)", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        listOf(720 to "720p", 1080 to "1080p", 2160 to "4K").forEach { (h, label) ->
+        com.lumacut.shared.SharedExportCodec.entries.forEach { codec ->
+            val selected = state.exportCodec == codec
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (selected) AmberContainer else ActiveRail)
+                    .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                    .clickable { controller.updateExportSettings(codec = codec) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(codec.name, style = MaterialTheme.typography.labelSmall, color = if (selected) CinemaAmber else ChalkWhite)
+            }
+        }
+    }
+
+    Text("Resolution (up to 4K Ultra HD)", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(720 to "720p", 1080 to "1080p", 1440 to "2K", 2160 to "4K").forEach { (h, label) ->
             val selected = state.exportResolutionHeight == h
             Box(
                 modifier = Modifier
@@ -1105,6 +1147,22 @@ private fun ExportDesktopPanel(
                 Text("$fps fps", style = MaterialTheme.typography.labelSmall, color = if (selected) CinemaAmber else ChalkWhite)
             }
         }
+    }
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("10-bit Color (HEVC / AV1)", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Switch(
+            checked = state.exportTenBit && state.exportCodec.supports10Bit,
+            enabled = state.exportCodec.supports10Bit,
+            onCheckedChange = { controller.updateExportSettings(tenBit = it) }
+        )
+    }
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text("Hardware GPU Encoder (NVENC)", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Switch(
+            checked = state.exportPreferHw,
+            onCheckedChange = { controller.updateExportSettings(preferHw = it) }
+        )
     }
 
     HorizontalDivider(color = BorderHairline)

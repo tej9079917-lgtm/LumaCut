@@ -130,23 +130,48 @@ fun DesktopTimelineCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Active "Timeline 1" Tab Pill
+            // Multi-Timeline Sequence Tabs (Several Cuts in One Project)
+            val seqList = state.timeline.sequences.ifEmpty {
+                listOf(com.lumacut.shared.SharedTimelineSequence(id = state.timeline.activeSequenceId, name = "Timeline 1"))
+            }
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(ActiveRail)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                seqList.forEach { seq ->
+                    val isActive = seq.id == state.timeline.activeSequenceId
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isActive) ActiveRail else ObsidianBg)
+                            .border(1.dp, if (isActive) ElectricLime.copy(alpha = 0.6f) else BorderHairline, RoundedCornerShape(6.dp))
+                            .clickable { controller.switchSequence(seq.id) }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        if (isActive) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(ElectricLime)
+                            )
+                        }
+                        Text(seq.name, style = MaterialTheme.typography.labelSmall, color = if (isActive) ChalkWhite else SilverMuted, fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(ElectricLime)
-                )
-                Text("Timeline 1", style = MaterialTheme.typography.labelMedium, color = ChalkWhite, fontWeight = FontWeight.SemiBold)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                        .clickable { controller.createNewSequence() }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("desktop_new_sequence_button")
+                ) {
+                    Text("+ Cut", style = MaterialTheme.typography.labelSmall, color = ElectricLime, fontWeight = FontWeight.Bold)
+                }
             }
 
             ToolbarDivider()

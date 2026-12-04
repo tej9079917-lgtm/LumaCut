@@ -98,6 +98,7 @@ fun DesktopNleStudioScreen(
     controller: DesktopEditorController,
     onPickVideoFiles: () -> Unit,
     onPickAudioFiles: () -> Unit,
+    onPickLogoFile: () -> Unit = {},
     onPickExportDestination: () -> Unit,
     onSaveProjectDialog: () -> Unit,
     onOpenProjectDialog: () -> Unit,
@@ -177,6 +178,7 @@ fun DesktopNleStudioScreen(
                                     state = state,
                                     controller = controller,
                                     onPickAudioFiles = onPickAudioFiles,
+                                    onPickLogoFile = onPickLogoFile,
                                     onPickExportDestination = onPickExportDestination,
                                     onRevealInExplorer = onRevealInExplorer,
                                     onCopyToClipboard = onCopyToClipboard,
@@ -385,6 +387,19 @@ private fun DesktopMenuTopBar(
                     color = if (state.isProjectDirty) ElectricLime else SilverMuted
                 )
             }
+            if (state.timeline.localOnlyMode) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ElectricLime.copy(alpha = 0.16f))
+                        .border(1.dp, ElectricLime.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                        .clickable { controller.selectInspector(DesktopInspectorTab.MCP) }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("100% Local", style = MaterialTheme.typography.labelSmall, color = ElectricLime, fontWeight = FontWeight.Bold)
+                }
+            }
             if (state.isImporting) {
                 Spacer(modifier = Modifier.width(8.dp))
                 CircularProgressIndicator(color = ElectricLime, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
@@ -565,6 +580,30 @@ private fun DesktopPreviewCard(
                     )
                 }
 
+                // Live Vector Shape Overlays Preview
+                state.timeline.activeShapeOverlaysAt(state.playheadMs).forEach { shape ->
+                    val fillColor = parseDesktopHex(shape.fillStartHex, ElectricLime).copy(alpha = shape.opacity)
+                    val strokeColor = parseDesktopHex(shape.strokeColorHex, ChalkWhite)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .clip(
+                                when (shape.kind) {
+                                    com.lumacut.shared.SharedShapeKind.CIRCLE -> CircleShape
+                                    com.lumacut.shared.SharedShapeKind.PILL_BADGE -> RoundedCornerShape(999.dp)
+                                    else -> RoundedCornerShape(10.dp)
+                                }
+                            )
+                            .background(fillColor)
+                            .border(2.dp, strokeColor, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        if (shape.label.isNotBlank()) {
+                            Text(shape.label, color = ChalkWhite, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
+                }
+
                 // Live Text Overlay Preview
                 activeTexts.forEach { overlay ->
                     val align = when (overlay.position) {
@@ -572,15 +611,14 @@ private fun DesktopPreviewCard(
                         SharedTextPosition.CENTER -> Alignment.Center
                         SharedTextPosition.LOWER_THIRD -> Alignment.BottomCenter
                     }
-                    val color = runCatching {
-                        Color(overlay.colorHex.removePrefix("#").toLong(16) or 0xFF000000L)
-                    }.getOrElse { ChalkWhite }
+                    val color = parseDesktopHex(overlay.colorHex, ChalkWhite)
+                    val plate = parseDesktopHex(overlay.plateColorHex, Color.Black)
                     Box(
                         modifier = Modifier
                             .align(align)
                             .padding(16.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color.Black.copy(alpha = 0.55f))
+                            .background(plate.copy(alpha = 0.62f))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
@@ -589,6 +627,76 @@ private fun DesktopPreviewCard(
                             fontSize = (overlay.fontSizeSp * 0.65f).coerceIn(12f, 30f).sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+
+                // Live Brand Watermark (Custom Text for Insta/YouTube/Channel/Page + Logo)
+                val wm = state.timeline.brandWatermark
+                if (wm.enabled && (wm.formattedBadgeText.isNotBlank() || !wm.logoFilePath.isNullOrBlank())) {
+                    val wmAlign = when (wm.position) {
+                        com.lumacut.shared.SharedWatermarkPosition.TOP_LEFT -> Alignment.TopStart
+                        com.lumacut.shared.SharedWatermarkPosition.TOP_RIGHT -> Alignment.TopEnd
+                        com.lumacut.shared.SharedWatermarkPosition.BOTTOM_LEFT -> Alignment.BottomStart
+                        com.lumacut.shared.SharedWatermarkPosition.BOTTOM_RIGHT -> Alignment.BottomEnd
+                        com.lumacut.shared.SharedWatermarkPosition.CENTER,
+                        com.lumacut.shared.SharedWatermarkPosition.TILED -> Alignment.Center
+                    }
+                    val accent = parseDesktopHex(wm.accentHex, ElectricLime)
+                    val logoBitmap = remember(wm.logoFilePath) {
+                        wm.logoFilePath?.takeIf { it.isNotBlank() }?.let { path ->
+                            runCatching {
+                                val bytes = File(path).readBytes()
+                                org.jetbrains.skia.Image.makeFromEncoded(bytes).let {
+                                    androidx.compose.ui.graphics.toComposeImageBitmap(it)
+                                }
+                            }.getOrNull()
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .align(wmAlign)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (wm.showPillBackground) Color.Black.copy(alpha = (wm.opacity * 0.62f).coerceIn(0.15f, 0.85f)) else Color.Transparent)
+                            .border(
+                                width = if (wm.showPillBackground) 1.dp else 0.dp,
+                                color = if (wm.showPillBackground) accent.copy(alpha = wm.opacity * 0.8f) else Color.Transparent,
+                                shape = RoundedCornerShape(999.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (wm.showLogo && logoBitmap != null) {
+                            Image(
+                                bitmap = logoBitmap,
+                                contentDescription = "Brand Logo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size((20f * wm.scale).coerceIn(14f, 40f).dp).clip(CircleShape)
+                            )
+                        }
+                        if (wm.formattedBadgeText.isNotBlank()) {
+                            Text(
+                                text = wm.formattedBadgeText,
+                                color = ChalkWhite.copy(alpha = wm.opacity.coerceIn(0.2f, 1f)),
+                                fontSize = (12f * wm.scale).coerceIn(10f, 24f).sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                // Software Preview Fallback Indicator
+                if (state.softwareFallbackActive && state.timeline.videoClips.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color.Black.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text("CPU Safe Preview", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = ElectricLime)
                     }
                 }
             }
@@ -692,15 +800,19 @@ private fun DesktopDetailsOrInspectorCard(
     state: DesktopEditorUiState,
     controller: DesktopEditorController,
     onPickAudioFiles: () -> Unit,
+    onPickLogoFile: () -> Unit,
     onPickExportDestination: () -> Unit,
     onRevealInExplorer: (File) -> Unit,
     onCopyToClipboard: (String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var forceInspectorMode by remember { mutableStateOf(false) }
+    var forceInspectorMode by remember { mutableStateOf(true) }
     val showDetailsSummary = state.selection == DesktopSelection.None &&
         !forceInspectorMode &&
         state.activeInspector != DesktopInspectorTab.AI &&
+        state.activeInspector != DesktopInspectorTab.BRAND &&
+        state.activeInspector != DesktopInspectorTab.PRO_FX &&
+        state.activeInspector != DesktopInspectorTab.MCP &&
         state.activeInspector != DesktopInspectorTab.EXPORT &&
         state.activeInspector != DesktopInspectorTab.MARKERS &&
         state.activeInspector != DesktopInspectorTab.HISTORY
@@ -792,6 +904,7 @@ private fun DesktopDetailsOrInspectorCard(
                         state = state,
                         controller = controller,
                         onImportAudio = onPickAudioFiles,
+                        onPickLogoFile = onPickLogoFile,
                         onPickExportDestination = onPickExportDestination,
                         onRevealInExplorer = onRevealInExplorer,
                         onCopyToClipboard = onCopyToClipboard,

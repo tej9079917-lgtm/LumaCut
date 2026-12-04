@@ -4844,69 +4844,137 @@ class EditorViewModel(
     fun insertBrandKitWatermark(config: BrandKitConfig) {
         val state = _uiState.value
         val dur = state.timeline.totalDurationMs.coerceAtLeast(5000L)
-        val layer = if (!config.logoUri.isNullOrBlank()) {
-            OverlayLayer(
+        val baseZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+        val hasLogo = config.includeLogoInWatermark && !config.logoUri.isNullOrBlank()
+        val badgeText = config.formattedWatermarkBadge
+
+        historyManager.breakCoalescing()
+        var lastLayerId: String? = null
+
+        if (badgeText.isNotBlank()) {
+            val textLayer = OverlayLayer(
+                type = OverlayType.TEXT,
+                displayName = "${config.watermarkPlatform.label} Watermark",
+                text = badgeText,
+                fontId = config.defaultFontId,
+                fontSizeSp = (18f * config.watermarkScale).coerceIn(12f, 34f),
+                textColorArgb = config.primaryColorArgb,
+                hasStroke = true,
+                hasBackground = config.showWatermarkPill,
+                backgroundColorArgb = 0xAA0A0C10,
+                startTimeMs = 0L,
+                durationMs = dur,
+                offsetX = config.watermarkCorner.offsetX,
+                offsetY = config.watermarkCorner.offsetY,
+                opacity = config.watermarkOpacity,
+                zIndex = baseZ
+            )
+            dispatchCommand(
+                AddOverlayCommand(textLayer, "Brand Watermark Text"),
+                newSelection = SelectedItem.OverlayItem(textLayer.id)
+            )
+            lastLayerId = textLayer.id
+        }
+
+        if (hasLogo) {
+            val logoOffsetY = if (badgeText.isNotBlank()) {
+                (config.watermarkCorner.offsetY + if (config.watermarkCorner.offsetY >= 0f) -0.10f else 0.10f)
+                    .coerceIn(-0.42f, 0.42f)
+            } else {
+                config.watermarkCorner.offsetY
+            }
+            val logoLayer = OverlayLayer(
                 type = OverlayType.IMAGE,
                 displayName = "${config.channelName} Logo",
                 imageUri = config.logoUri,
                 startTimeMs = 0L,
                 durationMs = dur,
                 offsetX = config.watermarkCorner.offsetX,
-                offsetY = config.watermarkCorner.offsetY,
-                scale = 0.42f,
+                offsetY = logoOffsetY,
+                scale = (0.34f * config.watermarkScale).coerceIn(0.18f, 0.72f),
                 opacity = config.watermarkOpacity,
-                zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+                zIndex = baseZ + 1
             )
-        } else {
-            OverlayLayer(
-                type = OverlayType.TEXT,
-                displayName = "${config.channelName} Watermark",
-                text = "@${config.channelName}",
-                fontId = config.defaultFontId,
-                fontSizeSp = 18f,
-                textColorArgb = config.primaryColorArgb,
-                hasStroke = true,
-                startTimeMs = 0L,
-                durationMs = dur,
-                offsetX = config.watermarkCorner.offsetX,
-                offsetY = config.watermarkCorner.offsetY,
-                opacity = config.watermarkOpacity,
-                zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+            dispatchCommand(
+                AddOverlayCommand(logoLayer, "Brand Logo Placement"),
+                newSelection = SelectedItem.OverlayItem(logoLayer.id)
             )
+            lastLayerId = logoLayer.id
         }
-        historyManager.breakCoalescing()
-        dispatchCommand(
-            AddOverlayCommand(layer, "Brand Watermark"),
-            newSelection = SelectedItem.OverlayItem(layer.id)
-        )
-        _feedback.tryEmit("Added Brand Kit watermark")
+
+        if (lastLayerId != null) {
+            _feedback.tryEmit("Added ${config.watermarkPlatform.label} watermark${if (hasLogo) " + logo" else ""}")
+        }
     }
 
     fun insertBrandKitCard(config: BrandKitConfig, isIntro: Boolean) {
         val state = _uiState.value
-        val totalDur = state.timeline.totalDurationMs.coerceAtLeast(3500L)
-        val start = if (isIntro) 0L else (totalDur - 3500L).coerceAtLeast(0L)
+        val cardDur = if (isIntro) 3500L else config.outroDurationMs.coerceIn(2500L, 10_000L)
+        val totalDur = state.timeline.totalDurationMs.coerceAtLeast(cardDur)
+        val start = if (isIntro) 0L else (totalDur - cardDur).coerceAtLeast(0L)
+        val baseZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+
+        val composedText = if (isIntro) {
+            "${config.introHeadline}\n${config.channelName}"
+        } else {
+            buildString {
+                append(config.channelName)
+                if (config.editorName.isNotBlank()) append("\n${config.editorName}")
+                append("\n${config.outroHeadline.ifBlank { config.outroTemplate.defaultCta }}")
+                val socials = listOfNotNull(
+                    config.youtubeHandle.takeIf { it.isNotBlank() }?.let { "YT: $it" },
+                    config.instagramHandle.takeIf { it.isNotBlank() }?.let { "IG: $it" }
+                )
+                if (socials.isNotEmpty()) append("\n${socials.joinToString("  •  ")}")
+            }
+        }
+
         val card = OverlayLayer(
             type = OverlayType.TEXT,
-            displayName = if (isIntro) "Brand Intro" else "Brand Outro",
-            text = if (isIntro) config.introHeadline else config.outroHeadline,
+            displayName = if (isIntro) "Brand Intro" else "Outro · ${config.outroTemplate.label}",
+            text = composedText,
             fontId = config.defaultFontId,
-            fontSizeSp = 34f,
+            fontSizeSp = if (isIntro) 34f else 26f,
             textColorArgb = config.primaryColorArgb,
             hasBackground = true,
-            backgroundColorArgb = 0xCC0A0C10,
+            backgroundColorArgb = 0xDD0A0C10,
             textMotionPreset = if (isIntro) TextMotionPreset.POP_SPRING else TextMotionPreset.SLIDE_UP,
             startTimeMs = start,
-            durationMs = 3500L,
-            zIndex = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+            durationMs = cardDur,
+            offsetX = 0f,
+            offsetY = if (!isIntro && !config.logoUri.isNullOrBlank()) 0.14f else 0f,
+            zIndex = baseZ
         )
         historyManager.breakCoalescing()
         dispatchCommand(
-            AddOverlayCommand(card, if (isIntro) "Insert Brand Intro" else "Insert Brand Outro"),
+            AddOverlayCommand(card, if (isIntro) "Insert Brand Intro" else "Insert Branded Outro"),
             newSelection = SelectedItem.OverlayItem(card.id)
         )
+
+        if (!isIntro && !config.logoUri.isNullOrBlank()) {
+            val outroLogo = OverlayLayer(
+                type = OverlayType.IMAGE,
+                displayName = "${config.channelName} Outro Logo",
+                imageUri = config.logoUri,
+                startTimeMs = start,
+                durationMs = cardDur,
+                offsetX = 0f,
+                offsetY = -0.22f,
+                scale = 0.44f,
+                opacity = 1f,
+                zIndex = baseZ + 1
+            )
+            dispatchCommand(
+                AddOverlayCommand(outroLogo, "Branded Outro Logo"),
+                newSelection = SelectedItem.OverlayItem(outroLogo.id)
+            )
+        }
+
         seekTo(start)
-        _feedback.tryEmit(if (isIntro) "Inserted Brand Intro card at 00:00" else "Inserted Brand Outro card at end")
+        _feedback.tryEmit(
+            if (isIntro) "Inserted Brand Intro card at 00:00"
+            else "Inserted ${config.outroTemplate.label} outro (${cardDur / 1000L}s)"
+        )
     }
 
     fun exportProjectBundle(onBundleReady: (java.io.File) -> Unit) {

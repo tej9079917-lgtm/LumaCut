@@ -84,10 +84,13 @@ data class DesktopPanelVisibility(
 
 enum class DesktopInspectorTab(val label: String) {
     CLIP("Clip"),
-    AUDIO("Audio"),
-    AI("AI Studio"),
+    BRAND("Brand & Outro"),
+    PRO_FX("FX & 25 SFX"),
+    AUDIO("Audio Pro"),
+    AI("Local AI"),
     COLOR("Color"),
-    TEXT("Text"),
+    TEXT("Titles & Shapes"),
+    MCP("MCP / RPC"),
     MARKERS("Markers"),
     HISTORY("History"),
     EXPORT("Export")
@@ -135,12 +138,18 @@ data class DesktopEditorUiState(
     val zoomState: TimelineZoomState = TimelineZoomState(baseDpPerSecond = 84f),
     val viewportWidthDp: Float = 960f,
     val selection: DesktopSelection = DesktopSelection.None,
-    val activeInspector: DesktopInspectorTab = DesktopInspectorTab.AUDIO,
+    val activeInspector: DesktopInspectorTab = DesktopInspectorTab.BRAND,
     val isInspectorVisible: Boolean = true,
     val showShortcutsCheatsheet: Boolean = false,
     val isTextInputFocused: Boolean = false,
     val previewFrame: ImageBitmap? = null,
     val isImporting: Boolean = false,
+    val isRecordingMic: Boolean = false,
+    val isGeneratingProxy: Boolean = false,
+    val softwareFallbackActive: Boolean = false,
+    val mcpServerRunning: Boolean = false,
+    val mcpServerPort: Int = 47890,
+    val lastMcpResponse: String = "",
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val undoLabel: String? = null,
@@ -150,6 +159,9 @@ data class DesktopEditorUiState(
     val exportFps: Int = 30,
     val exportResolutionHeight: Int = 1080,
     val exportCrf: Int = 20,
+    val exportCodec: com.lumacut.shared.SharedExportCodec = com.lumacut.shared.SharedExportCodec.H264,
+    val exportTenBit: Boolean = false,
+    val exportPreferHw: Boolean = false,
     val exportState: DesktopExportState = DesktopExportState.Idle,
     val ffmpegAvailability: FfmpegAvailability,
     val snapGuideLabel: String? = null,
@@ -1290,13 +1302,642 @@ class DesktopEditorController(
         refreshPreviewFrame()
     }
 
-    fun updateExportSettings(height: Int? = null, fps: Int? = null, crf: Int? = null) {
+    private val mcpServer by lazy {
+        com.lumacut.desktop.automation.DesktopMcpRpcServer { method, params ->
+            executeMcpToolCommand(method, params)
+        }
+    }
+
+    fun updateExportSettings(
+        height: Int? = null,
+        fps: Int? = null,
+        crf: Int? = null,
+        codec: com.lumacut.shared.SharedExportCodec? = null,
+        tenBit: Boolean? = null,
+        preferHw: Boolean? = null
+    ) {
         _uiState.update {
             it.copy(
                 exportResolutionHeight = height ?: it.exportResolutionHeight,
                 exportFps = fps ?: it.exportFps,
-                exportCrf = crf ?: it.exportCrf
+                exportCrf = crf ?: it.exportCrf,
+                exportCodec = codec ?: it.exportCodec,
+                exportTenBit = tenBit ?: it.exportTenBit,
+                exportPreferHw = preferHw ?: it.exportPreferHw
             )
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 100% Local Mode, Brand Watermarks, Logo Placement & Branded Outros
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun toggleLocalOnlyMode(enabled: Boolean) {
+        commit(if (enabled) "Enable 100% Local Offline Mode" else "Allow Optional Cloud Keys") { st ->
+            st.copy(localOnlyMode = enabled)
+        }
+        _uiState.update {
+            it.copy(statusBanner = if (enabled) "100% Local Offline Mode active — zero uploads" else "Cloud API keys unlocked in AI settings")
+        }
+    }
+
+    fun updateBrandWatermark(transform: (com.lumacut.shared.SharedBrandWatermark) -> com.lumacut.shared.SharedBrandWatermark) {
+        commit("Update Brand Watermark") { st ->
+            st.copy(brandWatermark = transform(st.brandWatermark))
+        }
+    }
+
+    fun updateBrandOutro(transform: (com.lumacut.shared.SharedBrandOutroConfig) -> com.lumacut.shared.SharedBrandOutroConfig) {
+        commit("Update Branded Outro") { st ->
+            st.copy(brandOutro = transform(st.brandOutro))
+        }
+    }
+
+    fun setBrandLogoFile(file: File) {
+        commit("Set Brand Logo ${file.name}") { st ->
+            st.copy(
+                brandWatermark = st.brandWatermark.copy(logoFilePath = file.absolutePath, showLogo = true, enabled = true),
+                brandOutro = st.brandOutro.copy(logoFilePath = file.absolutePath)
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Logo set: ${file.name}") }
+    }
+
+    fun clearBrandLogo() {
+        commit("Clear Brand Logo") { st ->
+            st.copy(
+                brandWatermark = st.brandWatermark.copy(logoFilePath = null),
+                brandOutro = st.brandOutro.copy(logoFilePath = null)
+            )
+        }
+    }
+
+    fun insertBrandedOutroAtEnd() {
+        val outroCfg = _uiState.value.timeline.brandOutro
+        val ar = _uiState.value.timeline.aspectRatio
+        val rendered = com.lumacut.desktop.media.DesktopLocalAudioTools.renderBrandedOutroPng(
+            config = outroCfg,
+            width = ar.defaultWidth,
+            height = ar.defaultHeight
+        )
+        rendered.fold(
+            onSuccess = { pngFile ->
+                val clip = SharedVideoClip(
+                    filePath = pngFile.absolutePath,
+                    displayName = "Outro · ${outroCfg.channelName.ifBlank { "Brand" }}",
+                    sourceDurationMs = outroCfg.durationMs.coerceIn(2_000L, 12_000L),
+                    trimStartMs = 0L,
+                    trimEndMs = outroCfg.durationMs.coerceIn(2_000L, 12_000L),
+                    hasAudioStream = false,
+                    width = ar.defaultWidth,
+                    height = ar.defaultHeight,
+                    isFreezeFrame = true,
+                    inAnimationId = "anim_in_fade",
+                    outAnimationId = "anim_out_fade"
+                )
+                commit("Insert Branded Outro (${outroCfg.template.label})") { st ->
+                    st.copy(videoClips = st.videoClips + clip)
+                }
+                val newEnd = (_uiState.value.timeline.videoDurationMs - clip.durationMs / 2L).coerceAtLeast(0L)
+                scrubTo(newEnd, allowSnap = false)
+                _uiState.update { it.copy(statusBanner = "Appended ${outroCfg.template.label} outro (${outroCfg.durationMs / 1000L}s)") }
+            },
+            onFailure = { err ->
+                _uiState.update { it.copy(statusBanner = "Outro render failed: ${err.message}") }
+            }
+        )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // 100+ Effects, Transitions, Live In/Out/Loop Animations, 25 SFX & Shapes
+    // ─────────────────────────────────────────────────────────────────────────
+
+    private fun resolveTargetVideoClipId(): String? =
+        _uiState.value.selectedVideoClip?.id ?: _uiState.value.timeline.videoClipAt(_uiState.value.playheadMs)?.clip?.id
+
+    fun applyVisualEffectToSelected(effectId: String?) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        val fx = com.lumacut.shared.SharedCreativeCatalog.findEffectById(effectId)
+        commit(if (fx != null) "Apply Effect: ${fx.name}" else "Clear Clip Effect") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id == clipId) {
+                        c.copy(
+                            effectId = effectId,
+                            colorGrade = if (fx != null) {
+                                c.colorGrade.copy(
+                                    brightness = fx.brightness,
+                                    contrast = fx.contrast,
+                                    saturation = fx.saturation
+                                )
+                            } else {
+                                SharedColorGrade()
+                            }
+                        )
+                    } else c
+                }
+            )
+        }
+        refreshPreviewFrame()
+        _uiState.update { it.copy(statusBanner = fx?.let { e -> "Applied ${e.name}" } ?: "Cleared visual effect") }
+    }
+
+    fun applyTransitionToSelected(transitionId: String, durationMs: Long = 600L) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        val preset = com.lumacut.shared.SharedCreativeCatalog.findTransitionById(transitionId)
+        commit("Set Transition: ${preset?.name ?: transitionId}") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id == clipId) c.copy(transitionInId = transitionId, transitionDurationMs = durationMs) else c
+                }
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Transition set: ${preset?.name ?: "None"}") }
+    }
+
+    fun applyAnimationToSelected(slot: com.lumacut.shared.SharedAnimationSlot, animationId: String) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Set ${slot.label} Animation") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id != clipId) c else when (slot) {
+                        com.lumacut.shared.SharedAnimationSlot.IN -> c.copy(inAnimationId = animationId)
+                        com.lumacut.shared.SharedAnimationSlot.OUT -> c.copy(outAnimationId = animationId)
+                        com.lumacut.shared.SharedAnimationSlot.LOOP -> c.copy(loopAnimationId = animationId)
+                    }
+                }
+            )
+        }
+        _uiState.update { it.copy(statusBanner = "Applied ${slot.label} animation") }
+    }
+
+    fun auditionOfflineSfx(preset: com.lumacut.shared.SharedSfxSynthesizer.SfxPreset) {
+        scope.launch(Dispatchers.IO) {
+            com.lumacut.desktop.media.DesktopLocalAudioTools.auditionSfx(preset)
+        }
+    }
+
+    fun insertOfflineSfxAtPlayhead(preset: com.lumacut.shared.SharedSfxSynthesizer.SfxPreset) {
+        scope.launch(Dispatchers.IO) {
+            val wavFile = com.lumacut.desktop.media.DesktopLocalAudioTools.materializeSfxFile(preset)
+            val startMs = _uiState.value.playheadMs
+            val audioClip = SharedAudioClip(
+                filePath = wavFile.absolutePath,
+                displayName = "SFX · ${preset.displayName}",
+                startTimeMs = startMs,
+                sourceDurationMs = preset.durationMs,
+                trimStartMs = 0L,
+                trimEndMs = preset.durationMs,
+                volume = 0.92f
+            )
+            commit("Insert SFX: ${preset.displayName}") { st ->
+                st.copy(audioClips = st.audioClips + audioClip)
+            }
+            _uiState.update { it.copy(statusBanner = "Inserted offline SFX '${preset.displayName}'") }
+        }
+    }
+
+    fun addShapeOverlayAtPlayhead(
+        kind: com.lumacut.shared.SharedShapeKind,
+        label: String = "",
+        fillStartHex: String = "#FF3B30",
+        fillEndHex: String = "#FF9500"
+    ) {
+        val shape = com.lumacut.shared.SharedShapeOverlay(
+            kind = kind,
+            label = label,
+            startTimeMs = _uiState.value.playheadMs,
+            durationMs = 3_500L,
+            fillStartHex = fillStartHex,
+            fillEndHex = fillEndHex
+        )
+        commit("Add ${kind.label} Shape") { st ->
+            st.copy(shapeOverlays = st.shapeOverlays + shape)
+        }
+        _uiState.update { it.copy(statusBanner = "Added ${kind.label} shape at playhead") }
+    }
+
+    fun removeShapeOverlay(shapeId: String) {
+        commit("Remove Shape") { st ->
+            st.copy(shapeOverlays = st.shapeOverlays.filterNot { it.id == shapeId })
+        }
+    }
+
+    fun addMultilingualTitlePreset(preset: com.lumacut.shared.SharedLanguageTitlePreset) {
+        val overlay = SharedTextOverlay(
+            text = preset.sampleText,
+            startTimeMs = _uiState.value.playheadMs,
+            durationMs = 3_500L,
+            fontSizeSp = 44,
+            colorHex = preset.colorHex,
+            position = SharedTextPosition.LOWER_THIRD,
+            plateColorHex = preset.plateColorHex,
+            strokeColorHex = preset.strokeHex
+        )
+        commit("Add ${preset.languageName} Title") { st ->
+            st.copy(textOverlays = st.textOverlays + overlay)
+        }
+        _uiState.update { it.copy(statusBanner = "Added ${preset.languageName} styled title") }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Voice Isolation, Cleanup, Voice FX, Live Mic Voiceover & Local Offline AI
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun updateSelectedVoiceIsolation(
+        transform: (com.lumacut.shared.SharedVoiceIsolationConfig) -> com.lumacut.shared.SharedVoiceIsolationConfig
+    ) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Update Voice Processing") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id == clipId) c.copy(voiceIsolation = transform(c.voiceIsolation)) else c
+                }
+            )
+        }
+    }
+
+    fun toggleMicVoiceoverRecording() {
+        if (com.lumacut.desktop.media.DesktopLocalAudioTools.isRecordingVoiceover()) {
+            val result = com.lumacut.desktop.media.DesktopLocalAudioTools.stopVoiceoverRecording()
+            _uiState.update { it.copy(isRecordingMic = false) }
+            result.fold(
+                onSuccess = { (file, durationMs) ->
+                    val voClip = SharedAudioClip(
+                        filePath = file.absolutePath,
+                        displayName = "Voiceover (${durationMs / 1000L}s)",
+                        startTimeMs = _uiState.value.playheadMs,
+                        sourceDurationMs = durationMs,
+                        trimStartMs = 0L,
+                        trimEndMs = durationMs,
+                        volume = 1.0f,
+                        voiceIsolation = com.lumacut.shared.SharedVoiceIsolationConfig(oneSwitchCleanup = true)
+                    )
+                    commit("Record Voiceover") { st -> st.copy(audioClips = st.audioClips + voClip) }
+                    _uiState.update { it.copy(statusBanner = "Voiceover recorded & added to A1") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(statusBanner = "Mic stop error: ${err.message}") }
+                }
+            )
+        } else {
+            val res = com.lumacut.desktop.media.DesktopLocalAudioTools.startVoiceoverRecording()
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(isRecordingMic = true, statusBanner = "Recording local mic voiceover...") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isRecordingMic = false, statusBanner = err.message ?: "Mic unavailable") }
+                }
+            )
+        }
+    }
+
+    fun generateLocalOfflineTts(
+        text: String,
+        rateShift: Int = 0,
+        pitchFactor: Float = 1f,
+        referenceVoicePath: String? = null
+    ) {
+        scope.launch {
+            _uiState.update { it.copy(isGeneratingTts = true, aiErrorMessage = null, aiStatusMessage = "Synthesizing 100% local voice...") }
+            val result = com.lumacut.desktop.media.DesktopLocalAudioTools.synthesizeLocalTts(
+                text = text,
+                rateShift = rateShift,
+                pitchFactor = pitchFactor,
+                referenceVoicePath = referenceVoicePath,
+                ffmpegExecutable = mediaEngine.availability.ffmpegPath
+            )
+            result.fold(
+                onSuccess = { (file, durMs) ->
+                    val clip = SharedAudioClip(
+                        filePath = file.absolutePath,
+                        displayName = if (!referenceVoicePath.isNullOrBlank()) "Local Cloned Voice" else "Local Offline Voice",
+                        startTimeMs = _uiState.value.playheadMs,
+                        sourceDurationMs = durMs,
+                        trimStartMs = 0L,
+                        trimEndMs = durMs,
+                        volume = 1f
+                    )
+                    commit("Add Local Offline TTS") { st -> st.copy(audioClips = st.audioClips + clip) }
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingTts = false,
+                            aiStatusMessage = "100% Local TTS added at ${com.lumacut.shared.formatSharedTimecode(clip.startTimeMs)}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isGeneratingTts = false, aiErrorMessage = err.message ?: "Local TTS failed") }
+                }
+            )
+        }
+    }
+
+    fun generateLocalOfflineAutoCaptions(languageLabel: String = "English") {
+        val clip = _uiState.value.selectedVideoClip ?: _uiState.value.timeline.videoClips.firstOrNull()
+        if (clip == null) {
+            _uiState.update { it.copy(aiErrorMessage = "Import a video clip first for local auto-captions.") }
+            return
+        }
+        scope.launch {
+            _uiState.update { it.copy(isGeneratingCaptions = true, aiErrorMessage = null, aiStatusMessage = "Analyzing audio 100% locally...") }
+            val segments = com.lumacut.desktop.media.DesktopLocalAudioTools.generateLocalOfflineCaptionSegments(
+                ffmpegExecutable = mediaEngine.availability.ffmpegPath,
+                videoPath = clip.filePath,
+                clipDurationMs = clip.durationMs,
+                languageLabel = languageLabel
+            )
+            val overlays = segments.map { (start, end, text) ->
+                SharedTextOverlay(
+                    text = text,
+                    startTimeMs = start,
+                    durationMs = (end - start).coerceAtLeast(600L),
+                    fontSizeSp = 36,
+                    colorHex = "#FFFFFF",
+                    position = SharedTextPosition.LOWER_THIRD
+                )
+            }
+            commit("Local Offline Auto-Captions ($languageLabel)") { st ->
+                st.copy(textOverlays = st.textOverlays + overlays)
+            }
+            _uiState.update {
+                it.copy(
+                    isGeneratingCaptions = false,
+                    aiStatusMessage = "Generated ${overlays.size} 100% local $languageLabel captions"
+                )
+            }
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Chroma Key, Multi-Mask Stack, Enhance 2K, Stabilize, Speed Curves & Proxies
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun updateSelectedChromaKey(
+        transform: (com.lumacut.shared.SharedChromaKeyConfig) -> com.lumacut.shared.SharedChromaKeyConfig
+    ) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Update Chroma Key / Cutout") { st ->
+            st.copy(videoClips = st.videoClips.map { if (it.id == clipId) it.copy(chromaKey = transform(it.chromaKey)) else it })
+        }
+    }
+
+    fun addMaskLayerToSelected(kind: com.lumacut.shared.SharedMaskKind) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        val layer = com.lumacut.shared.SharedMaskLayer(kind = kind)
+        commit("Add ${kind.label} Mask") { st ->
+            st.copy(videoClips = st.videoClips.map { if (it.id == clipId) it.copy(masks = it.masks + layer) else it })
+        }
+    }
+
+    fun toggleMaskInvertOnSelected(maskId: String) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Invert Mask Layer") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id != clipId) c else c.copy(
+                        masks = c.masks.map { m -> if (m.id == maskId) m.copy(inverted = !m.inverted) else m }
+                    )
+                }
+            )
+        }
+    }
+
+    fun removeMaskLayerFromSelected(maskId: String) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Remove Mask Layer") { st ->
+            st.copy(videoClips = st.videoClips.map { if (it.id == clipId) it.copy(masks = it.masks.filterNot { m -> m.id == maskId }) else it })
+        }
+    }
+
+    fun updateSelectedEnhance(
+        transform: (com.lumacut.shared.SharedVideoEnhanceConfig) -> com.lumacut.shared.SharedVideoEnhanceConfig
+    ) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Update Enhance / Stabilize") { st ->
+            st.copy(videoClips = st.videoClips.map { if (it.id == clipId) it.copy(enhance = transform(it.enhance)) else it })
+        }
+    }
+
+    fun applySpeedCurveToSelected(curve: com.lumacut.shared.SharedSpeedCurvePreset) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit("Speed Curve: ${curve.label}") { st ->
+            st.copy(
+                videoClips = st.videoClips.map {
+                    if (it.id == clipId) it.copy(speedCurve = curve, speed = curve.effectiveMultiplier) else it
+                }
+            )
+        }
+    }
+
+    fun toggleSelectedFlip(horizontal: Boolean) {
+        val clipId = resolveTargetVideoClipId() ?: return
+        commit(if (horizontal) "Flip Horizontal" else "Flip Vertical") { st ->
+            st.copy(
+                videoClips = st.videoClips.map { c ->
+                    if (c.id != clipId) c else if (horizontal) c.copy(flipHorizontal = !c.flipHorizontal) else c.copy(flipVertical = !c.flipVertical)
+                }
+            )
+        }
+    }
+
+    fun generateProxyForSelectedClip() {
+        val clip = _uiState.value.selectedVideoClip ?: _uiState.value.timeline.videoClips.firstOrNull() ?: return
+        val ffmpeg = mediaEngine.availability.ffmpegPath
+        if (ffmpeg.isNullOrBlank()) {
+            _uiState.update { it.copy(statusBanner = "Install FFmpeg to build 720p proxies") }
+            return
+        }
+        scope.launch {
+            _uiState.update { it.copy(isGeneratingProxy = true, statusBanner = "Building 720p proxy for ${clip.displayName}...") }
+            val result = com.lumacut.desktop.media.DesktopLocalAudioTools.generateLocalProxy(ffmpeg, clip.filePath)
+            result.fold(
+                onSuccess = { proxyFile ->
+                    commit("Attach 720p Proxy") { st ->
+                        st.copy(
+                            useProxiesForPreview = true,
+                            videoClips = st.videoClips.map { if (it.id == clip.id) it.copy(proxyFilePath = proxyFile.absolutePath) else it }
+                        )
+                    }
+                    _uiState.update { it.copy(isGeneratingProxy = false, statusBanner = "720p proxy ready — 4K scrubbing accelerated") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isGeneratingProxy = false, statusBanner = "Proxy error: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Multi-Timeline Sequences (Several Cuts in One Project)
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun createNewSequence(name: String? = null) {
+        val st = _uiState.value.timeline
+        val existing = ensureSequencesInitialized(st)
+        val seqName = name?.takeIf { it.isNotBlank() } ?: "Timeline ${existing.size + 1}"
+        val savedCurrent = existing.map { seq ->
+            if (seq.id == st.activeSequenceId) {
+                seq.copy(
+                    videoClips = st.videoClips,
+                    audioClips = st.audioClips,
+                    textOverlays = st.textOverlays,
+                    shapeOverlays = st.shapeOverlays,
+                    chapterMarkers = st.chapterMarkers
+                )
+            } else seq
+        }
+        val created = com.lumacut.shared.SharedTimelineSequence(name = seqName)
+        commit("Create Sequence '$seqName'") { cur ->
+            cur.copy(
+                sequences = savedCurrent + created,
+                activeSequenceId = created.id,
+                videoClips = emptyList(),
+                audioClips = emptyList(),
+                textOverlays = emptyList(),
+                shapeOverlays = emptyList(),
+                chapterMarkers = emptyList()
+            )
+        }
+        _uiState.update { it.copy(playheadMs = 0L, selection = DesktopSelection.None, previewFrame = null, statusBanner = "Switched to $seqName") }
+    }
+
+    fun switchSequence(sequenceId: String) {
+        val st = _uiState.value.timeline
+        if (sequenceId == st.activeSequenceId) return
+        val existing = ensureSequencesInitialized(st)
+        val saved = existing.map { seq ->
+            if (seq.id == st.activeSequenceId) {
+                seq.copy(
+                    videoClips = st.videoClips,
+                    audioClips = st.audioClips,
+                    textOverlays = st.textOverlays,
+                    shapeOverlays = st.shapeOverlays,
+                    chapterMarkers = st.chapterMarkers
+                )
+            } else seq
+        }
+        val target = saved.firstOrNull { it.id == sequenceId } ?: return
+        pausePlayback()
+        commit("Switch to ${target.name}") { cur ->
+            cur.copy(
+                sequences = saved,
+                activeSequenceId = target.id,
+                videoClips = target.videoClips,
+                audioClips = target.audioClips,
+                textOverlays = target.textOverlays,
+                shapeOverlays = target.shapeOverlays,
+                chapterMarkers = target.chapterMarkers
+            )
+        }
+        _uiState.update { it.copy(playheadMs = 0L, selection = DesktopSelection.None, statusBanner = "Active sequence: ${target.name}") }
+        refreshPreviewFrame()
+    }
+
+    private fun ensureSequencesInitialized(st: SharedTimelineState): List<com.lumacut.shared.SharedTimelineSequence> {
+        if (st.sequences.isNotEmpty()) return st.sequences
+        return listOf(
+            com.lumacut.shared.SharedTimelineSequence(
+                id = st.activeSequenceId,
+                name = "Timeline 1",
+                videoClips = st.videoClips,
+                audioClips = st.audioClips,
+                textOverlays = st.textOverlays,
+                shapeOverlays = st.shapeOverlays,
+                chapterMarkers = st.chapterMarkers
+            )
+        )
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // Embedded Local MCP & JSON-RPC 2.0 Automation Server
+    // ─────────────────────────────────────────────────────────────────────────
+
+    fun toggleMcpServer() {
+        if (mcpServer.isRunning) {
+            mcpServer.stop()
+            _uiState.update { it.copy(mcpServerRunning = false, statusBanner = "Stopped local MCP/JSON-RPC server") }
+        } else {
+            mcpServer.start().fold(
+                onSuccess = { port ->
+                    _uiState.update {
+                        it.copy(
+                            mcpServerRunning = true,
+                            mcpServerPort = port,
+                            statusBanner = "MCP/JSON-RPC listening on http://127.0.0.1:$port/mcp"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(statusBanner = "MCP start failed: ${err.message}") }
+                }
+            )
+        }
+    }
+
+    fun getMcpOneLineConfig(): String = mcpServer.claudeDesktopOneLineConfig()
+
+    fun runLocalJsonRpcScript(rawJson: String) {
+        val resp = mcpServer.executeJsonRpc(rawJson)
+        _uiState.update { it.copy(lastMcpResponse = resp) }
+    }
+
+    private fun executeMcpToolCommand(method: String, params: Map<String, String>): Result<String> = runCatching {
+        when (method) {
+            "timeline.status", "get_timeline" -> {
+                val st = _uiState.value.timeline
+                "Project '${st.projectTitle}': ${st.videoClips.size} video clips, ${st.audioClips.size} audio clips, ${st.textOverlays.size} titles, watermark=${st.brandWatermark.enabled} (${st.brandWatermark.formattedBadgeText}), localOnly=${st.localOnlyMode}"
+            }
+            "timeline.split", "split_at_playhead" -> {
+                splitAtPlayhead()
+                "Split executed at ${_uiState.value.playheadMs}ms"
+            }
+            "timeline.addText", "add_text" -> {
+                val txt = params["text"] ?: "LumaCut Title"
+                addTextOverlay(txt, SharedTextPosition.LOWER_THIRD)
+                "Inserted text '$txt'"
+            }
+            "timeline.addShape", "add_shape" -> {
+                val kind = params["kind"]?.let { k ->
+                    com.lumacut.shared.SharedShapeKind.entries.firstOrNull { it.name.equals(k, ignoreCase = true) }
+                } ?: com.lumacut.shared.SharedShapeKind.PILL_BADGE
+                addShapeOverlayAtPlayhead(kind, params["label"] ?: "PRO")
+                "Added shape ${kind.label}"
+            }
+            "brand.setWatermark", "set_watermark" -> {
+                val txt = params["text"] ?: "@LumaCutStudio"
+                val plat = params["platform"]?.let { p ->
+                    com.lumacut.shared.SharedWatermarkPlatform.entries.firstOrNull { it.name.equals(p, ignoreCase = true) }
+                } ?: com.lumacut.shared.SharedWatermarkPlatform.YOUTUBE
+                updateBrandWatermark { it.copy(enabled = true, platform = plat, customText = txt) }
+                "Watermark enabled: ${plat.label} '$txt'"
+            }
+            "brand.insertOutro", "insert_branded_outro" -> {
+                val ch = params["channelName"]
+                val ed = params["editorName"]
+                if (!ch.isNullOrBlank() || !ed.isNullOrBlank()) {
+                    updateBrandOutro { it.copy(channelName = ch ?: it.channelName, editorName = ed ?: it.editorName) }
+                }
+                insertBrandedOutroAtEnd()
+                "Branded outro appended to timeline"
+            }
+            "sfx.insert", "insert_sfx" -> {
+                val preset = params["presetId"]?.let { com.lumacut.shared.SharedSfxSynthesizer.SfxPreset.byId(it) }
+                    ?: com.lumacut.shared.SharedSfxSynthesizer.SfxPreset.CINEMA_WHOOSH
+                insertOfflineSfxAtPlayhead(preset)
+                "Inserted SFX '${preset.displayName}'"
+            }
+            "effect.apply", "apply_effect" -> {
+                val id = params["effectId"] ?: com.lumacut.shared.SharedCreativeCatalog.visualEffects.first().id
+                applyVisualEffectToSelected(id)
+                "Applied effect $id"
+            }
+            "sequence.create", "create_sequence" -> {
+                createNewSequence(params["name"])
+                "Created new sequence"
+            }
+            else -> error("Unknown MCP/JSON-RPC method '$method'")
         }
     }
 
@@ -1312,7 +1953,10 @@ class DesktopEditorController(
             width = width.coerceAtLeast(360),
             height = height.coerceAtLeast(360),
             fps = snap.exportFps,
-            crf = snap.exportCrf
+            crf = snap.exportCrf,
+            codec = snap.exportCodec,
+            tenBitColor = snap.exportTenBit,
+            preferHardwareEncoder = snap.exportPreferHw
         )
 
         exportJob?.cancel()
@@ -1321,7 +1965,7 @@ class DesktopEditorController(
                 it.copy(
                     activeInspector = DesktopInspectorTab.EXPORT,
                     isInspectorVisible = true,
-                    exportState = DesktopExportState.Exporting(0f, "Starting FFmpeg render...")
+                    exportState = DesktopExportState.Exporting(0f, "Starting ${snap.exportCodec.label} render...")
                 )
             }
             val result = mediaEngine.exportMp4(snap.timeline, config) { progress, msg ->
@@ -1365,12 +2009,19 @@ class DesktopEditorController(
         } else {
             (range.clip.trimStartMs + rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
         }
+        val clipToDecode = if (snap.timeline.useProxiesForPreview && !range.clip.proxyFilePath.isNullOrBlank()) {
+            range.clip.copy(filePath = range.clip.proxyFilePath!!)
+        } else {
+            range.clip
+        }
 
         frameJob?.cancel()
         frameJob = scope.launch {
-            val bitmap = mediaEngine.extractFrame(range.clip, sourceMs)
+            val bitmap = runCatching { mediaEngine.extractFrame(clipToDecode, sourceMs) }.getOrNull()
             if (bitmap != null) {
-                _uiState.update { it.copy(previewFrame = bitmap) }
+                _uiState.update { it.copy(previewFrame = bitmap, softwareFallbackActive = false) }
+            } else {
+                _uiState.update { it.copy(softwareFallbackActive = true) }
             }
         }
     }
@@ -1399,6 +2050,7 @@ class DesktopEditorController(
 
     fun dispose() {
         pausePlayback()
+        runCatching { mcpServer.stop() }
         mediaEngine.release()
         scope.cancel()
     }
