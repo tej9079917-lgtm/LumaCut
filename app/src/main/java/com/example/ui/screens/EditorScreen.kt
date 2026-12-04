@@ -103,6 +103,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -172,12 +173,15 @@ import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.FilterInspector
 import com.example.ui.components.FontLibraryInspector
 import com.example.ui.components.ImageOverlayInspector
+import com.example.ui.components.AdaptiveWideNleStudio
+import com.example.ui.components.CompactStudioTopBar
 import com.example.ui.components.KeyframeInspector
-import com.example.ui.components.KineMasterLandscapeWorkspace
 import com.example.ui.components.LowerThirdTemplatesInspector
 import com.example.ui.components.MaskAndTransformInspector
 import com.example.ui.components.MultilayerTimeline
 import com.example.ui.components.PreviewStage
+import com.example.ui.components.ToolDockCategory
+import com.example.ui.components.WorkspaceSplitDivider
 import com.example.ui.components.ProCameraModal
 import com.example.ui.components.RadialMenuTriggerButton
 import com.example.ui.components.RadialToolAction
@@ -260,6 +264,7 @@ fun EditorScreen(
     val installedPackIds by addOnPackManager.installedPackIds.collectAsStateWithLifecycle()
     val addOnStatusMessage by addOnPackManager.statusMessage.collectAsStateWithLifecycle()
     var workspaceLayout by remember { mutableStateOf(WorkspaceLayoutMode.BALANCED) }
+    var customMonitorRatio by remember { mutableFloatStateOf(0.48f) }
     var aiSetupSheetTab by remember { mutableStateOf<Int?>(null) }
     var showRenderQueueSheet by remember { mutableStateOf(false) }
     var showLocalTtsSheet by remember { mutableStateOf(false) }
@@ -512,12 +517,15 @@ fun EditorScreen(
                 .fillMaxSize()
                 .background(ObsidianBg)
         ) {
-            val isHorizontalKineMaster = maxWidth > maxHeight
+            val isWideAdaptiveStudio = maxWidth >= 720.dp || maxWidth > maxHeight
 
-            if (isHorizontalKineMaster) {
-                KineMasterLandscapeWorkspace(
+            if (isWideAdaptiveStudio) {
+                AdaptiveWideNleStudio(
                     state = state,
                     isTimelineExpanded = state.isTimelineExpanded,
+                    activeQueueCount = activeQueueCount,
+                    installedAddOnCount = installedPackIds.size,
+                    isMcpRunning = mcpStatus.isRunning,
                     onToggleTimelineExpanded = { viewModel.toggleTimelineExpanded() },
                     onSwitchToPortrait = { onToggleOrientation(false) },
                     onNavigateBack = {
@@ -525,11 +533,19 @@ fun EditorScreen(
                         viewModel.saveNow()
                         onNavigateBack()
                     },
+                    onEditTitle = { showRenameDialog = true },
+                    onToggleAspect = { viewModel.openInspector(InspectorTab.CANVAS) },
                     onUndo = { viewModel.undo() },
                     onRedo = { viewModel.redo() },
+                    onOpenHistory = { viewModel.openHistorySheet() },
                     onSplit = { viewModel.splitSelectedAtPlayhead() },
                     onDeleteSelected = { viewModel.deleteSelected() },
                     onTogglePlayPause = { viewModel.togglePlayPause() },
+                    onStepBack = { viewModel.stepFrame(-100L) },
+                    onStepForward = { viewModel.stepFrame(100L) },
+                    onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
+                    onToggleScopes = { viewModel.toggleVideoScopes() },
+                    onZoomChange = { viewModel.setTimelineZoom(it) },
                     onOpenExport = { viewModel.openExportSheet() },
                     onPickMainMedia = {
                         pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -547,8 +563,23 @@ fun EditorScreen(
                     onPickAudio = { pickAudioFile.launch(arrayOf("audio/*")) },
                     onToggleVoiceover = onToggleVoiceover,
                     onOpenCamera = { viewModel.openProCamera() },
+                    onOpenVisualFilterGallery = { showVisualFilterGallery = true },
+                    onOpenSmartTools = { showSmartToolsSheet = true },
+                    onOpenThumbnailDesigner = { showThumbnailDesigner = true },
+                    onOpenChapters = { showChapterMarkersSheet = true },
+                    onOpenBrandKit = { showBrandKitSheet = true },
+                    onOpenRenderQueue = { showRenderQueueSheet = true },
+                    onOpenYouTube = {
+                        youtubeUploadUri = null
+                        youtubeUploadTitle = state.projectTitle
+                        youtubeSheetTab = 0
+                    },
+                    onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
+                    onOpenAutomationConsole = { showAutomationConsole = true },
+                    onOpenStudioHelp = { showStudioHelpDirectory = true },
+                    onOpenSettings = onOpenSettings,
                     onSelectInspectorTab = { tab -> viewModel.openInspector(tab) },
-                    onReturnToWheel = { viewModel.closeInspector() },
+                    onCloseInspector = { viewModel.closeInspector() },
                     previewContent = { mod ->
                         PreviewStage(
                             aspectRatio = state.aspectRatio,
@@ -658,8 +689,8 @@ fun EditorScreen(
                         .fillMaxSize()
                         .background(ObsidianBg)
                 ) {
-                    // 1. Studio Top Bar (with 1-Tap Horizontal KineMaster Mode Switch)
-                    StudioTopBar(
+                    // 1. Decluttered Studio Top Bar with Studio Overflow Menu
+                    CompactStudioTopBar(
                         title = state.projectTitle,
                         aspectRatioLabel = state.aspectRatio.label,
                         canUndo = state.canUndo,
@@ -668,6 +699,10 @@ fun EditorScreen(
                         redoLabel = state.history.redoLabel,
                         historyCount = state.history.totalCount,
                         isImporting = state.isImporting,
+                        activeQueueCount = activeQueueCount,
+                        workspaceLayoutLabel = workspaceLayout.label,
+                        isMcpRunning = mcpStatus.isRunning,
+                        installedAddOnCount = installedPackIds.size,
                         onBack = {
                             viewModel.pausePlayback()
                             viewModel.saveNow()
@@ -676,19 +711,23 @@ fun EditorScreen(
                         onEditTitle = { showRenameDialog = true },
                         onToggleAspect = { viewModel.openInspector(InspectorTab.CANVAS) },
                         onSwitchToLandscape = { onToggleOrientation(true) },
+                        onCycleWorkspaceLayout = {
+                            workspaceLayout = workspaceLayout.next()
+                            customMonitorRatio = when (workspaceLayout) {
+                                WorkspaceLayoutMode.BALANCED -> 0.48f
+                                WorkspaceLayoutMode.MONITOR_FOCUS -> 0.62f
+                                WorkspaceLayoutMode.TIMELINE_FOCUS -> 0.34f
+                                WorkspaceLayoutMode.TIMELINE_TOP -> 0.46f
+                            }
+                        },
                         onOpenProCamera = { viewModel.openProCamera() },
-                        activeQueueCount = activeQueueCount,
                         onOpenRenderQueue = { showRenderQueueSheet = true },
                         onOpenYouTube = {
                             youtubeUploadUri = null
                             youtubeUploadTitle = state.projectTitle
                             youtubeSheetTab = 0
                         },
-                        workspaceLayoutLabel = workspaceLayout.label,
-                        onCycleWorkspaceLayout = { workspaceLayout = workspaceLayout.next() },
-                        isMcpRunning = mcpStatus.isRunning,
                         onOpenAutomationConsole = { showAutomationConsole = true },
-                        installedAddOnCount = installedPackIds.size,
                         onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
                         onOpenStudioHelp = { showStudioHelpDirectory = true },
                         onOpenSettings = onOpenSettings,
@@ -698,18 +737,17 @@ fun EditorScreen(
                         onExport = { viewModel.openExportSheet() }
                     )
 
-                    // 2. Customizable Vertical Workspace (Swappable & Resizable Monitor / Multi-Track Timeline)
-                    val monitorWeight = when (workspaceLayout) {
-                        WorkspaceLayoutMode.BALANCED -> if (state.activeInspector == InspectorTab.NONE) 0.48f else 0.36f
-                        WorkspaceLayoutMode.MONITOR_FOCUS -> if (state.activeInspector == InspectorTab.NONE) 0.62f else 0.44f
-                        WorkspaceLayoutMode.TIMELINE_FOCUS -> if (state.activeInspector == InspectorTab.NONE) 0.32f else 0.26f
-                        WorkspaceLayoutMode.TIMELINE_TOP -> if (state.activeInspector == InspectorTab.NONE) 0.46f else 0.34f
+                    // 2. Resizable Adaptive Vertical Workspace
+                    val clampedRatio = customMonitorRatio.coerceIn(0.28f, 0.68f)
+                    val monitorWeight = if (state.activeInspector == InspectorTab.NONE) {
+                        clampedRatio
+                    } else {
+                        (clampedRatio * 0.72f).coerceIn(0.24f, 0.46f)
                     }
-                    val timelineWeight = when (workspaceLayout) {
-                        WorkspaceLayoutMode.BALANCED -> if (state.activeInspector == InspectorTab.NONE) 0.52f else 0.34f
-                        WorkspaceLayoutMode.MONITOR_FOCUS -> if (state.activeInspector == InspectorTab.NONE) 0.38f else 0.28f
-                        WorkspaceLayoutMode.TIMELINE_FOCUS -> if (state.activeInspector == InspectorTab.NONE) 0.68f else 0.46f
-                        WorkspaceLayoutMode.TIMELINE_TOP -> if (state.activeInspector == InspectorTab.NONE) 0.54f else 0.36f
+                    val timelineWeight = if (state.activeInspector == InspectorTab.NONE) {
+                        (1f - clampedRatio).coerceIn(0.32f, 0.72f)
+                    } else {
+                        ((1f - clampedRatio) * 0.72f).coerceIn(0.26f, 0.48f)
                     }
 
                     Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -824,6 +862,23 @@ fun EditorScreen(
                                 }
                             }
                         }
+
+                        WorkspaceSplitDivider(
+                            currentPresetLabel = workspaceLayout.label,
+                            onDragDeltaRatio = { delta ->
+                                val signedDelta = if (workspaceLayout == WorkspaceLayoutMode.TIMELINE_TOP) -delta else delta
+                                customMonitorRatio = (customMonitorRatio + signedDelta).coerceIn(0.28f, 0.68f)
+                            },
+                            onCyclePreset = {
+                                workspaceLayout = workspaceLayout.next()
+                                customMonitorRatio = when (workspaceLayout) {
+                                    WorkspaceLayoutMode.BALANCED -> 0.48f
+                                    WorkspaceLayoutMode.MONITOR_FOCUS -> 0.62f
+                                    WorkspaceLayoutMode.TIMELINE_FOCUS -> 0.34f
+                                    WorkspaceLayoutMode.TIMELINE_TOP -> 0.46f
+                                }
+                            }
+                        )
 
                         TransportControlBar(
                             playheadMs = state.playheadMs,
@@ -1383,252 +1438,6 @@ fun EditorScreen(
     }
 }
 
-@Composable
-private fun StudioTopBar(
-    title: String,
-    aspectRatioLabel: String,
-    canUndo: Boolean,
-    canRedo: Boolean,
-    undoLabel: String?,
-    redoLabel: String?,
-    historyCount: Int,
-    isImporting: Boolean,
-    onBack: () -> Unit,
-    onEditTitle: () -> Unit,
-    onToggleAspect: () -> Unit,
-    onSwitchToLandscape: () -> Unit,
-    onOpenProCamera: () -> Unit,
-    activeQueueCount: Int = 0,
-    onOpenRenderQueue: () -> Unit = {},
-    onOpenYouTube: () -> Unit = {},
-    workspaceLayoutLabel: String = "Balanced",
-    onCycleWorkspaceLayout: () -> Unit = {},
-    isMcpRunning: Boolean = false,
-    onOpenAutomationConsole: () -> Unit = {},
-    installedAddOnCount: Int = 0,
-    onOpenAddOnStore: () -> Unit = {},
-    onOpenStudioHelp: () -> Unit = {},
-    onOpenSettings: () -> Unit = {},
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onExport: () -> Unit
-) {
-    Surface(color = StudioSlate) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(54.dp)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(44.dp).testTag("editor_back_button")
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to projects", tint = ChalkWhite)
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(6.dp))
-                    .clickable { onEditTitle() }
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = ChalkWhite,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (isImporting) {
-                CircularProgressIndicator(
-                    color = CinemaAmber,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-            }
-
-            IconButton(
-                onClick = onSwitchToLandscape,
-                modifier = Modifier.size(34.dp).testTag("btn_toggle_orientation")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ScreenRotation,
-                    contentDescription = "Switch to Horizontal KineMaster Mode",
-                    tint = CinemaAmber,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenYouTube,
-                modifier = Modifier.size(34.dp).testTag("youtube_studio_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.PlayCircle,
-                    contentDescription = "YouTube Import and Export",
-                    tint = ErrorCrimson,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onCycleWorkspaceLayout,
-                modifier = Modifier.size(34.dp).testTag("workspace_layout_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.DashboardCustomize,
-                    contentDescription = "Cycle workspace layout ($workspaceLayoutLabel)",
-                    tint = SilverMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenAutomationConsole,
-                modifier = Modifier.size(34.dp).testTag("mcp_console_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Terminal,
-                    contentDescription = "MCP and JSON-RPC Automation Console",
-                    tint = if (isMcpRunning) TrackOverlayEmerald else SilverMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenAddOnStore,
-                modifier = Modifier.size(34.dp).testTag("addons_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Extension,
-                    contentDescription = "Downloadable Add-On Packs ($installedAddOnCount installed)",
-                    tint = if (installedAddOnCount > 0) CinemaAmber else SilverMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenStudioHelp,
-                modifier = Modifier.size(34.dp).testTag("studio_help_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.HelpOutline,
-                    contentDescription = "Feature Guide & Instructions",
-                    tint = TrackOverlayEmerald,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.size(34.dp).testTag("editor_settings_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "Studio Settings & Language Management",
-                    tint = SilverMuted,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenRenderQueue,
-                modifier = Modifier.size(34.dp).testTag("render_queue_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.QueuePlayNext,
-                    contentDescription = "Background Render Queue",
-                    tint = if (activeQueueCount > 0) TrackOverlayEmerald else SilverMuted,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            IconButton(
-                onClick = onOpenProCamera,
-                modifier = Modifier.size(34.dp).testTag("pro_camera_topbar_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.VideoCameraBack,
-                    contentDescription = "Open Pro Cinema Camera",
-                    tint = CinemaAmber,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(ActiveRail)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(7.dp))
-                    .clickable { onToggleAspect() }
-                    .padding(horizontal = 6.dp, vertical = 5.dp)
-                    .testTag("aspect_ratio_pill")
-            ) {
-                Text(text = aspectRatioLabel, style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
-            }
-
-            IconButton(
-                onClick = onUndo,
-                enabled = canUndo,
-                modifier = Modifier.size(36.dp).testTag("undo_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Undo,
-                    contentDescription = undoLabel?.let { "Undo $it" } ?: "Undo",
-                    tint = if (canUndo) ChalkWhite else SlateDim,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            IconButton(
-                onClick = onRedo,
-                enabled = canRedo,
-                modifier = Modifier.size(36.dp).testTag("redo_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Redo,
-                    contentDescription = redoLabel?.let { "Redo $it" } ?: "Redo",
-                    tint = if (canRedo) ChalkWhite else SlateDim,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            IconButton(
-                onClick = onOpenHistory,
-                modifier = Modifier.size(36.dp).testTag("history_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.History,
-                    contentDescription = "Open edit history",
-                    tint = if (historyCount > 0) CinemaAmber else SilverMuted,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-            Button(
-                onClick = onExport,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = CinemaAmber,
-                    contentColor = OnAmber
-                ),
-                shape = RoundedCornerShape(10.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp).testTag("export_button")
-            ) {
-                Icon(Icons.Default.Publish, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Export", style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    }
-}
 
 @Composable
 private fun TransportControlBar(
@@ -2219,255 +2028,324 @@ private fun ContextualToolRail(
     onOpenStudioHelp: () -> Unit = {},
     onClearSelection: () -> Unit
 ) {
+    var activeCategory by remember { mutableStateOf(ToolDockCategory.MEDIA) }
+    val isIdle = state.selection is SelectedItem.None || state.selection is SelectedItem.TransitionItem
+
     Surface(color = StudioSlate) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
-            when (val sel = state.selection) {
-                is SelectedItem.None, is SelectedItem.TransitionItem -> {
-                    ToolRailButton(
-                        icon = Icons.Default.AutoAwesome,
-                        label = "Smart AI",
-                        tint = CinemaAmber,
-                        onClick = onOpenSmartTools,
-                        testTag = "tool_smart_edit_studio"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.PhotoLibrary,
-                        label = "Filter Lab",
-                        tint = TrackOverlayEmerald,
-                        onClick = onOpenVisualFilterGallery,
-                        testTag = "tool_visual_filter_gallery"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AutoAwesome,
-                        label = "AI Studio",
-                        tint = CinemaAmber,
-                        isActive = state.activeInspector == InspectorTab.AI_STUDIO,
-                        onClick = { onOpenInspector(InspectorTab.AI_STUDIO) },
-                        testTag = "tool_ai_studio"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Brush,
-                        label = "Doodle",
-                        tint = TrackAudioRose,
-                        isActive = state.activeInspector == InspectorTab.DOODLE,
-                        onClick = { onOpenInspector(InspectorTab.DOODLE) },
-                        testTag = "tool_doodle"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Wallpaper,
-                        label = "Cover",
-                        tint = CinemaAmber,
-                        onClick = onOpenThumbnailDesigner,
-                        testTag = "tool_thumbnail_designer"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Bookmark,
-                        label = "Chapters",
-                        tint = TrackVideoBlue,
-                        onClick = onOpenChapters,
-                        testTag = "tool_chapter_markers"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Verified,
-                        label = "Brand Kit",
-                        tint = TrackOverlayEmerald,
-                        onClick = onOpenBrandKit,
-                        testTag = "tool_brand_kit"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.VideoCameraBack,
-                        label = "Pro Cam",
-                        tint = CinemaAmber,
-                        onClick = onOpenProCamera,
-                        testTag = "tool_pro_camera"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.VideoLibrary,
-                        label = "+Video",
-                        tint = TrackVideoBlue,
-                        onClick = onImportVideo,
-                        testTag = "tool_import_video"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AddPhotoAlternate,
-                        label = "+Photo",
-                        tint = TrackVideoBlue,
-                        onClick = onImportPhoto,
-                        testTag = "tool_import_photo"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Subtitles,
-                        label = "Auto CC",
-                        tint = CinemaAmber,
-                        isActive = state.activeInspector == InspectorTab.CAPTIONS,
-                        onClick = { onOpenInspector(InspectorTab.CAPTIONS) },
-                        testTag = "tool_captions"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.BlurOn,
-                        label = "FX Studio",
-                        tint = TrackFxViolet,
-                        isActive = state.activeInspector == InspectorTab.VISUAL_FX,
-                        onClick = { onOpenInspector(InspectorTab.VISUAL_FX) },
-                        testTag = "tool_visual_fx"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Transform,
-                        label = "Transform",
-                        tint = CinemaAmber,
-                        isActive = state.activeInspector == InspectorTab.TRANSFORM_CROP,
-                        onClick = { onOpenInspector(InspectorTab.TRANSFORM_CROP) },
-                        testTag = "tool_transform_crop"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AutoFixHigh,
-                        label = "Cutout",
-                        tint = TrackOverlayEmerald,
-                        isActive = state.activeInspector == InspectorTab.CUTOUT,
-                        onClick = { onOpenInspector(InspectorTab.CUTOUT) },
-                        testTag = "tool_cutout"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Style,
-                        label = "Templates",
-                        tint = TrackOverlayEmerald,
-                        isActive = state.activeInspector == InspectorTab.TEMPLATES,
-                        onClick = { onOpenInspector(InspectorTab.TEMPLATES) },
-                        testTag = "tool_templates"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Crop,
-                        label = "Mask",
-                        tint = TrackVideoBlue,
-                        isActive = state.activeInspector == InspectorTab.MASK,
-                        onClick = { onOpenInspector(InspectorTab.MASK) },
-                        testTag = "tool_mask"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AutoFixHigh,
-                        label = "Vid Layer",
-                        tint = TrackOverlayEmerald,
-                        onClick = onImportOverlayVideo,
-                        testTag = "tool_add_video_overlay"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Layers,
-                        label = "PNG Layer",
-                        tint = TrackOverlayEmerald,
-                        onClick = onImportOverlayPhoto,
-                        testTag = "tool_add_image_overlay"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.TextFields,
-                        label = "Text",
-                        tint = CinemaAmber,
-                        onClick = onAddText,
-                        testTag = "tool_add_text"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.LibraryMusic,
-                        label = "Audio",
-                        tint = TrackAudioRose,
-                        onClick = onImportAudio,
-                        testTag = "tool_import_audio"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.GraphicEq,
-                        label = "Voice/Mix",
-                        tint = TrackAudioRose,
-                        isActive = state.activeInspector == InspectorTab.AUDIO,
-                        onClick = { onOpenInspector(InspectorTab.AUDIO) },
-                        testTag = "tool_audio_mixer"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.RecordVoiceOver,
-                        label = "AI Voice",
-                        tint = TrackOverlayEmerald,
-                        onClick = onOpenLocalTts,
-                        testTag = "tool_local_tts_voice"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Terminal,
-                        label = "MCP/RPC",
-                        tint = CinemaAmber,
-                        onClick = onOpenAutomationConsole,
-                        testTag = "tool_automation_mcp"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Compare,
-                        label = "Transitions",
-                        tint = CinemaAmber,
-                        isActive = state.activeInspector == InspectorTab.TRANSITION,
-                        onClick = onOpenTransitions,
-                        testTag = "tool_transitions"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Animation,
-                        label = "Motion",
-                        tint = TrackOverlayEmerald,
-                        isActive = state.activeInspector == InspectorTab.KEYFRAMES,
-                        onClick = { onOpenInspector(InspectorTab.KEYFRAMES) },
-                        testTag = "tool_keyframes"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Speed,
-                        label = "Speed",
-                        tint = TrackAudioRose,
-                        isActive = state.activeInspector == InspectorTab.SPEED,
-                        onClick = { onOpenInspector(InspectorTab.SPEED) },
-                        testTag = "tool_speed"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AutoAwesome,
-                        label = "Filters",
-                        isActive = state.activeInspector == InspectorTab.FILTERS,
-                        onClick = { onOpenInspector(InspectorTab.FILTERS) },
-                        testTag = "tool_filters"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Tune,
-                        label = "Color",
-                        isActive = state.activeInspector == InspectorTab.ADJUST,
-                        onClick = { onOpenInspector(InspectorTab.ADJUST) },
-                        testTag = "tool_adjust"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.FontDownload,
-                        label = "Fonts",
-                        isActive = state.activeInspector == InspectorTab.FONTS,
-                        onClick = { onOpenInspector(InspectorTab.FONTS) },
-                        testTag = "tool_fonts"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.Extension,
-                        label = "Add-Ons",
-                        tint = CinemaAmber,
-                        onClick = onOpenAddOnStore,
-                        testTag = "tool_addons_store"
-                    )
-                    ToolRailButton(
-                        icon = Icons.AutoMirrored.Filled.HelpOutline,
-                        label = "Guide ?",
-                        tint = TrackOverlayEmerald,
-                        onClick = onOpenStudioHelp,
-                        testTag = "tool_studio_guide"
-                    )
-                    ToolRailButton(
-                        icon = Icons.Default.AspectRatio,
-                        label = "Canvas",
-                        isActive = state.activeInspector == InspectorTab.CANVAS,
-                        onClick = { onOpenInspector(InspectorTab.CANVAS) },
-                        testTag = "tool_canvas"
-                    )
+            if (isIdle) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(InspectorCharcoal)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ToolDockCategory.entries.forEach { category ->
+                        val selected = category == activeCategory
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (selected) AmberContainer else ActiveRail)
+                                .border(
+                                    1.dp,
+                                    if (selected) CinemaAmber else BorderHairline,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { activeCategory = category }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .testTag("dock_category_${category.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = category.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) CinemaAmber else SilverMuted
+                            )
+                        }
+                    }
                 }
+                HorizontalDivider(color = BorderHairline, thickness = 0.5.dp)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (val sel = state.selection) {
+                    is SelectedItem.None, is SelectedItem.TransitionItem -> {
+                        when (activeCategory) {
+                            ToolDockCategory.MEDIA -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.VideoLibrary,
+                                    label = "+Video",
+                                    tint = TrackVideoBlue,
+                                    onClick = onImportVideo,
+                                    testTag = "tool_import_video"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AddPhotoAlternate,
+                                    label = "+Photo",
+                                    tint = TrackVideoBlue,
+                                    onClick = onImportPhoto,
+                                    testTag = "tool_import_photo"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AutoFixHigh,
+                                    label = "Vid Layer",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onImportOverlayVideo,
+                                    testTag = "tool_add_video_overlay"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Layers,
+                                    label = "PNG Layer",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onImportOverlayPhoto,
+                                    testTag = "tool_add_image_overlay"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.VideoCameraBack,
+                                    label = "Pro Cam",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenProCamera,
+                                    testTag = "tool_pro_camera"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AspectRatio,
+                                    label = "Canvas",
+                                    isActive = state.activeInspector == InspectorTab.CANVAS,
+                                    onClick = { onOpenInspector(InspectorTab.CANVAS) },
+                                    testTag = "tool_canvas"
+                                )
+                            }
+
+                            ToolDockCategory.EDIT -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.Transform,
+                                    label = "Transform",
+                                    tint = CinemaAmber,
+                                    isActive = state.activeInspector == InspectorTab.TRANSFORM_CROP,
+                                    onClick = { onOpenInspector(InspectorTab.TRANSFORM_CROP) },
+                                    testTag = "tool_transform_crop"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Speed,
+                                    label = "Speed",
+                                    tint = TrackAudioRose,
+                                    isActive = state.activeInspector == InspectorTab.SPEED,
+                                    onClick = { onOpenInspector(InspectorTab.SPEED) },
+                                    testTag = "tool_speed"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Animation,
+                                    label = "Motion",
+                                    tint = TrackOverlayEmerald,
+                                    isActive = state.activeInspector == InspectorTab.KEYFRAMES,
+                                    onClick = { onOpenInspector(InspectorTab.KEYFRAMES) },
+                                    testTag = "tool_keyframes"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Compare,
+                                    label = "Transitions",
+                                    tint = CinemaAmber,
+                                    isActive = state.activeInspector == InspectorTab.TRANSITION,
+                                    onClick = onOpenTransitions,
+                                    testTag = "tool_transitions"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Crop,
+                                    label = "Mask",
+                                    tint = TrackVideoBlue,
+                                    isActive = state.activeInspector == InspectorTab.MASK,
+                                    onClick = { onOpenInspector(InspectorTab.MASK) },
+                                    testTag = "tool_mask"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AcUnit,
+                                    label = "Freeze",
+                                    tint = CinemaAmber,
+                                    onClick = onInsertFreezeFrame,
+                                    testTag = "tool_freeze_frame"
+                                )
+                            }
+
+                            ToolDockCategory.AUDIO -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.LibraryMusic,
+                                    label = "+Audio",
+                                    tint = TrackAudioRose,
+                                    onClick = onImportAudio,
+                                    testTag = "tool_import_audio"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.GraphicEq,
+                                    label = "Voice/Mix",
+                                    tint = TrackAudioRose,
+                                    isActive = state.activeInspector == InspectorTab.AUDIO,
+                                    onClick = { onOpenInspector(InspectorTab.AUDIO) },
+                                    testTag = "tool_audio_mixer"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.RecordVoiceOver,
+                                    label = "AI Voice",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onOpenLocalTts,
+                                    testTag = "tool_local_tts_voice"
+                                )
+                            }
+
+                            ToolDockCategory.COLOR_FX -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.PhotoLibrary,
+                                    label = "Filter Lab",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onOpenVisualFilterGallery,
+                                    testTag = "tool_visual_filter_gallery"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AutoAwesome,
+                                    label = "Filters",
+                                    isActive = state.activeInspector == InspectorTab.FILTERS,
+                                    onClick = { onOpenInspector(InspectorTab.FILTERS) },
+                                    testTag = "tool_filters"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Tune,
+                                    label = "Color",
+                                    isActive = state.activeInspector == InspectorTab.ADJUST,
+                                    onClick = { onOpenInspector(InspectorTab.ADJUST) },
+                                    testTag = "tool_adjust"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.BlurOn,
+                                    label = "FX Studio",
+                                    tint = TrackFxViolet,
+                                    isActive = state.activeInspector == InspectorTab.VISUAL_FX,
+                                    onClick = { onOpenInspector(InspectorTab.VISUAL_FX) },
+                                    testTag = "tool_visual_fx"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AutoFixHigh,
+                                    label = "Cutout",
+                                    tint = TrackOverlayEmerald,
+                                    isActive = state.activeInspector == InspectorTab.CUTOUT,
+                                    onClick = { onOpenInspector(InspectorTab.CUTOUT) },
+                                    testTag = "tool_cutout"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Brush,
+                                    label = "Doodle",
+                                    tint = TrackAudioRose,
+                                    isActive = state.activeInspector == InspectorTab.DOODLE,
+                                    onClick = { onOpenInspector(InspectorTab.DOODLE) },
+                                    testTag = "tool_doodle"
+                                )
+                            }
+
+                            ToolDockCategory.TEXT_AI -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.TextFields,
+                                    label = "Text",
+                                    tint = CinemaAmber,
+                                    onClick = onAddText,
+                                    testTag = "tool_add_text"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Subtitles,
+                                    label = "Auto CC",
+                                    tint = CinemaAmber,
+                                    isActive = state.activeInspector == InspectorTab.CAPTIONS,
+                                    onClick = { onOpenInspector(InspectorTab.CAPTIONS) },
+                                    testTag = "tool_captions"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Style,
+                                    label = "Templates",
+                                    tint = TrackOverlayEmerald,
+                                    isActive = state.activeInspector == InspectorTab.TEMPLATES,
+                                    onClick = { onOpenInspector(InspectorTab.TEMPLATES) },
+                                    testTag = "tool_templates"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.FontDownload,
+                                    label = "Fonts",
+                                    isActive = state.activeInspector == InspectorTab.FONTS,
+                                    onClick = { onOpenInspector(InspectorTab.FONTS) },
+                                    testTag = "tool_fonts"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AutoAwesome,
+                                    label = "Smart AI",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenSmartTools,
+                                    testTag = "tool_smart_edit_studio"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.AutoAwesome,
+                                    label = "AI Studio",
+                                    tint = CinemaAmber,
+                                    isActive = state.activeInspector == InspectorTab.AI_STUDIO,
+                                    onClick = { onOpenInspector(InspectorTab.AI_STUDIO) },
+                                    testTag = "tool_ai_studio"
+                                )
+                            }
+
+                            ToolDockCategory.STUDIO -> {
+                                ToolRailButton(
+                                    icon = Icons.Default.Wallpaper,
+                                    label = "Cover",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenThumbnailDesigner,
+                                    testTag = "tool_thumbnail_designer"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Bookmark,
+                                    label = "Chapters",
+                                    tint = TrackVideoBlue,
+                                    onClick = onOpenChapters,
+                                    testTag = "tool_chapter_markers"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Verified,
+                                    label = "Brand Kit",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onOpenBrandKit,
+                                    testTag = "tool_brand_kit"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Extension,
+                                    label = "Add-Ons",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenAddOnStore,
+                                    testTag = "tool_addons_store"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Terminal,
+                                    label = "MCP/RPC",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenAutomationConsole,
+                                    testTag = "tool_automation_mcp"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.AutoMirrored.Filled.HelpOutline,
+                                    label = "Guide ?",
+                                    tint = TrackOverlayEmerald,
+                                    onClick = onOpenStudioHelp,
+                                    testTag = "tool_studio_guide"
+                                )
+                            }
+                        }
+                    }
 
                 is SelectedItem.MainClipItem -> {
                     ToolRailButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Done", onClick = onClearSelection)
@@ -2585,6 +2463,7 @@ private fun ContextualToolRail(
                     ToolRailButton(icon = Icons.Default.ContentCopy, label = "Copy", onClick = onDuplicate, testTag = "fx_duplicate_button")
                     ToolRailButton(icon = Icons.Default.DeleteOutline, label = "Delete", tint = ErrorCrimson, onClick = onDelete, testTag = "fx_delete_button")
                 }
+            }
             }
         }
     }

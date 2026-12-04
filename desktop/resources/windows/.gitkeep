@@ -1,0 +1,1 @@
+# CI places Windows ffmpeg.exe and ffprobe.exe here before jpackage builds LumaCut-Windows-Setup.exe and LumaCut-Windows-Portable.zip.

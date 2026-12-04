@@ -25,3 +25,5 @@ dependencyResolutionManagement {
 rootProject.name = "LumaCut"
 
 include(":app")
+include(":shared")
+include(":desktop")

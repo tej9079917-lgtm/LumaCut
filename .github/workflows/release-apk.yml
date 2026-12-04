@@ -1,4 +1,4 @@
-name: Build & Release LumaCut APK
+name: Build & Release LumaCut (Android APK + Windows EXE)
 
 on:
   push:
@@ -8,9 +8,11 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
-    name: Build APK & Publish GitHub Release
+  build-android:
+    name: Build Android APK
     runs-on: ubuntu-latest
+    outputs:
+      build_type: ${{ steps.build_apk.outputs.build_type }}
 
     steps:
       - name: Checkout repository
@@ -90,31 +92,137 @@ jobs:
           fi
           ls -lh dist/LumaCut.apk
 
-      - name: Upload APK workflow artifact
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: LumaCut-APK
           path: dist/LumaCut.apk
 
-      - name: Publish APK to GitHub Releases
+  build-windows:
+    name: Build Windows Installer (.exe) & Portable (.zip)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Bundle Windows FFmpeg & FFprobe into desktop resources
+        shell: pwsh
+        run: |
+          $resDir = "desktop/resources/windows"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          try {
+            $zipPath = "$env:TEMP\ffmpeg-essentials.zip"
+            $extractDir = "$env:TEMP\ffmpeg-extracted"
+            Write-Host "Downloading static Windows FFmpeg essentials..."
+            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath -TimeoutSec 120
+            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+            $ffprobeExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
+            if ($ffmpegExe) { Copy-Item $ffmpegExe.FullName -Destination "$resDir/ffmpeg.exe" -Force }
+            if ($ffprobeExe) { Copy-Item $ffprobeExe.FullName -Destination "$resDir/ffprobe.exe" -Force }
+            Write-Host "Bundled ffmpeg.exe and ffprobe.exe successfully."
+          } catch {
+            Write-Warning "Could not download FFmpeg essentials automatically ($($_.Exception.Message)); continuing without bundled FFmpeg."
+          }
+
+      - name: Run shared core unit tests
+        shell: pwsh
+        run: gradle :shared:test --no-daemon --no-configuration-cache
+
+      - name: Package Windows .exe installer and portable distributable
+        shell: pwsh
+        run: |
+          gradle :desktop:packageExe :desktop:createDistributable --no-daemon --no-configuration-cache
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          $exeFile = Get-ChildItem -Path "desktop/build/compose/binaries/main/exe" -Filter "*.exe" | Select-Object -First 1
+          if (-not $exeFile) {
+            throw "Expected Windows .exe installer was not produced."
+          }
+          Copy-Item $exeFile.FullName -Destination "dist/LumaCut-Windows-Setup.exe" -Force
+
+          $appImageDir = "desktop/build/compose/binaries/main/app/LumaCut"
+          if (-not (Test-Path $appImageDir)) {
+            throw "Expected Windows portable app image directory was not produced at $appImageDir."
+          }
+          Compress-Archive -Path "$appImageDir\*" -DestinationPath "dist/LumaCut-Windows-Portable.zip" -Force
+
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Upload Windows Release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: LumaCut-Windows
+          path: |
+            dist/LumaCut-Windows-Setup.exe
+            dist/LumaCut-Windows-Portable.zip
+
+  publish-release:
+    name: Publish Android & Windows Release to GitHub Releases
+    needs: [build-android, build-windows]
+    if: always() && (needs.build-android.result == 'success' || needs.build-windows.result == 'success')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Publish assets to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_BUILD_TYPE: ${{ needs.build-android.outputs.build_type }}
         run: |
+          ls -lh release-artifacts
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            TITLE="LumaCut ${TAG}"
+            TITLE="LumaCut ${TAG} (Android + Windows)"
           else
             TAG="latest"
-            TITLE="LumaCut Latest APK"
+            TITLE="LumaCut Latest Release (Android + Windows)"
           fi
 
-          NOTES="Download **LumaCut.apk** below to install on Android (Android 7.0+ / API 24+). Build type: ${{ steps.build_apk.outputs.build_type }}."
+          ASSETS=()
+          [ -f release-artifacts/LumaCut.apk ] && ASSETS+=("release-artifacts/LumaCut.apk")
+          [ -f release-artifacts/LumaCut-Windows-Setup.exe ] && ASSETS+=("release-artifacts/LumaCut-Windows-Setup.exe")
+          [ -f release-artifacts/LumaCut-Windows-Portable.zip ] && ASSETS+=("release-artifacts/LumaCut-Windows-Portable.zip")
+
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "No release assets were produced."
+            exit 1
+          fi
+
+          NOTES=$(cat <<EOF
+          ## LumaCut Studio Downloads
+
+          ### Windows (64-bit, Windows 10 / 11)
+          - **LumaCut-Windows-Setup.exe** — One-click Windows Installer (includes bundled runtime & FFmpeg, Start Menu & Desktop shortcuts).
+          - **LumaCut-Windows-Portable.zip** — Portable Windows bundle (extract and run **LumaCut.exe** with no installation required).
+
+          ### Android (Android 7.0+ / API 24+)
+          - **LumaCut.apk** — Android Studio app (${ANDROID_BUILD_TYPE:-Installable APK}).
+          EOF
+          )
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/LumaCut.apk --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create "$TAG" dist/LumaCut.apk \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --target "${GITHUB_SHA}" \
               --title "$TITLE" \
               --notes "$NOTES" \
