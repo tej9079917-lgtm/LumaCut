@@ -338,11 +338,13 @@ class Media3ExportEngine(private val context: Context) {
         val videoOverlaysDesc = timeline.overlays
             .filter { it.type == OverlayType.VIDEO && !it.videoUri.isNullOrBlank() }
             .sortedByDescending { it.zIndex }
-        val anyAudioSoloed = (!timeline.muteAllImportedVideos && timeline.mainClips.any {
-            it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted
-        }) || timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
+        val anyAudioSoloed = timeline.videoTrackSolo ||
+            timeline.audioTrackSolo ||
+            (!timeline.muteAllImportedVideos && timeline.mainClips.any {
+                it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted
+            }) || timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
         val hasAnyVideoWithAudio = !timeline.muteAllImportedVideos && timeline.mainClips.any {
-            it.mediaType == MainMediaType.VIDEO && !it.audio.isMuted && (!anyAudioSoloed || it.audio.isSolo)
+            it.mediaType == MainMediaType.VIDEO && !it.audio.isMuted && (!anyAudioSoloed || it.audio.isSolo || timeline.videoTrackSolo)
         }
 
         val mainEditedItems = ranges.mapIndexed { idx, range ->
@@ -523,7 +525,7 @@ class Media3ExportEngine(private val context: Context) {
             val clipAudioActive = clip.mediaType == MainMediaType.VIDEO &&
                 !timeline.muteAllImportedVideos &&
                 !clip.audio.isMuted &&
-                (!anyAudioSoloed || clip.audio.isSolo)
+                (!anyAudioSoloed || clip.audio.isSolo || timeline.videoTrackSolo)
             val audioProcessors = mutableListOf<AudioProcessor>()
             if (clipAudioActive) {
                 if (abs(clip.safeSpeed - 1f) > 0.01f || abs(clip.effectiveAudioPitch - 1f) > 0.01f) {
@@ -658,7 +660,7 @@ class Media3ExportEngine(private val context: Context) {
 
         // Additional Audio Tracks (respecting Solo & Mute + Fairlight 3-Band EQ + Voice DSP + Auto-Ducking)
         val activeAudioClips = timeline.audioClips
-            .filter { !it.audio.isMuted && it.audio.volume > 0.01f && (!anyAudioSoloed || it.audio.isSolo) }
+            .filter { !it.audio.isMuted && it.audio.volume > 0.01f && (!anyAudioSoloed || it.audio.isSolo || timeline.audioTrackSolo) }
             .sortedBy { it.startTimeMs }
 
         // Voice windows for Auto-Ducking: voiceover/speech tracks (non-ducked clips or explicit voice tracks)

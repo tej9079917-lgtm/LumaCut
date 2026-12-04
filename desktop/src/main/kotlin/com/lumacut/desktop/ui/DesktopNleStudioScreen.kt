@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -37,21 +39,29 @@ import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Publish
-import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.ZoomIn
@@ -62,35 +72,37 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumacut.desktop.state.DesktopEditorController
 import com.lumacut.desktop.state.DesktopEditorUiState
-import com.lumacut.desktop.state.DesktopExportState
 import com.lumacut.desktop.state.DesktopInspectorTab
 import com.lumacut.desktop.state.DesktopSelection
 import com.lumacut.desktop.theme.ActiveRail
@@ -109,8 +121,13 @@ import com.lumacut.desktop.theme.TrackAudioRose
 import com.lumacut.desktop.theme.TrackOverlayEmerald
 import com.lumacut.desktop.theme.TrackVideoBlue
 import com.lumacut.shared.SharedAspectRatio
+import com.lumacut.shared.SharedTextPosition
+import com.lumacut.shared.SharedTrackKind
+import com.lumacut.shared.formatFrameAccurateTimecode
 import com.lumacut.shared.formatSharedTimecode
+import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.roundToInt
 
 @Composable
 fun DesktopNleStudioScreen(
@@ -118,137 +135,154 @@ fun DesktopNleStudioScreen(
     onPickVideoFiles: () -> Unit,
     onPickAudioFiles: () -> Unit,
     onPickExportDestination: () -> Unit,
-    onRevealInExplorer: (File) -> Unit
+    onSaveProjectDialog: () -> Unit,
+    onOpenProjectDialog: () -> Unit,
+    onRevealInExplorer: (File) -> Unit,
+    onCopyToClipboard: (String, String) -> Unit
 ) {
     val state by controller.uiState.collectAsState()
-    var upperWorkspaceWeight by remember { mutableFloatStateOf(0.60f) }
+    var upperWorkspaceWeight by remember { mutableFloatStateOf(0.58f) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ObsidianBg)
-    ) {
-        // 1. Clean Top Studio Bar
-        DesktopTopBar(
-            state = state,
-            onCycleAspect = {
-                val all = SharedAspectRatio.entries
-                val next = all[(state.timeline.aspectRatio.ordinal + 1) % all.size]
-                controller.setAspectRatio(next)
-            },
-            onUndo = { controller.undo() },
-            onRedo = { controller.redo() },
-            onOpenHistory = { controller.selectInspector(DesktopInspectorTab.HISTORY) },
-            onToggleInspector = { controller.toggleInspectorVisibility() },
-            onExportClick = { controller.selectInspector(DesktopInspectorTab.EXPORT) }
-        )
-
-        HorizontalDivider(color = BorderHairline, thickness = 1.dp)
-
-        // 2. Main 3-Zone Studio Row: Left Tool Rail | Center Preview & Transport | Right Docked Side Inspector
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(upperWorkspaceWeight.coerceIn(0.38f, 0.75f))
-        ) {
-            // Left Compact Studio Tool Rail
-            DesktopLeftToolRail(
+    Box(modifier = Modifier.fillMaxSize().background(ObsidianBg)) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. Top Studio Bar
+            DesktopTopBar(
                 state = state,
-                onImportVideo = onPickVideoFiles,
-                onImportAudio = onPickAudioFiles,
-                onSelectTab = { controller.selectInspector(it) },
-                onSplit = { controller.splitAtPlayhead() },
-                onDelete = { controller.deleteSelected() }
+                onCycleAspect = {
+                    val all = SharedAspectRatio.entries
+                    controller.setAspectRatio(all[(state.timeline.aspectRatio.ordinal + 1) % all.size])
+                },
+                onSaveProject = onSaveProjectDialog,
+                onOpenProject = onOpenProjectDialog,
+                onUndo = { controller.undo() },
+                onRedo = { controller.redo() },
+                onOpenHistory = { controller.selectInspector(DesktopInspectorTab.HISTORY) },
+                onToggleShortcuts = { controller.toggleShortcutsCheatsheet() },
+                onToggleInspector = { controller.toggleInspectorVisibility() },
+                onExportClick = { controller.selectInspector(DesktopInspectorTab.EXPORT) }
             )
 
-            // Center Preview Monitor + Transport Bar
-            Column(
+            HorizontalDivider(color = BorderHairline, thickness = 1.dp)
+
+            // 2. Main 3-Zone Studio Row
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(ObsidianBg)
+                    .fillMaxWidth()
+                    .weight(upperWorkspaceWeight.coerceIn(0.36f, 0.74f))
             ) {
-                DesktopPreviewMonitor(
+                DesktopLeftToolRail(
                     state = state,
                     onImportVideo = onPickVideoFiles,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
-                )
-
-                DesktopTransportBar(
-                    state = state,
-                    onTogglePlay = { controller.togglePlayPause() },
-                    onStepBack = { controller.stepFrame(-100L) },
-                    onStepForward = { controller.stepFrame(100L) },
-                    onToggleMuteAll = { controller.toggleMuteAllImportedVideos() },
-                    onSplit = { controller.splitAtPlayhead() },
-                    onZoomChange = { controller.setTimelineZoom(it) }
-                )
-            }
-
-            // Right Collapsible Docked Side Inspector
-            AnimatedVisibility(
-                visible = state.isInspectorVisible,
-                enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(),
-                exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut()
-            ) {
-                DesktopDockedInspector(
-                    state = state,
-                    controller = controller,
                     onImportAudio = onPickAudioFiles,
-                    onPickExportDestination = onPickExportDestination,
-                    onRevealInExplorer = onRevealInExplorer
+                    onSelectTab = { controller.selectInspector(it) },
+                    onSplit = { controller.splitAtPlayhead() },
+                    onDuplicate = { controller.duplicateSelected() },
+                    onDelete = { controller.deleteSelected() }
+                )
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(ObsidianBg)
+                ) {
+                    DesktopPreviewMonitor(
+                        state = state,
+                        onImportVideo = onPickVideoFiles,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+
+                    DesktopTransportBar(
+                        state = state,
+                        onTogglePlay = { controller.togglePlayPause() },
+                        onShuttleReverse = { controller.shuttleReverse() },
+                        onShuttleForward = { controller.shuttleForward() },
+                        onToggleMuteAll = { controller.toggleMuteAllImportedVideos() },
+                        onToggleSnap = { controller.toggleMagneticSnap() },
+                        onSplit = { controller.splitAtPlayhead() },
+                        onZoomOut = { controller.zoomOut() },
+                        onZoomIn = { controller.zoomIn() },
+                        onZoomSlider = { controller.setZoomNormalizedSlider(it) },
+                        onFitTimeline = { controller.fitTimelineToView() }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = state.isInspectorVisible,
+                    enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(),
+                    exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut()
+                ) {
+                    DesktopDockedInspector(
+                        state = state,
+                        controller = controller,
+                        onImportAudio = onPickAudioFiles,
+                        onPickExportDestination = onPickExportDestination,
+                        onRevealInExplorer = onRevealInExplorer,
+                        onCopyToClipboard = onCopyToClipboard
+                    )
+                }
+            }
+
+            // 3. Resizable Split Divider + Status Strip
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .background(StudioSlate)
+                    .border(0.5.dp, BorderHairline)
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures { change, dragAmount ->
+                            change.consume()
+                            upperWorkspaceWeight = (upperWorkspaceWeight + dragAmount / 800f).coerceIn(0.36f, 0.74f)
+                        }
+                    }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "TIMELINE  •  ${state.timeline.videoClips.size}V  •  ${state.timeline.audioClips.size}A  •  ${state.timeline.textOverlays.size}T  •  Zoom ${state.zoomState.zoomPercent}% (${state.zoomState.modeLabel})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted
+                )
+                Box(
+                    modifier = Modifier
+                        .width(48.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(SilverMuted.copy(alpha = 0.5f))
+                )
+                Text(
+                    text = state.snapGuideLabel?.let { "Snapped: $it" }
+                        ?: state.statusBanner
+                        ?: "Space: Play  •  J/K/L: Shuttle  •  S: Split  •  Ctrl+Wheel: Zoom  •  ?: Shortcuts",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (state.statusBanner != null || state.snapGuideLabel != null) CinemaAmber else SlateDim,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        }
 
-        // 3. Draggable Split Divider
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(22.dp)
-                .background(StudioSlate)
-                .border(0.5.dp, BorderHairline)
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures { change, dragAmount ->
-                        change.consume()
-                        upperWorkspaceWeight = (upperWorkspaceWeight + dragAmount / 800f).coerceIn(0.38f, 0.75f)
-                    }
-                }
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "MULTILAYER TIMELINE  •  ${state.timeline.videoClips.size} Video  •  ${state.timeline.audioClips.size} Audio",
-                style = MaterialTheme.typography.labelSmall,
-                color = SilverMuted
-            )
-            Box(
+            // 4. Full-Width Bottom Multilayer Timeline (V1, A1, T1)
+            DesktopTimelineArea(
+                state = state,
+                onViewportWidthMeasured = { controller.updateViewportWidth(it) },
+                onSeek = { controller.scrubTo(it) },
+                onScaleZoom = { controller.scaleZoomBy(it) },
+                onSelectVideo = { controller.selectVideoClip(it) },
+                onSelectAudio = { controller.selectAudioClip(it) },
+                onSelectText = { controller.selectTextOverlay(it) },
+                onToggleTrackLock = { controller.toggleTrackLock(it) },
+                onToggleTrackSolo = { controller.toggleTrackSolo(it) },
                 modifier = Modifier
-                    .width(48.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(SilverMuted.copy(alpha = 0.5f))
-            )
-            Text(
-                text = state.statusBanner ?: "Space: Play/Pause  •  S: Split  •  M: Mute All  •  Ctrl+Z: Undo",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (state.statusBanner != null) CinemaAmber else SlateDim,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                    .fillMaxWidth()
+                    .weight((1f - upperWorkspaceWeight).coerceIn(0.26f, 0.64f))
             )
         }
 
-        // 4. Full-Width Bottom Multilayer Timeline
-        DesktopTimelineArea(
-            state = state,
-            onSeek = { controller.scrubTo(it) },
-            onSelectVideo = { controller.selectVideoClip(it) },
-            onSelectAudio = { controller.selectAudioClip(it) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight((1f - upperWorkspaceWeight).coerceIn(0.25f, 0.62f))
-        )
+        if (state.showShortcutsCheatsheet) {
+            ShortcutsCheatsheetModal(onDismiss = { controller.toggleShortcutsCheatsheet() })
+        }
     }
 }
 
@@ -256,9 +290,12 @@ fun DesktopNleStudioScreen(
 private fun DesktopTopBar(
     state: DesktopEditorUiState,
     onCycleAspect: () -> Unit,
+    onSaveProject: () -> Unit,
+    onOpenProject: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onOpenHistory: () -> Unit,
+    onToggleShortcuts: () -> Unit,
     onToggleInspector: () -> Unit,
     onExportClick: () -> Unit
 ) {
@@ -267,15 +304,11 @@ private fun DesktopTopBar(
             .fillMaxWidth()
             .height(52.dp)
             .background(StudioSlate)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Brand Badge
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 modifier = Modifier
                     .size(28.dp)
@@ -286,17 +319,8 @@ private fun DesktopTopBar(
                 Icon(Icons.Default.Movie, contentDescription = "LumaCut", tint = OnAmber, modifier = Modifier.size(18.dp))
             }
             Column {
-                Text(
-                    text = state.timeline.projectTitle,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = ChalkWhite,
-                    maxLines = 1
-                )
-                Text(
-                    text = "LumaCut Studio for Windows",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = SilverMuted
-                )
+                Text(state.timeline.projectTitle, style = MaterialTheme.typography.titleSmall, color = ChalkWhite, maxLines = 1)
+                Text("LumaCut Studio", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
             }
         }
 
@@ -306,13 +330,16 @@ private fun DesktopTopBar(
                 .background(ActiveRail)
                 .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
                 .clickable { onCycleAspect() }
-                .padding(horizontal = 9.dp, vertical = 4.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            Text(
-                text = "Canvas ${state.timeline.aspectRatio.label}",
-                style = MaterialTheme.typography.labelSmall,
-                color = CinemaAmber
-            )
+            Text(state.timeline.aspectRatio.label, style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+        }
+
+        IconButton(onClick = onSaveProject, modifier = Modifier.size(34.dp).testTag("desktop_save_project_btn")) {
+            Icon(Icons.Default.Save, contentDescription = "Save Project (.lumacut.json)", tint = ChalkWhite, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onOpenProject, modifier = Modifier.size(34.dp).testTag("desktop_open_project_btn")) {
+            Icon(Icons.Default.FolderOpen, contentDescription = "Open Project (.lumacut.json)", tint = ChalkWhite, modifier = Modifier.size(18.dp))
         }
 
         if (state.isImporting) {
@@ -321,16 +348,11 @@ private fun DesktopTopBar(
 
         Spacer(modifier = Modifier.weight(1f))
 
-        // FFmpeg Engine Pill
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
                 .background(if (state.ffmpegAvailability.isAvailable) TrackOverlayEmerald.copy(alpha = 0.16f) else ErrorCrimson.copy(alpha = 0.16f))
-                .border(
-                    1.dp,
-                    if (state.ffmpegAvailability.isAvailable) TrackOverlayEmerald else ErrorCrimson,
-                    RoundedCornerShape(6.dp)
-                )
+                .border(1.dp, if (state.ffmpegAvailability.isAvailable) TrackOverlayEmerald else ErrorCrimson, RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
             Text(
@@ -340,29 +362,17 @@ private fun DesktopTopBar(
             )
         }
 
-        IconButton(onClick = onUndo, enabled = state.canUndo, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.Undo,
-                contentDescription = "Undo",
-                tint = if (state.canUndo) ChalkWhite else SlateDim,
-                modifier = Modifier.size(19.dp)
-            )
+        IconButton(onClick = onUndo, enabled = state.canUndo, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = if (state.canUndo) ChalkWhite else SlateDim, modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = onRedo, enabled = state.canRedo, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.AutoMirrored.Filled.Redo,
-                contentDescription = "Redo",
-                tint = if (state.canRedo) ChalkWhite else SlateDim,
-                modifier = Modifier.size(19.dp)
-            )
+        IconButton(onClick = onRedo, enabled = state.canRedo, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = if (state.canRedo) ChalkWhite else SlateDim, modifier = Modifier.size(18.dp))
         }
-        IconButton(onClick = onOpenHistory, modifier = Modifier.size(36.dp)) {
-            Icon(
-                Icons.Default.History,
-                contentDescription = "History",
-                tint = if (state.history.isNotEmpty()) CinemaAmber else SilverMuted,
-                modifier = Modifier.size(19.dp)
-            )
+        IconButton(onClick = onOpenHistory, modifier = Modifier.size(34.dp)) {
+            Icon(Icons.Default.History, contentDescription = "History", tint = if (state.history.isNotEmpty()) CinemaAmber else SilverMuted, modifier = Modifier.size(18.dp))
+        }
+        IconButton(onClick = onToggleShortcuts, modifier = Modifier.size(34.dp).testTag("desktop_shortcuts_btn")) {
+            Icon(Icons.Default.Keyboard, contentDescription = "Keyboard Shortcuts", tint = if (state.showShortcutsCheatsheet) CinemaAmber else SilverMuted, modifier = Modifier.size(18.dp))
         }
 
         Row(
@@ -405,6 +415,7 @@ private fun DesktopLeftToolRail(
     onImportAudio: () -> Unit,
     onSelectTab: (DesktopInspectorTab) -> Unit,
     onSplit: () -> Unit,
+    onDuplicate: () -> Unit,
     onDelete: () -> Unit
 ) {
     Column(
@@ -416,38 +427,30 @@ private fun DesktopLeftToolRail(
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp, horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         RailToolTile("+ Video", Icons.Default.VideoLibrary, TrackVideoBlue, false, onImportVideo)
         RailToolTile("+ Audio", Icons.Default.LibraryMusic, TrackAudioRose, false, onImportAudio)
         HorizontalDivider(color = BorderHairline, modifier = Modifier.padding(vertical = 2.dp))
-        RailToolTile(
-            "Audio Mix",
-            Icons.Default.GraphicEq,
-            TrackAudioRose,
-            state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.AUDIO
-        ) { onSelectTab(DesktopInspectorTab.AUDIO) }
-        RailToolTile(
-            "Clip Edit",
-            Icons.Default.Tune,
-            CinemaAmber,
-            state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.CLIP
-        ) { onSelectTab(DesktopInspectorTab.CLIP) }
-        RailToolTile(
-            "History",
-            Icons.Default.History,
-            TrackOverlayEmerald,
-            state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.HISTORY
-        ) { onSelectTab(DesktopInspectorTab.HISTORY) }
-        RailToolTile(
-            "Export",
-            Icons.Default.Publish,
-            CinemaAmber,
-            state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.EXPORT
-        ) { onSelectTab(DesktopInspectorTab.EXPORT) }
+        RailToolTile("Clip", Icons.Default.Tune, CinemaAmber, state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.CLIP) {
+            onSelectTab(DesktopInspectorTab.CLIP)
+        }
+        RailToolTile("Audio", Icons.Default.GraphicEq, TrackAudioRose, state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.AUDIO) {
+            onSelectTab(DesktopInspectorTab.AUDIO)
+        }
+        RailToolTile("Color", Icons.Default.Palette, CinemaAmber, state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.COLOR) {
+            onSelectTab(DesktopInspectorTab.COLOR)
+        }
+        RailToolTile("Text", Icons.Default.TextFields, TrackOverlayEmerald, state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.TEXT) {
+            onSelectTab(DesktopInspectorTab.TEXT)
+        }
+        RailToolTile("Markers", Icons.Default.Bookmark, CinemaAmber, state.isInspectorVisible && state.activeInspector == DesktopInspectorTab.MARKERS) {
+            onSelectTab(DesktopInspectorTab.MARKERS)
+        }
         HorizontalDivider(color = BorderHairline, modifier = Modifier.padding(vertical = 2.dp))
         RailToolTile("Split", Icons.Default.ContentCut, CinemaAmber, false, onSplit)
         if (state.selection != DesktopSelection.None) {
+            RailToolTile("Copy", Icons.Default.ContentCopy, TrackOverlayEmerald, false, onDuplicate)
             RailToolTile("Delete", Icons.Default.DeleteOutline, ErrorCrimson, false, onDelete)
         }
     }
@@ -468,17 +471,12 @@ private fun RailToolTile(
             .background(if (isActive) AmberContainer else ActiveRail)
             .border(1.dp, if (isActive) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
             .clickable { onClick() }
-            .padding(vertical = 9.dp, horizontal = 4.dp),
+            .padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, contentDescription = label, tint = if (isActive) CinemaAmber else tint, modifier = Modifier.size(19.dp))
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (isActive) CinemaAmber else ChalkWhite,
-            maxLines = 1
-        )
+        Icon(icon, contentDescription = label, tint = if (isActive) CinemaAmber else tint, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = if (isActive) CinemaAmber else ChalkWhite, maxLines = 1)
     }
 }
 
@@ -491,7 +489,7 @@ private fun DesktopPreviewMonitor(
     Box(
         modifier = modifier
             .background(ObsidianBg)
-            .padding(16.dp),
+            .padding(14.dp),
         contentAlignment = Alignment.Center
     ) {
         Box(
@@ -510,9 +508,9 @@ private fun DesktopPreviewMonitor(
                     modifier = Modifier.padding(24.dp)
                 ) {
                     Icon(Icons.Default.VideoLibrary, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(40.dp))
-                    Text("Drop or Import Video Clips to Begin", style = MaterialTheme.typography.titleMedium, color = ChalkWhite)
+                    Text("Import Video Clips to Start Editing", style = MaterialTheme.typography.titleMedium, color = ChalkWhite)
                     Text(
-                        "Supports MP4, MOV, MKV, WEBM videos plus MP3/WAV/AAC audio tracks.",
+                        "Frame-accurate zoom, color grading, text overlays, chapters, J/K/L shuttle, and FFmpeg MP4 export.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SilverMuted
                     )
@@ -537,11 +535,55 @@ private fun DesktopPreviewMonitor(
                     Icon(Icons.Default.Movie, contentDescription = null, tint = SilverMuted, modifier = Modifier.size(34.dp))
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(activeClip?.displayName ?: "Preview Ready", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-                    Text(formatSharedTimecode(state.playheadMs), style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                    Text(formatFrameAccurateTimecode(state.playheadMs, state.exportFps), style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
                 }
             }
 
-            // Live Mute-All Badge in top-right corner of preview monitor
+            // Live Text Overlays rendered at playhead
+            val activeTitles = state.timeline.activeTextOverlaysAt(state.playheadMs)
+            activeTitles.forEach { overlay ->
+                val align = when (overlay.position) {
+                    SharedTextPosition.TOP -> Alignment.TopCenter
+                    SharedTextPosition.CENTER -> Alignment.Center
+                    SharedTextPosition.LOWER_THIRD -> Alignment.BottomCenter
+                }
+                Box(
+                    modifier = Modifier
+                        .align(align)
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color.Black.copy(alpha = 0.56f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = overlay.text,
+                        color = parseHexColor(overlay.colorHex),
+                        fontSize = (overlay.fontSizeSp * 0.45f).coerceIn(13f, 34f).sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Shuttle speed badge
+            if (state.isPlaying && state.shuttleRate != 1f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(CinemaAmber)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "SHUTTLE ${if (state.shuttleRate > 0) "+" else ""}${state.shuttleRate.roundToInt()}x",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = OnAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            // Live Mute-All Badge
             if (state.timeline.muteAllImportedVideos && state.timeline.videoClips.isNotEmpty()) {
                 Row(
                     modifier = Modifier
@@ -565,514 +607,130 @@ private fun DesktopPreviewMonitor(
 private fun DesktopTransportBar(
     state: DesktopEditorUiState,
     onTogglePlay: () -> Unit,
-    onStepBack: () -> Unit,
-    onStepForward: () -> Unit,
+    onShuttleReverse: () -> Unit,
+    onShuttleForward: () -> Unit,
     onToggleMuteAll: () -> Unit,
+    onToggleSnap: () -> Unit,
     onSplit: () -> Unit,
-    onZoomChange: (Float) -> Unit
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomSlider: (Float) -> Unit,
+    onFitTimeline: () -> Unit
 ) {
     val allMuted = state.timeline.muteAllImportedVideos
+    val snapOn = state.timeline.magneticSnapEnabled
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .height(48.dp)
             .background(InspectorCharcoal)
             .border(0.5.dp, BorderHairline)
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Frame-Accurate Timecode
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = formatSharedTimecode(state.playheadMs),
+                text = formatFrameAccurateTimecode(state.playheadMs, state.exportFps),
                 style = MaterialTheme.typography.titleSmall,
                 color = CinemaAmber
             )
             Text(
-                text = " / ${formatSharedTimecode(state.timeline.totalDurationMs)}",
+                text = " / ${formatFrameAccurateTimecode(state.timeline.totalDurationMs, state.exportFps)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = SilverMuted
             )
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            IconButton(onClick = onStepBack, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.FastRewind, contentDescription = "Step Back", tint = SilverMuted, modifier = Modifier.size(19.dp))
+        // J / K / L Shuttle + Play
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            IconButton(onClick = onShuttleReverse, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.FastRewind, contentDescription = "Shuttle Reverse (J)", tint = SilverMuted, modifier = Modifier.size(19.dp))
             }
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(CinemaAmber)
-                    .clickable { onTogglePlay() },
+                    .clickable { onTogglePlay() }
+                    .testTag("desktop_play_pause_btn"),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (state.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                     contentDescription = if (state.isPlaying) "Pause" else "Play",
                     tint = OnAmber,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(20.dp)
                 )
             }
-            IconButton(onClick = onStepForward, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.FastForward, contentDescription = "Step Forward", tint = SilverMuted, modifier = Modifier.size(19.dp))
+            IconButton(onClick = onShuttleForward, modifier = Modifier.size(34.dp)) {
+                Icon(Icons.Default.FastForward, contentDescription = "Shuttle Forward (L)", tint = SilverMuted, modifier = Modifier.size(19.dp))
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Prominent Mute All Clips Toggle
+        // Mute All + Snap + Split + Precision Horizontal Zoom Bar
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(if (allMuted) ErrorCrimson.copy(alpha = 0.22f) else ActiveRail)
-                    .border(1.dp, if (allMuted) ErrorCrimson else BorderHairline, RoundedCornerShape(8.dp))
+                    .border(1.dp, if (allMuted) ErrorCrimson else BorderHairline, RoundedCornerShape(7.dp))
                     .clickable { onToggleMuteAll() }
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .testTag("desktop_mute_all_btn"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     imageVector = if (allMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = "Mute All Imported Videos",
                     tint = if (allMuted) ErrorCrimson else SilverMuted,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
                 Text(
-                    text = if (allMuted) "All Clips Muted" else "Mute All Clips",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = if (allMuted) "Muted" else "Mute All",
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (allMuted) ErrorCrimson else ChalkWhite
                 )
             }
 
-            IconButton(onClick = onSplit, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Default.ContentCut, contentDescription = "Split at playhead", tint = CinemaAmber, modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = { onZoomChange(state.timelineZoom - 0.3f) }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out", tint = SilverMuted, modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = { onZoomChange(state.timelineZoom + 0.3f) }, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in", tint = SilverMuted, modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun DesktopDockedInspector(
-    state: DesktopEditorUiState,
-    controller: DesktopEditorController,
-    onImportAudio: () -> Unit,
-    onPickExportDestination: () -> Unit,
-    onRevealInExplorer: (File) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .width(320.dp)
-            .fillMaxHeight()
-            .background(InspectorCharcoal)
-            .border(0.5.dp, BorderHairline)
-    ) {
-        // Inspector Tab Bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(StudioSlate)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            DesktopInspectorTab.entries.forEach { tab ->
-                val selected = tab == state.activeInspector
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (selected) AmberContainer else ActiveRail)
-                        .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
-                        .clickable { controller.selectInspector(tab) }
-                        .padding(vertical = 6.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (selected) CinemaAmber else SilverMuted
-                    )
-                }
-            }
-        }
-        HorizontalDivider(color = BorderHairline)
-
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            when (state.activeInspector) {
-                DesktopInspectorTab.AUDIO -> AudioMixerDesktopPanel(state, controller, onImportAudio)
-                DesktopInspectorTab.CLIP -> ClipEditDesktopPanel(state, controller)
-                DesktopInspectorTab.HISTORY -> HistoryDesktopPanel(state, controller)
-                DesktopInspectorTab.EXPORT -> ExportDesktopPanel(state, controller, onPickExportDestination, onRevealInExplorer)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AudioMixerDesktopPanel(
-    state: DesktopEditorUiState,
-    controller: DesktopEditorController,
-    onImportAudio: () -> Unit
-) {
-    val allMuted = state.timeline.muteAllImportedVideos
-    // Master Mute All Clips Card
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (allMuted) ErrorCrimson.copy(alpha = 0.16f) else ActiveRail)
-            .border(1.dp, if (allMuted) ErrorCrimson else BorderHairline, RoundedCornerShape(10.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text("Mute All Clips", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-            Text(
-                text = if (allMuted) {
-                    "Silences all ${state.timeline.videoClips.size} video clips & future imports. ${state.timeline.audioClips.size} music track(s) stay active."
-                } else {
-                    "Globally mute imported video audio while keeping background music & voiceovers playing."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = SilverMuted
-            )
-        }
-        Switch(
-            checked = allMuted,
-            onCheckedChange = { controller.toggleMuteAllImportedVideos() },
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = ChalkWhite,
-                checkedTrackColor = ErrorCrimson,
-                uncheckedThumbColor = SilverMuted,
-                uncheckedTrackColor = StudioSlate
-            )
-        )
-    }
-
-    HorizontalDivider(color = BorderHairline)
-
-    val selectedAudio = state.selectedAudioClip
-    val selectedVideo = state.selectedVideoClip ?: state.timeline.videoClipAt(state.playheadMs)?.clip
-
-    if (selectedAudio != null) {
-        Text("Selected Music / Audio Track", style = MaterialTheme.typography.labelLarge, color = TrackAudioRose)
-        Text(selectedAudio.displayName, style = MaterialTheme.typography.bodyMedium, color = ChalkWhite)
-        Text("Volume: ${(selectedAudio.volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-        Slider(
-            value = selectedAudio.volume,
-            onValueChange = { controller.updateSelectedAudioClip(volume = it) },
-            valueRange = 0f..2f,
-            colors = SliderDefaults.colors(thumbColor = TrackAudioRose, activeTrackColor = TrackAudioRose)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Mute This Track", style = MaterialTheme.typography.bodyMedium, color = ChalkWhite)
-            Switch(
-                checked = selectedAudio.isMuted,
-                onCheckedChange = { controller.updateSelectedAudioClip(isMuted = it) }
-            )
-        }
-    } else if (selectedVideo != null) {
-        Text("Selected Video Clip Audio", style = MaterialTheme.typography.labelLarge, color = TrackVideoBlue)
-        Text(selectedVideo.displayName, style = MaterialTheme.typography.bodyMedium, color = ChalkWhite)
-        Text("Volume: ${(selectedVideo.volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-        Slider(
-            value = selectedVideo.volume,
-            onValueChange = { controller.updateSelectedVideoAudio(volume = it) },
-            valueRange = 0f..2f,
-            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Mute This Video Clip", style = MaterialTheme.typography.bodyMedium, color = ChalkWhite)
-            Switch(
-                checked = selectedVideo.isMuted || allMuted,
-                onCheckedChange = { controller.updateSelectedVideoAudio(isMuted = it) }
-            )
-        }
-    } else {
-        Text("Import a video clip or audio track to adjust per-clip volume.", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-    }
-
-    Spacer(modifier = Modifier.height(4.dp))
-    OutlinedButton(
-        onClick = onImportAudio,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(8.dp)
-    ) {
-        Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = TrackAudioRose, modifier = Modifier.size(16.dp))
-        Spacer(modifier = Modifier.width(6.dp))
-        Text("Add Background Music / Voiceover", color = ChalkWhite)
-    }
-}
-
-@Composable
-private fun ClipEditDesktopPanel(
-    state: DesktopEditorUiState,
-    controller: DesktopEditorController
-) {
-    val clip = state.selectedVideoClip ?: state.timeline.videoClipAt(state.playheadMs)?.clip
-    if (clip == null) {
-        Text("Select a video clip on the timeline to trim, adjust speed, split, or reorder.", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-        return
-    }
-
-    Text(clip.displayName, style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-    Text(
-        "${clip.width}x${clip.height}  •  Duration ${formatSharedTimecode(clip.durationMs)}",
-        style = MaterialTheme.typography.bodySmall,
-        color = SilverMuted
-    )
-
-    HorizontalDivider(color = BorderHairline)
-
-    Text("Trim In: ${formatSharedTimecode(clip.trimStartMs)}", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
-    Slider(
-        value = clip.trimStartMs.toFloat(),
-        onValueChange = { controller.trimSelectedVideo(it.toLong(), clip.trimEndMs) },
-        valueRange = 0f..(clip.trimEndMs - 200L).coerceAtLeast(100L).toFloat(),
-        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-    )
-
-    Text("Trim Out: ${formatSharedTimecode(clip.trimEndMs)}", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
-    Slider(
-        value = clip.trimEndMs.toFloat(),
-        onValueChange = { controller.trimSelectedVideo(clip.trimStartMs, it.toLong()) },
-        valueRange = (clip.trimStartMs + 200L).coerceAtMost(clip.sourceDurationMs).toFloat()..clip.sourceDurationMs.coerceAtLeast(250L).toFloat(),
-        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-    )
-
-    HorizontalDivider(color = BorderHairline)
-
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Icons.Default.Speed, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
-        Text("Playback Speed: ${String.format("%.2fx", clip.safeSpeed)}", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        listOf(0.5f, 1.0f, 1.5f, 2.0f).forEach { spd ->
-            val active = kotlin.math.abs(clip.safeSpeed - spd) < 0.05f
             Box(
                 modifier = Modifier
-                    .weight(1f)
                     .clip(RoundedCornerShape(7.dp))
-                    .background(if (active) AmberContainer else ActiveRail)
-                    .border(1.dp, if (active) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
-                    .clickable { controller.updateSelectedVideoSpeed(spd) }
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("${spd}x", style = MaterialTheme.typography.labelSmall, color = if (active) CinemaAmber else ChalkWhite)
-            }
-        }
-    }
-
-    HorizontalDivider(color = BorderHairline)
-
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        OutlinedButton(onClick = { controller.reorderSelectedVideo(moveLeft = true) }, modifier = Modifier.weight(1f)) {
-            Text("Move Left", color = ChalkWhite, style = MaterialTheme.typography.labelSmall)
-        }
-        OutlinedButton(onClick = { controller.reorderSelectedVideo(moveLeft = false) }, modifier = Modifier.weight(1f)) {
-            Text("Move Right", color = ChalkWhite, style = MaterialTheme.typography.labelSmall)
-        }
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        Button(
-            onClick = { controller.splitAtPlayhead() },
-            colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Split Clip", color = OnAmber, style = MaterialTheme.typography.labelMedium)
-        }
-        OutlinedButton(
-            onClick = { controller.deleteSelected() },
-            modifier = Modifier.weight(1f)
-        ) {
-            Text("Delete", color = ErrorCrimson, style = MaterialTheme.typography.labelMedium)
-        }
-    }
-}
-
-@Composable
-private fun HistoryDesktopPanel(
-    state: DesktopEditorUiState,
-    controller: DesktopEditorController
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        OutlinedButton(
-            onClick = { controller.undo() },
-            enabled = state.canUndo,
-            modifier = Modifier.weight(1f)
-        ) { Text("Undo", color = if (state.canUndo) ChalkWhite else SlateDim) }
-        OutlinedButton(
-            onClick = { controller.redo() },
-            enabled = state.canRedo,
-            modifier = Modifier.weight(1f)
-        ) { Text("Redo", color = if (state.canRedo) ChalkWhite else SlateDim) }
-    }
-
-    if (state.history.isEmpty()) {
-        Text("No edits recorded yet. Every import, split, trim, and mute toggle is tracked here.", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-    } else {
-        state.history.forEachIndexed { idx, entry ->
-            val isCurrent = idx == state.historyCursor
-            val isFuture = idx > state.historyCursor
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isCurrent) AmberContainer else ActiveRail)
-                    .border(1.dp, if (isCurrent) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
-                    .clickable { controller.jumpToHistory(idx) }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .background(if (snapOn) AmberContainer else ActiveRail)
+                    .border(1.dp, if (snapOn) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                    .clickable { onToggleSnap() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .testTag("desktop_snap_toggle_btn")
             ) {
                 Text(
-                    text = "${idx + 1}. ${entry.label}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = when {
-                        isCurrent -> CinemaAmber
-                        isFuture -> SlateDim
-                        else -> ChalkWhite
-                    }
+                    text = if (snapOn) "Snap ON" else "Snap",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (snapOn) CinemaAmber else SilverMuted
                 )
-                if (isCurrent) {
-                    Text("ACTIVE", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
-                }
             }
-        }
-    }
-}
 
-@Composable
-private fun ExportDesktopPanel(
-    state: DesktopEditorUiState,
-    controller: DesktopEditorController,
-    onPickExportDestination: () -> Unit,
-    onRevealInExplorer: (File) -> Unit
-) {
-    Text("Export MP4 (H.264 / AAC)", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-    Text(
-        "Canvas ${state.timeline.aspectRatio.label}  •  Duration ${formatSharedTimecode(state.timeline.videoDurationMs)}",
-        style = MaterialTheme.typography.bodySmall,
-        color = SilverMuted
-    )
-
-    Text("Resolution", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        listOf(720 to "720p", 1080 to "1080p", 2160 to "4K").forEach { (h, label) ->
-            val selected = state.exportResolutionHeight == h
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (selected) AmberContainer else ActiveRail)
-                    .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
-                    .clickable { controller.updateExportSettings(height = h) }
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) CinemaAmber else ChalkWhite)
+            IconButton(onClick = onSplit, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.ContentCut, contentDescription = "Split (S)", tint = CinemaAmber, modifier = Modifier.size(17.dp))
             }
-        }
-    }
 
-    Text("Frame Rate", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        listOf(24, 30, 60).forEach { fps ->
-            val selected = state.exportFps == fps
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (selected) AmberContainer else ActiveRail)
-                    .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
-                    .clickable { controller.updateExportSettings(fps = fps) }
-                    .padding(vertical = 7.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("${fps} fps", style = MaterialTheme.typography.labelSmall, color = if (selected) CinemaAmber else ChalkWhite)
+            // Zoom Slider + Fit to View
+            IconButton(onClick = onZoomOut, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom Out", tint = SilverMuted, modifier = Modifier.size(17.dp))
             }
-        }
-    }
-
-    HorizontalDivider(color = BorderHairline)
-
-    when (val ex = state.exportState) {
-        DesktopExportState.Idle -> {
-            Button(
-                onClick = onPickExportDestination,
-                enabled = state.timeline.videoClips.isNotEmpty() && state.ffmpegAvailability.isAvailable,
-                colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
-                shape = RoundedCornerShape(9.dp),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) {
-                Icon(Icons.Default.Publish, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Choose Output & Render MP4", color = OnAmber, style = MaterialTheme.typography.labelLarge)
-            }
-        }
-        is DesktopExportState.Exporting -> {
-            Text(ex.status, style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
-            LinearProgressIndicator(
-                progress = { ex.progress.coerceIn(0f, 1f) },
-                color = CinemaAmber,
-                trackColor = ActiveRail,
-                modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape)
+            Slider(
+                value = state.zoomState.toNormalizedSlider(),
+                onValueChange = onZoomSlider,
+                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber),
+                modifier = Modifier.width(105.dp).testTag("desktop_zoom_slider")
             )
-            OutlinedButton(onClick = { controller.cancelExport() }, modifier = Modifier.fillMaxWidth()) {
-                Text("Cancel Render", color = ErrorCrimson)
+            IconButton(onClick = onZoomIn, modifier = Modifier.size(28.dp)) {
+                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom In", tint = SilverMuted, modifier = Modifier.size(17.dp))
             }
-        }
-        is DesktopExportState.Success -> {
-            Text("Export Complete!", style = MaterialTheme.typography.titleSmall, color = TrackOverlayEmerald)
-            Text(ex.outputFile.absolutePath, style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { onRevealInExplorer(ex.outputFile) },
-                    colors = ButtonDefaults.buttonColors(containerColor = TrackOverlayEmerald, contentColor = ObsidianBg),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Open Folder", style = MaterialTheme.typography.labelMedium)
-                }
-                OutlinedButton(onClick = onPickExportDestination, modifier = Modifier.weight(1f)) {
-                    Text("Export Again", color = ChalkWhite, style = MaterialTheme.typography.labelMedium)
-                }
+            IconButton(onClick = onFitTimeline, modifier = Modifier.size(28.dp).testTag("desktop_zoom_fit_btn")) {
+                Icon(Icons.Default.FitScreen, contentDescription = "Fit Timeline to View", tint = CinemaAmber, modifier = Modifier.size(17.dp))
             }
-        }
-        is DesktopExportState.Error -> {
-            Text("Export Error", style = MaterialTheme.typography.titleSmall, color = ErrorCrimson)
-            Text(ex.message, style = MaterialTheme.typography.bodySmall, color = SilverMuted)
-            Button(
-                onClick = onPickExportDestination,
-                colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
-                modifier = Modifier.fillMaxWidth()
-            ) { Text("Retry Export", color = OnAmber) }
         }
     }
 }
@@ -1080,201 +738,308 @@ private fun ExportDesktopPanel(
 @Composable
 private fun DesktopTimelineArea(
     state: DesktopEditorUiState,
+    onViewportWidthMeasured: (Float) -> Unit,
     onSeek: (Long) -> Unit,
+    onScaleZoom: (Float) -> Unit,
     onSelectVideo: (String) -> Unit,
     onSelectAudio: (String) -> Unit,
+    onSelectText: (String) -> Unit,
+    onToggleTrackLock: (SharedTrackKind) -> Unit,
+    onToggleTrackSolo: (SharedTrackKind) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pxPerSec = 90f * state.timelineZoom
-    val totalSec = (state.timeline.totalDurationMs.coerceAtLeast(15_000L) / 1000f) + 5f
-    val contentWidthDp = (totalSec * pxPerSec).dp.coerceAtLeast(900.dp)
-    val scrollState = rememberScrollState()
+    val zoomState = state.zoomState
+    val totalMs = state.timeline.totalDurationMs.coerceAtLeast(10_000L)
+    val contentWidthDp = zoomState.msToDp(totalMs).coerceAtLeast(800f) + 220f
+    val hScroll = rememberScrollState()
+    val density = LocalDensity.current
+    val coroutineScope = rememberCoroutineScope()
 
-    Row(
-        modifier = modifier
-            .background(InspectorCharcoal)
-    ) {
-        // Track Header Column
+    // Anchor scroll position at playhead whenever zoom scale changes
+    LaunchedEffect(zoomState.clampedScale) {
+        val anchorDp = (state.viewportWidthDp * 0.35f).coerceAtLeast(120f)
+        val targetScrollPx = with(density) { zoomState.anchoredScrollDp(state.playheadMs, anchorDp).dp.toPx().roundToInt() }
+        hScroll.scrollTo(targetScrollPx.coerceAtLeast(0))
+    }
+
+    Row(modifier = modifier.background(ObsidianBg)) {
+        // Track Headers Column (with Lock & Solo buttons)
         Column(
             modifier = Modifier
-                .width(96.dp)
+                .width(134.dp)
                 .fillMaxHeight()
                 .background(StudioSlate)
                 .border(0.5.dp, BorderHairline)
-                .padding(horizontal = 8.dp)
         ) {
-            Box(modifier = Modifier.height(28.dp), contentAlignment = Alignment.CenterStart) {
-                Text("TIMECODE", style = MaterialTheme.typography.labelSmall, color = SlateDim)
+            Box(
+                modifier = Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text("RULER • ${zoomState.zoomPercent}%", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
             }
             HorizontalDivider(color = BorderHairline)
-            Box(modifier = Modifier.height(66.dp), contentAlignment = Alignment.CenterStart) {
-                Column {
-                    Text("V1 VIDEO", style = MaterialTheme.typography.labelMedium, color = TrackVideoBlue, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (state.timeline.muteAllImportedVideos) "Audio Muted" else "Audio On",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (state.timeline.muteAllImportedVideos) ErrorCrimson else SilverMuted
-                    )
-                }
-            }
+
+            TrackHeaderRow(
+                label = "V1 VIDEO",
+                accent = TrackVideoBlue,
+                isLocked = state.timeline.trackFlags.videoTrackLocked,
+                isSolo = state.timeline.trackFlags.videoTrackSolo,
+                showSolo = true,
+                onToggleLock = { onToggleTrackLock(SharedTrackKind.VIDEO) },
+                onToggleSolo = { onToggleTrackSolo(SharedTrackKind.VIDEO) },
+                heightDp = 56
+            )
             HorizontalDivider(color = BorderHairline)
-            Box(modifier = Modifier.height(56.dp), contentAlignment = Alignment.CenterStart) {
-                Column {
-                    Text("A1 AUDIO", style = MaterialTheme.typography.labelMedium, color = TrackAudioRose, fontWeight = FontWeight.Bold)
-                    Text("Music / VO", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                }
-            }
+
+            TrackHeaderRow(
+                label = "A1 AUDIO",
+                accent = TrackAudioRose,
+                isLocked = state.timeline.trackFlags.audioTrackLocked,
+                isSolo = state.timeline.trackFlags.audioTrackSolo,
+                showSolo = true,
+                onToggleLock = { onToggleTrackLock(SharedTrackKind.AUDIO) },
+                onToggleSolo = { onToggleTrackSolo(SharedTrackKind.AUDIO) },
+                heightDp = 46
+            )
+            HorizontalDivider(color = BorderHairline)
+
+            TrackHeaderRow(
+                label = "T1 TEXT",
+                accent = TrackOverlayEmerald,
+                isLocked = state.timeline.trackFlags.textTrackLocked,
+                isSolo = false,
+                showSolo = false,
+                onToggleLock = { onToggleTrackLock(SharedTrackKind.TEXT) },
+                onToggleSolo = {},
+                heightDp = 42
+            )
         }
 
-        // Scrollable Tracks + Playhead Needle
-        Box(
+        // Scrollable Tracks + Dynamic Frame-Accurate Ruler + Ctrl+MouseWheel Zoom
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .horizontalScroll(scrollState)
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(contentWidthDp)
-                    .fillMaxHeight()
-                    .pointerInput(pxPerSec, state.timeline.totalDurationMs) {
-                        detectTapGestures { offset ->
-                            val ms = ((offset.x / (pxPerSec * density)) * 1000f).toLong()
-                            onSeek(ms)
-                        }
-                    }
-                    .pointerInput(pxPerSec, state.timeline.totalDurationMs) {
-                        detectHorizontalDragGestures { change, _ ->
-                            change.consume()
-                            val ms = ((change.position.x / (pxPerSec * density)) * 1000f).toLong()
-                            onSeek(ms)
-                        }
-                    }
-            ) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Time Ruler
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(28.dp)
-                            .background(StudioSlate)
-                    ) {
-                        val secPx = pxPerSec * density
-                        var sec = 0
-                        while (sec * secPx <= size.width) {
-                            val x = sec * secPx
-                            val major = sec % 5 == 0
-                            drawLine(
-                                color = if (major) SilverMuted else BorderHairline,
-                                start = Offset(x, if (major) 6f else 14f),
-                                end = Offset(x, size.height),
-                                strokeWidth = if (major) 1.5f else 1f
-                            )
-                            sec++
-                        }
-                    }
-                    HorizontalDivider(color = BorderHairline)
-
-                    // V1 Video Clips Row
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(66.dp)
-                            .padding(vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        state.timeline.videoClips.forEach { clip ->
-                            val isSelected = (state.selection as? DesktopSelection.Video)?.clipId == clip.id
-                            val clipWidthDp = ((clip.durationMs / 1000f) * pxPerSec).dp.coerceAtLeast(36.dp)
-                            val muted = clip.effectiveMuted(state.timeline.muteAllImportedVideos)
-                            Box(
-                                modifier = Modifier
-                                    .width(clipWidthDp)
-                                    .fillMaxHeight()
-                                    .padding(end = 2.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (isSelected) TrackVideoBlue.copy(alpha = 0.42f) else TrackVideoBlue.copy(alpha = 0.24f))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) CinemaAmber else TrackVideoBlue,
-                                        shape = RoundedCornerShape(7.dp)
-                                    )
-                                    .clickable { onSelectVideo(clip.id) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxSize()) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = clip.displayName,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = ChalkWhite,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f, fill = false)
-                                        )
-                                        if (muted) {
-                                            Icon(
-                                                Icons.AutoMirrored.Filled.VolumeOff,
-                                                contentDescription = "Muted",
-                                                tint = ErrorCrimson,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
-                                    Text(
-                                        text = "${formatSharedTimecode(clip.durationMs)}  •  ${String.format("%.1fx", clip.safeSpeed)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = SilverMuted,
-                                        maxLines = 1
-                                    )
+                .pointerInput(zoomState.clampedScale) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed) {
+                                val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (deltaY != 0f) {
+                                    val factor = if (deltaY < 0f) 1.18f else 1f / 1.18f
+                                    onScaleZoom(factor)
+                                    event.changes.forEach { it.consume() }
                                 }
                             }
                         }
                     }
+                }
+        ) {
+            val measuredWidthDp = maxWidth.value
+            LaunchedEffect(measuredWidthDp) {
+                onViewportWidthMeasured(measuredWidthDp)
+            }
 
-                    HorizontalDivider(color = BorderHairline)
+            val trackAreaModifier = Modifier
+                .width(contentWidthDp.dp)
+                .fillMaxHeight()
+                .pointerInput(zoomState.dpPerSecond, state.timeline.totalDurationMs) {
+                    detectTapGestures { offset ->
+                        val dpX = offset.x / density.density
+                        onSeek(zoomState.dpToMs(dpX, state.timeline.totalDurationMs))
+                    }
+                }
+                .pointerInput(zoomState.dpPerSecond, state.timeline.totalDurationMs) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val dpX = change.position.x / density.density
+                        onSeek(zoomState.dpToMs(dpX, state.timeline.totalDurationMs))
+                    }
+                }
 
-                    // A1 Independent Audio / Music Row
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(56.dp)
-                            .padding(vertical = 6.dp)
-                    ) {
-                        state.timeline.audioClips.forEach { audio ->
-                            val isSelected = (state.selection as? DesktopSelection.Audio)?.clipId == audio.id
-                            val offsetDp = ((audio.startTimeMs / 1000f) * pxPerSec).dp
-                            val widthDp = ((audio.durationMs / 1000f) * pxPerSec).dp.coerceAtLeast(42.dp)
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = offsetDp)
-                                    .width(widthDp)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(if (isSelected) TrackAudioRose.copy(alpha = 0.42f) else TrackAudioRose.copy(alpha = 0.24f))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) CinemaAmber else TrackAudioRose,
-                                        shape = RoundedCornerShape(7.dp)
+            Box(modifier = Modifier.fillMaxSize().horizontalScroll(hScroll)) {
+                Box(modifier = trackAreaModifier) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Dynamic Frame-Accurate Ruler + Chapter Markers
+                        val rulerSpec = zoomState.rulerSpec()
+                        Box(modifier = Modifier.fillMaxWidth().height(30.dp).background(InspectorCharcoal)) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val pxPerSec = zoomState.dpPerSecond * density.density
+                                val majorMs = rulerSpec.majorTickMs.coerceAtLeast(100L)
+                                val minorMs = rulerSpec.minorTickMs.coerceAtLeast(25L)
+
+                                var t = 0L
+                                while (t <= totalMs) {
+                                    val x = (t / 1000f) * pxPerSec
+                                    val isMajor = (t % majorMs) == 0L
+                                    drawLine(
+                                        color = if (isMajor) SilverMuted else BorderHairline,
+                                        start = Offset(x, if (isMajor) 4f else 15f),
+                                        end = Offset(x, size.height),
+                                        strokeWidth = if (isMajor) 1.6f else 1f
                                     )
-                                    .clickable { onSelectAudio(audio.id) }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    t += minorMs
+                                }
+
+                                // Frame ticks when zoomed into Frame Accurate mode
+                                if (rulerSpec.showFrameTicks) {
+                                    val framePx = (rulerSpec.frameDurationMs.toFloat() / 1000f) * pxPerSec
+                                    if (framePx >= 6f) {
+                                        var fx = 0f
+                                        while (fx < size.width) {
+                                            drawLine(
+                                                color = CinemaAmber.copy(alpha = 0.28f),
+                                                start = Offset(fx, size.height - 6f),
+                                                end = Offset(fx, size.height),
+                                                strokeWidth = 1f
+                                            )
+                                            fx += framePx
+                                        }
+                                    }
+                                }
+
+                                // Chapter Marker Diamonds on Ruler
+                                state.timeline.chapterMarkers.forEach { marker ->
+                                    val mx = (marker.timeMs / 1000f) * pxPerSec
+                                    val path = Path().apply {
+                                        moveTo(mx, 3f)
+                                        lineTo(mx + 6f, 11f)
+                                        lineTo(mx, 19f)
+                                        lineTo(mx - 6f, 11f)
+                                        close()
+                                    }
+                                    drawPath(path, color = CinemaAmber)
+                                }
+                            }
+
+                            // Major timecode labels
+                            var labelMs = 0L
+                            val step = rulerSpec.majorTickMs.coerceAtLeast(250L)
+                            while (labelMs <= totalMs) {
+                                val xDp = zoomState.msToDp(labelMs)
+                                Text(
+                                    text = if (rulerSpec.showFrameTicks) formatFrameAccurateTimecode(labelMs, state.exportFps) else formatSharedTimecode(labelMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SilverMuted,
+                                    modifier = Modifier.offset(x = (xDp + 4f).dp, y = 2.dp)
+                                )
+                                labelMs += step
+                            }
+                        }
+
+                        HorizontalDivider(color = BorderHairline)
+
+                        // V1 Video Lane
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(56.dp)
+                                .background(ObsidianBg)
+                                .padding(vertical = 5.dp)
+                        ) {
+                            state.timeline.videoClipRanges().forEach { range ->
+                                val leftDp = zoomState.msToDp(range.startMs)
+                                val widthDp = zoomState.msToDp(range.clip.durationMs).coerceAtLeast(36f)
+                                val isSelected = (state.selection as? DesktopSelection.Video)?.clipId == range.clip.id
+                                val isMuted = range.clip.effectiveMuted(state.timeline.muteAllImportedVideos, state.timeline.trackFlags)
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = leftDp.dp)
+                                        .width(widthDp.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (isSelected) TrackVideoBlue.copy(alpha = 0.42f) else TrackVideoBlue.copy(alpha = 0.24f))
+                                        .border(if (isSelected) 2.dp else 1.dp, if (isSelected) CinemaAmber else TrackVideoBlue, RoundedCornerShape(7.dp))
+                                        .clickable { onSelectVideo(range.clip.id) }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp)
                                 ) {
-                                    Icon(
-                                        if (audio.isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.Default.LibraryMusic,
-                                        contentDescription = null,
-                                        tint = if (audio.isMuted) ErrorCrimson else TrackAudioRose,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Column(verticalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxSize()) {
+                                        Text(range.clip.displayName, style = MaterialTheme.typography.labelSmall, color = ChalkWhite, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(formatSharedTimecode(range.clip.durationMs), style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                                            if (range.clip.isReversed) Text("REV", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                                            if (range.clip.isFreezeFrame) Text("FREEZE", style = MaterialTheme.typography.labelSmall, color = TrackOverlayEmerald)
+                                            if (!range.clip.colorGrade.isIdentity) Text("LUT", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                                            if (isMuted) Text("MUTE", style = MaterialTheme.typography.labelSmall, color = ErrorCrimson)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = BorderHairline)
+
+                        // A1 Audio Lane
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .background(ObsidianBg)
+                                .padding(vertical = 5.dp)
+                        ) {
+                            state.timeline.audioClips.forEach { clip ->
+                                val leftDp = zoomState.msToDp(clip.startTimeMs)
+                                val widthDp = zoomState.msToDp(clip.durationMs).coerceAtLeast(36f)
+                                val isSelected = (state.selection as? DesktopSelection.Audio)?.clipId == clip.id
+                                val audible = clip.effectiveAudible(state.timeline.trackFlags)
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = leftDp.dp)
+                                        .width(widthDp.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (isSelected) TrackAudioRose.copy(alpha = 0.40f) else TrackAudioRose.copy(alpha = 0.22f))
+                                        .border(if (isSelected) 2.dp else 1.dp, if (isSelected) CinemaAmber else TrackAudioRose, RoundedCornerShape(7.dp))
+                                        .clickable { onSelectAudio(clip.id) }
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxSize(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(clip.displayName, style = MaterialTheme.typography.labelSmall, color = ChalkWhite, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L) {
+                                            Text("FADE", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                                        }
+                                        if (!audible) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("MUTE", style = MaterialTheme.typography.labelSmall, color = ErrorCrimson)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = BorderHairline)
+
+                        // T1 Text Overlay Lane
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .background(ObsidianBg)
+                                .padding(vertical = 5.dp)
+                        ) {
+                            state.timeline.textOverlays.forEach { overlay ->
+                                val leftDp = zoomState.msToDp(overlay.startTimeMs)
+                                val widthDp = zoomState.msToDp(overlay.durationMs).coerceAtLeast(42f)
+                                val isSelected = (state.selection as? DesktopSelection.Text)?.overlayId == overlay.id
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = leftDp.dp)
+                                        .width(widthDp.dp)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isSelected) TrackOverlayEmerald.copy(alpha = 0.42f) else TrackOverlayEmerald.copy(alpha = 0.22f))
+                                        .border(if (isSelected) 2.dp else 1.dp, if (isSelected) CinemaAmber else TrackOverlayEmerald, RoundedCornerShape(6.dp))
+                                        .clickable { onSelectText(overlay.id) }
+                                        .padding(horizontal = 7.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
                                     Text(
-                                        text = "${audio.displayName} (${(audio.volume * 100).toInt()}%)",
+                                        text = "T  ${overlay.text}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = ChalkWhite,
                                         maxLines = 1,
@@ -1284,23 +1049,71 @@ private fun DesktopTimelineArea(
                             }
                         }
                     }
-                }
 
-                // Playhead Needle
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val x = (state.playheadMs / 1000f) * pxPerSec * density
-                    drawLine(
-                        color = CinemaAmber,
-                        start = Offset(x, 0f),
-                        end = Offset(x, size.height),
-                        strokeWidth = 2.dp.toPx()
-                    )
-                    drawCircle(
-                        color = CinemaAmber,
-                        radius = 5.dp.toPx(),
-                        center = Offset(x, 6.dp.toPx())
+                    // Playhead Needle
+                    val playheadDp = zoomState.msToDp(state.playheadMs)
+                    Box(
+                        modifier = Modifier
+                            .offset(x = (playheadDp - 1f).dp)
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(if (state.snapGuideLabel != null) TrackOverlayEmerald else CinemaAmber)
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrackHeaderRow(
+    label: String,
+    accent: Color,
+    isLocked: Boolean,
+    isSolo: Boolean,
+    showSolo: Boolean,
+    onToggleLock: () -> Unit,
+    onToggleSolo: () -> Unit,
+    heightDp: Int
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .padding(horizontal = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = accent, fontWeight = FontWeight.Bold)
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (showSolo) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (isSolo) CinemaAmber else ActiveRail)
+                        .border(1.dp, if (isSolo) CinemaAmber else BorderHairline, RoundedCornerShape(4.dp))
+                        .clickable { onToggleSolo() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("S", style = MaterialTheme.typography.labelSmall, color = if (isSolo) OnAmber else SilverMuted, fontWeight = FontWeight.Bold)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (isLocked) ErrorCrimson.copy(alpha = 0.25f) else ActiveRail)
+                    .border(1.dp, if (isLocked) ErrorCrimson else BorderHairline, RoundedCornerShape(4.dp))
+                    .clickable { onToggleLock() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = if (isLocked) "Unlock $label" else "Lock $label",
+                    tint = if (isLocked) ErrorCrimson else SilverMuted,
+                    modifier = Modifier.size(12.dp)
+                )
             }
         }
     }

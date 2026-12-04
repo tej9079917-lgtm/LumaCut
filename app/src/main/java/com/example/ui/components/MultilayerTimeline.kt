@@ -4,6 +4,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
@@ -33,6 +35,8 @@ import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Subtitles
@@ -41,6 +45,9 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.example.ui.theme.ErrorCrimson
+import com.lumacut.shared.TimelineZoomState
+import com.lumacut.shared.formatFrameAccurateTimecode
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -125,8 +132,16 @@ fun MultilayerTimeline(
     playheadMs: Long,
     isPlaying: Boolean,
     zoom: Float,
+    zoomState: TimelineZoomState = TimelineZoomState(scale = zoom, baseDpPerSecond = 64f),
+    snapGuideLabel: String? = null,
     selection: SelectedItem,
     onSeek: (Long) -> Unit,
+    onScaleZoom: (Float) -> Unit = {},
+    onViewportWidthMeasured: (Float) -> Unit = {},
+    onToggleVideoTrackLock: () -> Unit = {},
+    onToggleVideoTrackSolo: () -> Unit = {},
+    onToggleAudioTrackLock: () -> Unit = {},
+    onToggleAudioTrackSolo: () -> Unit = {},
     onPauseForScrub: () -> Unit = {},
     onSelectMainClip: (String) -> Unit,
     onSelectOverlay: (String) -> Unit,
@@ -143,7 +158,10 @@ fun MultilayerTimeline(
     onMoveFx: (String, Long, Long) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    val pxPerSecDp = (64f * zoom).coerceIn(28f, 192f)
+    val effectiveZoom = remember(zoom, zoomState) {
+        if (abs(zoomState.clampedScale - zoom) > 0.005f) zoomState.withScale(zoom) else zoomState
+    }
+    val pxPerSecDp = effectiveZoom.dpPerSecond
     val density = LocalDensity.current
     val pxPerMs = with(density) { (pxPerSecDp.dp.toPx()) / 1000f }
 
@@ -159,6 +177,7 @@ fun MultilayerTimeline(
     val latestPxPerMs by rememberUpdatedState(pxPerMs)
     val latestPlayableDurationMs by rememberUpdatedState(playableDurationMs)
     val latestOnSeek by rememberUpdatedState(onSeek)
+    val latestOnScaleZoom by rememberUpdatedState(onScaleZoom)
     val latestOnPauseForScrub by rememberUpdatedState(onPauseForScrub)
 
     var isProgrammaticScroll by remember { mutableStateOf(false) }
@@ -169,8 +188,30 @@ fun MultilayerTimeline(
         modifier = modifier
             .fillMaxWidth()
             .background(StudioSlate)
+            .pointerInput(Unit) {
+                // Two-finger horizontal pinch-to-zoom anchored on the playhead without blocking 1-finger scroll
+                awaitEachGesture {
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            if (zoomChange.isFinite() && abs(zoomChange - 1f) > 0.015f) {
+                                latestOnScaleZoom(zoomChange)
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (pressedCount == 0) {
+                            break
+                        }
+                    }
+                }
+            }
             .testTag("multilayer_timeline")
     ) {
+        val measuredViewportDp = maxWidth.value
+        LaunchedEffect(measuredViewportDp) {
+            onViewportWidthMeasured(measuredViewportDp)
+        }
         val halfViewportDp = maxWidth / 2f
         val halfViewportPx = with(density) { halfViewportDp.toPx() }
         val latestHalfViewportPx by rememberUpdatedState(halfViewportPx)
@@ -232,7 +273,7 @@ fun MultilayerTimeline(
                     .sorted()
             }
 
-            // 1. Time Ruler Row (with amber audio beat markers + live non-stale drag scrubbing)
+            // 1. Time Ruler Row (dynamic frame-accurate ticks + amber audio beat markers + chapter markers)
             TimeRulerRow(
                 totalDurationMs = totalDurationMs,
                 playableDurationMs = playableDurationMs,
@@ -240,6 +281,7 @@ fun MultilayerTimeline(
                 pxPerMs = pxPerMs,
                 beatPositionsMs = allTimelineBeatsMs,
                 chapterMarkers = timeline.chapterMarkers,
+                zoomState = effectiveZoom,
                 pxPerSecDp = pxPerSecDp,
                 leadingPadding = halfViewportDp,
                 trailingPadding = halfViewportDp,
@@ -530,13 +572,97 @@ fun MultilayerTimeline(
                 )
             }
         } else if (activeTrimHud == null) {
-            // Always provide a quick ? help icon at the top-right corner of the timeline
+            // Quick Track Lock/Solo + Zoom % + Snap badge overlay at top-left, plus ? help at top-right
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 33.dp, start = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianBg.copy(alpha = 0.86f))
+                    .border(0.75.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                TrackControlMicroChip(
+                    label = "V1",
+                    isLocked = timeline.videoTrackLocked,
+                    isSolo = timeline.videoTrackSolo,
+                    accent = TrackVideoBlue,
+                    onToggleLock = onToggleVideoTrackLock,
+                    onToggleSolo = onToggleVideoTrackSolo
+                )
+                TrackControlMicroChip(
+                    label = "A1",
+                    isLocked = timeline.audioTrackLocked,
+                    isSolo = timeline.audioTrackSolo,
+                    accent = TrackAudioRose,
+                    onToggleLock = onToggleAudioTrackLock,
+                    onToggleSolo = onToggleAudioTrackSolo
+                )
+                Text(
+                    text = "${effectiveZoom.zoomPercent}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaAmber
+                )
+                if (snapGuideLabel != null) {
+                    Text(
+                        text = "• $snapGuideLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TrackOverlayEmerald
+                    )
+                }
+            }
             FeatureHelpButton(
                 topic = FeatureHelpTopic.TIMELINE_TRIM,
                 compact = true,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 4.dp, end = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TrackControlMicroChip(
+    label: String,
+    isLocked: Boolean,
+    isSolo: Boolean,
+    accent: Color,
+    onToggleLock: () -> Unit,
+    onToggleSolo: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = accent)
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (isSolo) CinemaAmber else InspectorCharcoal)
+                .clickable { onToggleSolo() }
+                .testTag("track_${label.lowercase()}_solo_btn"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("S", style = MaterialTheme.typography.labelSmall, color = if (isSolo) OnAmber else SilverMuted)
+        }
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (isLocked) ErrorCrimson.copy(alpha = 0.25f) else InspectorCharcoal)
+                .clickable { onToggleLock() }
+                .testTag("track_${label.lowercase()}_lock_btn"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                contentDescription = if (isLocked) "Unlock $label" else "Lock $label",
+                tint = if (isLocked) ErrorCrimson else SilverMuted,
+                modifier = Modifier.size(11.dp)
             )
         }
     }
@@ -573,6 +699,7 @@ private fun TimeRulerRow(
     pxPerMs: Float,
     beatPositionsMs: List<Long>,
     chapterMarkers: List<com.example.model.TimelineChapterMarker> = emptyList(),
+    zoomState: TimelineZoomState = TimelineZoomState(),
     pxPerSecDp: Float,
     leadingPadding: Dp,
     trailingPadding: Dp,
@@ -587,12 +714,9 @@ private fun TimeRulerRow(
     val latestOnScrubToMs by rememberUpdatedState(onScrubToMs)
     val latestOnScrubEnd by rememberUpdatedState(onScrubEnd)
 
-    val totalSecs = ((totalDurationMs / 1000L) + 4L).toInt()
-    val stepSecs = when {
-        pxPerSecDp < 40f -> 5
-        pxPerSecDp < 75f -> 2
-        else -> 1
-    }
+    val rulerSpec = zoomState.rulerSpec()
+    val totalMsRender = totalDurationMs + 4_000L
+    val totalWidthDp = ((totalMsRender / 1000f) * pxPerSecDp).dp
 
     Row(
         modifier = Modifier
@@ -624,14 +748,19 @@ private fun TimeRulerRow(
     ) {
         Box(
             modifier = Modifier
-                .width((totalSecs * pxPerSecDp).dp)
+                .width(totalWidthDp)
                 .fillMaxHeight()
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val pxPerSec = pxPerSecDp.dp.toPx()
-                for (s in 0..totalSecs) {
-                    val x = s * pxPerSec
-                    val isMajor = s % stepSecs == 0
+                val pxPerMsLocal = pxPerSec / 1000f
+                val majorMs = rulerSpec.majorTickMs.coerceAtLeast(100L)
+                val minorMs = rulerSpec.minorTickMs.coerceAtLeast(25L)
+
+                var t = 0L
+                while (t <= totalMsRender) {
+                    val x = t * pxPerMsLocal
+                    val isMajor = (t % majorMs) == 0L
                     val tickH = if (isMajor) 10.dp.toPx() else 5.dp.toPx()
                     drawLine(
                         color = if (isMajor) SilverMuted else BorderHairline,
@@ -639,9 +768,27 @@ private fun TimeRulerRow(
                         end = Offset(x, size.height),
                         strokeWidth = if (isMajor) 1.5f else 1f
                     )
+                    t += minorMs
                 }
+
+                // Frame ticks when zoomed into Frame Accurate mode
+                if (rulerSpec.showFrameTicks) {
+                    val framePx = (rulerSpec.frameDurationMs.toFloat() / 1000f) * pxPerSec
+                    if (framePx >= 6f) {
+                        var fx = 0f
+                        while (fx < size.width) {
+                            drawLine(
+                                color = CinemaAmber.copy(alpha = 0.30f),
+                                start = Offset(fx, size.height - 4.dp.toPx()),
+                                end = Offset(fx, size.height),
+                                strokeWidth = 1f
+                            )
+                            fx += framePx
+                        }
+                    }
+                }
+
                 // Amber beat marker dots along bottom of ruler for quick beat-sync alignment
-                val pxPerMsLocal = pxPerSec / 1000f
                 val dotRadius = 2.2.dp.toPx()
                 for (beatMs in beatPositionsMs) {
                     val bx = beatMs * pxPerMsLocal
@@ -654,14 +801,17 @@ private fun TimeRulerRow(
                     }
                 }
             }
-            for (s in 0..totalSecs step stepSecs) {
+            var labelMs = 0L
+            val labelStep = rulerSpec.majorTickMs.coerceAtLeast(250L)
+            while (labelMs <= totalMsRender) {
+                val xDp = ((labelMs / 1000f) * pxPerSecDp + 3f).dp
                 Text(
-                    text = formatShortDuration(s * 1000L),
+                    text = if (rulerSpec.showFrameTicks) formatFrameAccurateTimecode(labelMs) else formatShortDuration(labelMs),
                     style = MaterialTheme.typography.labelSmall,
                     color = SlateDim,
-                    modifier = Modifier
-                        .offset(x = (s * pxPerSecDp + 3f).dp, y = 2.dp)
+                    modifier = Modifier.offset(x = xDp, y = 2.dp)
                 )
+                labelMs += labelStep
             }
             // Colored Chapter Marker Flag Pins along the ruler
             for (marker in chapterMarkers) {

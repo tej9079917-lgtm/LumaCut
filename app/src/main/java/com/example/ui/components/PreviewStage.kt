@@ -240,8 +240,16 @@ fun PreviewStage(
     val activeOverlays = remember(timeline, playheadMs) { timeline.activeOverlaysAt(playheadMs) }
     val activeCaptions = remember(timeline, playheadMs) { timeline.activeCaptionsAt(playheadMs) }
     val activeFxLayers = remember(timeline, playheadMs) { timeline.activeFxLayersAt(playheadMs) }
-    val anyAudioSoloed = remember(timeline.mainClips, timeline.audioClips, timeline.muteAllImportedVideos) {
-        (!timeline.muteAllImportedVideos && timeline.mainClips.any { it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted }) ||
+    val anyAudioSoloed = remember(
+        timeline.mainClips,
+        timeline.audioClips,
+        timeline.muteAllImportedVideos,
+        timeline.videoTrackSolo,
+        timeline.audioTrackSolo
+    ) {
+        timeline.videoTrackSolo ||
+            timeline.audioTrackSolo ||
+            (!timeline.muteAllImportedVideos && timeline.mainClips.any { it.mediaType == MainMediaType.VIDEO && it.audio.isSolo && !it.audio.isMuted }) ||
             timeline.audioClips.any { it.audio.isSolo && !it.audio.isMuted }
     }
     val voiceDuckWindowsMs = remember(timeline.mainClips, timeline.audioClips, timeline.muteAllImportedVideos) {
@@ -276,7 +284,7 @@ fun PreviewStage(
     fun isVideoClipEffectivelyMuted(clip: com.example.model.MainClip): Boolean =
         clip.audio.isMuted ||
             timeline.muteAllImportedVideos ||
-            (anyAudioSoloed && !clip.audio.isSolo)
+            (anyAudioSoloed && !clip.audio.isSolo && !timeline.videoTrackSolo)
 
     fun syncVideoTrackSelectorAndVolume(muted: Boolean, gain: Float) {
         val currentDisabled = videoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
@@ -479,7 +487,7 @@ fun PreviewStage(
     }
 
     // 5. Multi-track audio player transport & sync (unconditional pause + zero seek storms)
-    LaunchedEffect(timeline.audioClips, playheadMs, isPlaying, seekNonce, anyAudioSoloed) {
+    LaunchedEffect(timeline.audioClips, playheadMs, isPlaying, seekNonce, anyAudioSoloed, timeline.audioTrackSolo) {
         val validIds = timeline.audioClips.map { it.id }.toSet()
         val stale = audioPlayers.keys.filter { it !in validIds }
         stale.forEach { id ->
@@ -490,7 +498,7 @@ fun PreviewStage(
         val now = SystemClock.elapsedRealtime()
         for (audioClip in timeline.audioClips) {
             val inWindow = playheadMs in audioClip.startTimeMs until audioClip.endTimeMs
-            val effectiveMuted = audioClip.audio.isMuted || (anyAudioSoloed && !audioClip.audio.isSolo)
+            val effectiveMuted = audioClip.audio.isMuted || (anyAudioSoloed && !audioClip.audio.isSolo && !timeline.audioTrackSolo)
             if (inWindow && isPlaying && !effectiveMuted) {
                 var newlyCreated = false
                 val player = audioPlayers.getOrPut(audioClip.id) {

@@ -876,8 +876,28 @@ data class TimelineDocument(
     val doodleStrokes: List<DoodleStroke> = emptyList(),
     val compoundGroups: List<CompoundClipGroup> = emptyList(),
     val muteAllImportedVideos: Boolean = false,
-    val priorVideoMuteStates: Map<String, Boolean> = emptyMap()
+    val priorVideoMuteStates: Map<String, Boolean> = emptyMap(),
+    val videoTrackLocked: Boolean = false,
+    val audioTrackLocked: Boolean = false,
+    val videoTrackSolo: Boolean = false,
+    val audioTrackSolo: Boolean = false,
+    val magneticSnapEnabled: Boolean = true
 ) {
+    fun allSnapBoundariesMs(): List<Long> = buildList {
+        mainClipRanges().forEach {
+            add(it.startMs)
+            add(it.endMs)
+        }
+        audioClips.forEach {
+            add(it.startTimeMs)
+            add(it.endTimeMs)
+        }
+        overlays.forEach {
+            add(it.startTimeMs)
+            add(it.endTimeMs)
+        }
+    }.distinct().sorted()
+
     fun mainClipRanges(): List<ClipTimeRange> {
         var cursor = 0L
         return mainClips.mapIndexed { idx, clip ->

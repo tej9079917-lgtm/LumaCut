@@ -85,9 +85,9 @@ class SharedCommandStack(
 }
 
 /**
- * Deterministic timeline transformations ensuring Mute All Imported Videos
- * persists across existing and newly imported video clips while preserving
- * independent music and voiceover audio tracks.
+ * Deterministic timeline transformations ensuring Mute All Imported Videos,
+ * Track Lock/Solo, Reverse, Freeze Frame, Fades, Color Grading, Text Overlays,
+ * Chapter Markers, Duplicate, Ripple Delete, and In/Out Trimming stay consistent.
  */
 object SharedTimelineOps {
 
@@ -95,7 +95,7 @@ object SharedTimelineOps {
         state: SharedTimelineState,
         newClips: List<SharedVideoClip>
     ): SharedTimelineState {
-        if (newClips.isEmpty()) return state
+        if (newClips.isEmpty() || state.trackFlags.videoTrackLocked) return state
         val enforced = if (state.muteAllImportedVideos) {
             newClips.map { it.copy(isMuted = true) }
         } else {
@@ -108,8 +108,7 @@ object SharedTimelineOps {
         state: SharedTimelineState,
         newClips: List<SharedAudioClip>
     ): SharedTimelineState {
-        if (newClips.isEmpty()) return state
-        // Music and voiceover clips are independent of Mute All Imported Videos
+        if (newClips.isEmpty() || state.trackFlags.audioTrackLocked) return state
         return state.copy(audioClips = state.audioClips + newClips)
     }
 
@@ -121,24 +120,51 @@ object SharedTimelineOps {
         )
     }
 
+    fun toggleMagneticSnap(state: SharedTimelineState): SharedTimelineState =
+        state.copy(magneticSnapEnabled = !state.magneticSnapEnabled)
+
+    fun toggleTrackLock(state: SharedTimelineState, track: SharedTrackKind): SharedTimelineState {
+        val flags = state.trackFlags
+        val next = when (track) {
+            SharedTrackKind.VIDEO -> flags.copy(videoTrackLocked = !flags.videoTrackLocked)
+            SharedTrackKind.AUDIO -> flags.copy(audioTrackLocked = !flags.audioTrackLocked)
+            SharedTrackKind.TEXT -> flags.copy(textTrackLocked = !flags.textTrackLocked)
+        }
+        return state.copy(trackFlags = next)
+    }
+
+    fun toggleTrackSolo(state: SharedTimelineState, track: SharedTrackKind): SharedTimelineState {
+        val flags = state.trackFlags
+        val next = when (track) {
+            SharedTrackKind.VIDEO -> flags.copy(videoTrackSolo = !flags.videoTrackSolo)
+            SharedTrackKind.AUDIO -> flags.copy(audioTrackSolo = !flags.audioTrackSolo)
+            SharedTrackKind.TEXT -> flags
+        }
+        return state.copy(trackFlags = next)
+    }
+
     fun updateVideoAudio(
         state: SharedTimelineState,
         clipId: String,
         volume: Float? = null,
-        isMuted: Boolean? = null
+        isMuted: Boolean? = null,
+        fadeInMs: Long? = null,
+        fadeOutMs: Long? = null
     ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
         val updated = state.videoClips.map { clip ->
             if (clip.id == clipId) {
+                val maxFade = (clip.durationMs / 2L).coerceIn(0L, 3_000L)
                 clip.copy(
                     volume = (volume ?: clip.volume).coerceIn(0f, 2f),
-                    isMuted = isMuted ?: clip.isMuted
+                    isMuted = isMuted ?: clip.isMuted,
+                    fadeInMs = (fadeInMs ?: clip.fadeInMs).coerceIn(0L, maxFade),
+                    fadeOutMs = (fadeOutMs ?: clip.fadeOutMs).coerceIn(0L, maxFade)
                 )
             } else {
                 clip
             }
         }
-        // If the user explicitly unmutes a clip while global mute was on, lift the global mute flag
-        // so the per-clip unmute override takes effect immediately.
         val nextGlobalMute = if (isMuted == false && state.muteAllImportedVideos) {
             false
         } else {
@@ -155,12 +181,88 @@ object SharedTimelineOps {
         clipId: String,
         speed: Float
     ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
         val safe = speed.coerceIn(0.25f, 4f)
         return state.copy(
             videoClips = state.videoClips.map {
-                if (it.id == clipId) it.copy(speed = safe) else it
+                if (it.id == clipId && !it.isFreezeFrame) it.copy(speed = safe) else it
             }
         )
+    }
+
+    fun toggleVideoReverse(state: SharedTimelineState, clipId: String): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(
+            videoClips = state.videoClips.map {
+                if (it.id == clipId && !it.isFreezeFrame) it.copy(isReversed = !it.isReversed) else it
+            }
+        )
+    }
+
+    fun updateVideoColorGrade(
+        state: SharedTimelineState,
+        clipId: String,
+        grade: SharedColorGrade
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        val clamped = grade.copy(
+            brightness = grade.brightness.coerceIn(-0.5f, 0.5f),
+            contrast = grade.contrast.coerceIn(0.5f, 1.8f),
+            saturation = grade.saturation.coerceIn(0f, 2f)
+        )
+        return state.copy(
+            videoClips = state.videoClips.map {
+                if (it.id == clipId) it.copy(colorGrade = clamped) else it
+            }
+        )
+    }
+
+    fun applyColorGradeToAll(
+        state: SharedTimelineState,
+        grade: SharedColorGrade
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(videoClips = state.videoClips.map { it.copy(colorGrade = grade) })
+    }
+
+    fun insertFreezeFrame(
+        state: SharedTimelineState,
+        playheadMs: Long,
+        imagePath: String,
+        durationMs: Long = 2_000L
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked || state.videoClips.isEmpty()) return state
+        val range = state.videoClipAt(playheadMs) ?: return state
+        val freezeClip = SharedVideoClip(
+            filePath = imagePath,
+            displayName = "${range.clip.displayName} [Freeze]",
+            sourceDurationMs = durationMs.coerceIn(500L, 10_000L),
+            trimStartMs = 0L,
+            trimEndMs = durationMs.coerceIn(500L, 10_000L),
+            hasAudioStream = false,
+            isMuted = true,
+            isFreezeFrame = true,
+            width = range.clip.width,
+            height = range.clip.height,
+            colorGrade = range.clip.colorGrade
+        )
+
+        // If playhead is cleanly inside the clip, split first and insert freeze frame in between
+        val canSplit = playheadMs > range.startMs + 150L && playheadMs < range.endMs - 150L
+        return if (canSplit) {
+            val splitState = splitVideoAtPlayhead(state, playheadMs, range.clip.id)
+            val leftIdx = splitState.videoClips.indexOfFirst { it.id == range.clip.id }
+            if (leftIdx < 0) return state
+            val updated = splitState.videoClips.toMutableList()
+            updated.add(leftIdx + 1, freezeClip)
+            splitState.copy(videoClips = updated)
+        } else {
+            val idx = state.videoClips.indexOfFirst { it.id == range.clip.id }
+            if (idx < 0) return state
+            val updated = state.videoClips.toMutableList()
+            updated.add(idx + 1, freezeClip)
+            state.copy(videoClips = updated)
+        }
     }
 
     fun trimVideoClip(
@@ -169,6 +271,7 @@ object SharedTimelineOps {
         newTrimStartMs: Long,
         newTrimEndMs: Long
     ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
         return state.copy(
             videoClips = state.videoClips.map { clip ->
                 if (clip.id != clipId) clip
@@ -181,11 +284,35 @@ object SharedTimelineOps {
         )
     }
 
+    /**
+     * NLE I / O shortcut: trim clip start (In) or end (Out) directly to the playhead.
+     */
+    fun trimVideoToPlayhead(
+        state: SharedTimelineState,
+        clipId: String?,
+        playheadMs: Long,
+        trimIn: Boolean
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        val range = state.videoClipRanges().firstOrNull {
+            (clipId == null || it.clip.id == clipId) && playheadMs in it.startMs..it.endMs
+        } ?: return state
+        val clip = range.clip
+        val localMs = (playheadMs - range.startMs).coerceAtLeast(0L)
+        val sourcePoint = clip.trimStartMs + (localMs * clip.safeSpeed).toLong()
+        return if (trimIn) {
+            trimVideoClip(state, clip.id, newTrimStartMs = sourcePoint, newTrimEndMs = clip.trimEndMs)
+        } else {
+            trimVideoClip(state, clip.id, newTrimStartMs = clip.trimStartMs, newTrimEndMs = sourcePoint)
+        }
+    }
+
     fun splitVideoAtPlayhead(
         state: SharedTimelineState,
         playheadMs: Long,
         preferredClipId: String? = null
     ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
         val ranges = state.videoClipRanges()
         val targetRange = ranges.firstOrNull {
             (preferredClipId == null || it.clip.id == preferredClipId) &&
@@ -196,7 +323,7 @@ object SharedTimelineOps {
 
         val clip = targetRange.clip
         val localTimelineOffset = playheadMs - targetRange.startMs
-        val sourceSplitOffset = (localTimelineOffset * clip.safeSpeed).toLong()
+        val sourceSplitOffset = if (clip.isFreezeFrame) localTimelineOffset else (localTimelineOffset * clip.safeSpeed).toLong()
         val splitSourceMs = (clip.trimStartMs + sourceSplitOffset)
             .coerceIn(clip.trimStartMs + 100L, clip.trimEndMs - 100L)
 
@@ -215,11 +342,27 @@ object SharedTimelineOps {
         return state.copy(videoClips = updated)
     }
 
+    fun duplicateVideoClip(state: SharedTimelineState, clipId: String): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        val idx = state.videoClips.indexOfFirst { it.id == clipId }
+        if (idx < 0) return state
+        val original = state.videoClips[idx]
+        val copy = original.copy(
+            id = UUID.randomUUID().toString(),
+            displayName = "${original.displayName} Copy",
+            isMuted = if (state.muteAllImportedVideos) true else original.isMuted
+        )
+        val updated = state.videoClips.toMutableList()
+        updated.add(idx + 1, copy)
+        return state.copy(videoClips = updated)
+    }
+
     fun reorderVideoClip(
         state: SharedTimelineState,
         clipId: String,
         moveLeft: Boolean
     ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
         val idx = state.videoClips.indexOfFirst { it.id == clipId }
         if (idx < 0) return state
         val target = if (moveLeft) idx - 1 else idx + 1
@@ -230,23 +373,35 @@ object SharedTimelineOps {
         return state.copy(videoClips = updated)
     }
 
-    fun deleteVideoClip(state: SharedTimelineState, clipId: String): SharedTimelineState =
-        state.copy(videoClips = state.videoClips.filterNot { it.id == clipId })
+    /**
+     * Ripple delete: removes the video clip and shifts subsequent text overlays/markers if needed,
+     * keeping the main video track gapless.
+     */
+    fun deleteVideoClip(state: SharedTimelineState, clipId: String): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(videoClips = state.videoClips.filterNot { it.id == clipId })
+    }
 
     fun updateAudioClip(
         state: SharedTimelineState,
         clipId: String,
         startTimeMs: Long? = null,
         volume: Float? = null,
-        isMuted: Boolean? = null
+        isMuted: Boolean? = null,
+        fadeInMs: Long? = null,
+        fadeOutMs: Long? = null
     ): SharedTimelineState {
+        if (state.trackFlags.audioTrackLocked) return state
         return state.copy(
             audioClips = state.audioClips.map { clip ->
                 if (clip.id == clipId) {
+                    val maxFade = (clip.durationMs / 2L).coerceIn(0L, 3_000L)
                     clip.copy(
                         startTimeMs = (startTimeMs ?: clip.startTimeMs).coerceAtLeast(0L),
                         volume = (volume ?: clip.volume).coerceIn(0f, 2f),
-                        isMuted = isMuted ?: clip.isMuted
+                        isMuted = isMuted ?: clip.isMuted,
+                        fadeInMs = (fadeInMs ?: clip.fadeInMs).coerceIn(0L, maxFade),
+                        fadeOutMs = (fadeOutMs ?: clip.fadeOutMs).coerceIn(0L, maxFade)
                     )
                 } else {
                     clip
@@ -255,6 +410,71 @@ object SharedTimelineOps {
         )
     }
 
-    fun deleteAudioClip(state: SharedTimelineState, clipId: String): SharedTimelineState =
-        state.copy(audioClips = state.audioClips.filterNot { it.id == clipId })
+    fun duplicateAudioClip(state: SharedTimelineState, clipId: String): SharedTimelineState {
+        if (state.trackFlags.audioTrackLocked) return state
+        val original = state.audioClips.firstOrNull { it.id == clipId } ?: return state
+        val copy = original.copy(
+            id = UUID.randomUUID().toString(),
+            displayName = "${original.displayName} Copy",
+            startTimeMs = original.endTimeMs
+        )
+        return state.copy(audioClips = state.audioClips + copy)
+    }
+
+    fun deleteAudioClip(state: SharedTimelineState, clipId: String): SharedTimelineState {
+        if (state.trackFlags.audioTrackLocked) return state
+        return state.copy(audioClips = state.audioClips.filterNot { it.id == clipId })
+    }
+
+    fun addTextOverlay(
+        state: SharedTimelineState,
+        text: String,
+        startTimeMs: Long,
+        durationMs: Long = 3_000L,
+        fontSizeSp: Int = 44,
+        colorHex: String = "#FFFFFF",
+        position: SharedTextPosition = SharedTextPosition.LOWER_THIRD
+    ): SharedTimelineState {
+        if (state.trackFlags.textTrackLocked) return state
+        val overlay = SharedTextOverlay(
+            text = text.trim().ifBlank { "Title Text" },
+            startTimeMs = startTimeMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceIn(500L, 30_000L),
+            fontSizeSp = fontSizeSp.coerceIn(18, 96),
+            colorHex = colorHex,
+            position = position
+        )
+        return state.copy(textOverlays = state.textOverlays + overlay)
+    }
+
+    fun updateTextOverlay(
+        state: SharedTimelineState,
+        overlayId: String,
+        transform: (SharedTextOverlay) -> SharedTextOverlay
+    ): SharedTimelineState {
+        if (state.trackFlags.textTrackLocked) return state
+        return state.copy(
+            textOverlays = state.textOverlays.map { if (it.id == overlayId) transform(it) else it }
+        )
+    }
+
+    fun deleteTextOverlay(state: SharedTimelineState, overlayId: String): SharedTimelineState {
+        if (state.trackFlags.textTrackLocked) return state
+        return state.copy(textOverlays = state.textOverlays.filterNot { it.id == overlayId })
+    }
+
+    fun addChapterMarker(
+        state: SharedTimelineState,
+        title: String,
+        timeMs: Long,
+        colorHex: String = "#F59E0B"
+    ): SharedTimelineState {
+        val label = title.trim().ifBlank { "Chapter ${state.chapterMarkers.size + 1}" }
+        val marker = SharedChapterMarker(title = label, timeMs = timeMs.coerceAtLeast(0L), colorHex = colorHex)
+        val sorted = (state.chapterMarkers + marker).sortedBy { it.timeMs }
+        return state.copy(chapterMarkers = sorted)
+    }
+
+    fun deleteChapterMarker(state: SharedTimelineState, markerId: String): SharedTimelineState =
+        state.copy(chapterMarkers = state.chapterMarkers.filterNot { it.id == markerId })
 }

@@ -4,16 +4,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.lumacut.desktop.input.DesktopKeyEventHandler
 import com.lumacut.desktop.state.DesktopEditorController
 import com.lumacut.desktop.theme.LumaCutDesktopTheme
 import com.lumacut.desktop.ui.DesktopNleStudioScreen
@@ -21,11 +16,13 @@ import org.jetbrains.skia.Image
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
+import java.awt.Toolkit
+import java.awt.datatransfer.StringSelection
 import java.io.File
 
 fun main() = application {
     val controller = remember { DesktopEditorController() }
-    val windowState = rememberWindowState(width = 1360.dp, height = 840.dp)
+    val windowState = rememberWindowState(width = 1380.dp, height = 860.dp)
     val appIcon = remember {
         runCatching {
             val stream = object {}.javaClass.getResourceAsStream("/lumacut.png")
@@ -36,6 +33,34 @@ fun main() = application {
                 null
             }
         }.getOrNull()
+    }
+
+    val openSaveProjectDialog: () -> Unit = {
+        val out = openSaveFileDialog(
+            title = "Save LumaCut Project",
+            defaultName = sanitizeFileName(controller.uiState.value.timeline.projectTitle),
+            extension = ".lumacut.json"
+        )
+        if (out != null) controller.saveProjectJson(out)
+    }
+
+    val openLoadProjectDialog: () -> Unit = {
+        val files = openNativeFileDialog(
+            title = "Open LumaCut Project (.lumacut.json)",
+            multiple = false,
+            extensions = setOf("json")
+        )
+        files.firstOrNull()?.let { controller.loadProjectJson(it) }
+    }
+
+    val keyEventHandler = remember(controller) {
+        DesktopKeyEventHandler { action ->
+            controller.handleShortcut(
+                action = action,
+                onSaveProjectDialog = openSaveProjectDialog,
+                onOpenProjectDialog = openLoadProjectDialog
+            )
+        }
     }
 
     DisposableEffect(Unit) {
@@ -51,49 +76,10 @@ fun main() = application {
         title = "LumaCut Studio — Windows Video Editor",
         icon = appIcon,
         onPreviewKeyEvent = { event ->
-            if (event.type == KeyEventType.KeyDown) {
-                when {
-                    event.key == Key.Spacebar -> {
-                        controller.togglePlayPause()
-                        true
-                    }
-                    event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z -> {
-                        controller.redo()
-                        true
-                    }
-                    event.isCtrlPressed && event.key == Key.Z -> {
-                        controller.undo()
-                        true
-                    }
-                    event.isCtrlPressed && event.key == Key.Y -> {
-                        controller.redo()
-                        true
-                    }
-                    !event.isCtrlPressed && event.key == Key.S -> {
-                        controller.splitAtPlayhead()
-                        true
-                    }
-                    !event.isCtrlPressed && event.key == Key.M -> {
-                        controller.toggleMuteAllImportedVideos()
-                        true
-                    }
-                    event.key == Key.Delete || event.key == Key.Backspace -> {
-                        controller.deleteSelected()
-                        true
-                    }
-                    event.key == Key.DirectionLeft -> {
-                        controller.stepFrame(-100L)
-                        true
-                    }
-                    event.key == Key.DirectionRight -> {
-                        controller.stepFrame(100L)
-                        true
-                    }
-                    else -> false
-                }
-            } else {
-                false
-            }
+            keyEventHandler.handleKeyEvent(
+                event = event,
+                isTextInputFocused = controller.uiState.value.isTextInputFocused
+            )
         }
     ) {
         LumaCutDesktopTheme {
@@ -116,22 +102,34 @@ fun main() = application {
                     controller.importAudioFiles(files)
                 },
                 onPickExportDestination = {
-                    val out = openSaveMp4Dialog(controller.uiState.value.timeline.projectTitle)
-                    if (out != null) {
-                        controller.startExport(out)
-                    }
+                    val out = openSaveFileDialog(
+                        title = "Export MP4 Video",
+                        defaultName = sanitizeFileName(controller.uiState.value.timeline.projectTitle),
+                        extension = ".mp4"
+                    )
+                    if (out != null) controller.startExport(out)
                 },
+                onSaveProjectDialog = openSaveProjectDialog,
+                onOpenProjectDialog = openLoadProjectDialog,
                 onRevealInExplorer = { file ->
                     runCatching {
                         if (Desktop.isDesktopSupported()) {
                             Desktop.getDesktop().open(file.parentFile ?: file)
                         }
                     }
+                },
+                onCopyToClipboard = { text, _ ->
+                    runCatching {
+                        Toolkit.getDefaultToolkit().systemClipboard.setContents(StringSelection(text), null)
+                    }
                 }
             )
         }
     }
 }
+
+private fun sanitizeFileName(raw: String): String =
+    raw.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LumaCut_Project" }
 
 private fun openNativeFileDialog(
     title: String,
@@ -151,16 +149,19 @@ private fun openNativeFileDialog(
     return selected.filter { it.exists() && it.isFile }
 }
 
-private fun openSaveMp4Dialog(projectTitle: String): File? {
-    val safeName = projectTitle.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LumaCut_Export" }
-    val dialog = FileDialog(null as Frame?, "Export MP4 Video", FileDialog.SAVE).apply {
-        file = "$safeName.mp4"
+private fun openSaveFileDialog(
+    title: String,
+    defaultName: String,
+    extension: String
+): File? {
+    val dialog = FileDialog(null as Frame?, title, FileDialog.SAVE).apply {
+        file = if (defaultName.lowercase().endsWith(extension.lowercase())) defaultName else "$defaultName$extension"
         isVisible = true
     }
     val dir = dialog.directory
     val file = dialog.file
     dialog.dispose()
     if (dir == null || file == null) return null
-    val finalName = if (file.lowercase().endsWith(".mp4")) file else "$file.mp4"
+    val finalName = if (file.lowercase().endsWith(extension.lowercase())) file else "$file$extension"
     return File(dir, finalName)
 }

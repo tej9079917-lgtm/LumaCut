@@ -15,6 +15,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
@@ -37,8 +38,8 @@ data class FfmpegAvailability(
 
 /**
  * Windows / JVM Media Engine powered by bundled or system FFmpeg & FFprobe.
- * Handles media metadata probing, frame-accurate preview decoding, synchronized
- * audio preview (respecting Mute All Imported Videos), and MP4 export.
+ * Handles probing, live color-graded frame extraction, freeze-frame PNG capture,
+ * synchronized audio preview (honoring Mute All Clips + Track Solo + Fades), and MP4 export.
  */
 class DesktopMediaEngine {
 
@@ -80,24 +81,13 @@ class DesktopMediaEngine {
 
         val onPath = runCatching {
             val proc = ProcessBuilder(ffmpegBin, "-version").redirectErrorStream(true).start()
-            val exit = proc.waitFor()
-            exit == 0
+            proc.waitFor() == 0
         }.getOrDefault(false)
 
         return if (onPath) {
-            FfmpegAvailability(
-                isAvailable = true,
-                ffmpegPath = ffmpegBin,
-                ffprobePath = ffprobeBin,
-                sourceLabel = "System FFmpeg"
-            )
+            FfmpegAvailability(true, ffmpegBin, ffprobeBin, "System FFmpeg")
         } else {
-            FfmpegAvailability(
-                isAvailable = false,
-                ffmpegPath = ffmpegBin,
-                ffprobePath = ffprobeBin,
-                sourceLabel = "FFmpeg Not Found"
-            )
+            FfmpegAvailability(false, ffmpegBin, ffprobeBin, "FFmpeg Not Found")
         }
     }
 
@@ -149,25 +139,46 @@ class DesktopMediaEngine {
         clip: SharedVideoClip,
         sourceTimeMs: Long
     ): ImageBitmap? = withContext(Dispatchers.IO) {
+        if (clip.isFreezeFrame && clip.colorGrade.isIdentity) {
+            val file = File(clip.filePath)
+            if (file.exists()) {
+                return@withContext runCatching {
+                    Image.makeFromEncoded(file.readBytes()).toComposeImageBitmap()
+                }.getOrNull()
+            }
+        }
         if (!availability.isAvailable) return@withContext null
-        val bucketMs = (sourceTimeMs.coerceIn(0L, clip.sourceDurationMs) / 100L) * 100L
-        val key = "${clip.filePath}@$bucketMs"
+
+        val bucketMs = if (clip.isFreezeFrame) 0L else (sourceTimeMs.coerceIn(0L, clip.sourceDurationMs) / 100L) * 100L
+        val colorChain = FfmpegCommandBuilder.buildColorFilterChain(clip.colorGrade)
+        val key = "${clip.filePath}@$bucketMs#$colorChain"
         frameCache[key]?.let { return@withContext it }
 
         val secStr = String.format(Locale.US, "%.3f", bucketMs / 1000.0)
+        val vf = if (colorChain.isNotEmpty()) "scale=960:-2,$colorChain" else "scale=960:-2"
+
         val bitmap = runCatching {
-            val cmd = listOf(
-                availability.ffmpegPath,
-                "-hide_banner",
-                "-loglevel", "error",
-                "-ss", secStr,
-                "-i", clip.filePath,
-                "-frames:v", "1",
-                "-vf", "scale=960:-2",
-                "-f", "image2pipe",
-                "-vcodec", "png",
-                "-"
-            )
+            val cmd = buildList {
+                add(availability.ffmpegPath)
+                add("-hide_banner")
+                add("-loglevel")
+                add("error")
+                if (!clip.isFreezeFrame) {
+                    add("-ss")
+                    add(secStr)
+                }
+                add("-i")
+                add(clip.filePath)
+                add("-frames:v")
+                add("1")
+                add("-vf")
+                add(vf)
+                add("-f")
+                add("image2pipe")
+                add("-vcodec")
+                add("png")
+                add("-")
+            }
             val proc = ProcessBuilder(cmd).start()
             val bytes = proc.inputStream.readBytes()
             proc.waitFor()
@@ -175,26 +186,50 @@ class DesktopMediaEngine {
         }.getOrNull()
 
         if (bitmap != null) {
-            if (frameCache.size > 90) {
-                frameCache.clear()
-            }
+            if (frameCache.size > 90) frameCache.clear()
             frameCache[key] = bitmap
         }
         bitmap
     }
 
     /**
-     * Starts real-time PCM audio preview from [startPlayheadMs] onward via FFmpeg + Java Sound,
-     * honoring Mute All Imported Videos, per-clip mutes, volumes, and independent music tracks.
+     * Captures a full-resolution PNG snapshot of [clip] at [sourceTimeMs] for Freeze Frame insertion.
      */
+    suspend fun captureFreezeFramePng(
+        clip: SharedVideoClip,
+        sourceTimeMs: Long
+    ): File? = withContext(Dispatchers.IO) {
+        if (!availability.isAvailable) return@withContext null
+        val freezeDir = File(System.getProperty("java.io.tmpdir"), "lumacut_freeze_frames").apply { mkdirs() }
+        val outFile = File(freezeDir, "freeze_${UUID.randomUUID()}.png")
+        val secStr = String.format(Locale.US, "%.3f", sourceTimeMs.coerceIn(0L, clip.sourceDurationMs) / 1000.0)
+        val ok = runCatching {
+            val cmd = listOf(
+                availability.ffmpegPath,
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-ss", secStr,
+                "-i", clip.filePath,
+                "-frames:v", "1",
+                outFile.absolutePath
+            )
+            val proc = ProcessBuilder(cmd).start()
+            proc.waitFor() == 0 && outFile.exists() && outFile.length() > 0L
+        }.getOrDefault(false)
+        if (ok) outFile else null
+    }
+
     suspend fun startAudioPreview(
         timeline: SharedTimelineState,
         startPlayheadMs: Long
     ) = withContext(Dispatchers.IO) {
         stopAudioPreview()
         if (!availability.isAvailable) return@withContext
-        val hasAudibleVideo = timeline.videoClips.any { !it.effectiveMuted(timeline.muteAllImportedVideos) }
-        val audibleAudio = timeline.audioClips.filter { it.isAudible }
+        val hasAudibleVideo = timeline.videoClips.any {
+            !it.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)
+        }
+        val audibleAudio = timeline.audioClips.filter { it.effectiveAudible(timeline.trackFlags) }
         if (!hasAudibleVideo && audibleAudio.isEmpty()) return@withContext
 
         val args = buildAudioPreviewCommand(timeline, startPlayheadMs, audibleAudio) ?: return@withContext
@@ -222,9 +257,7 @@ class DesktopMediaEngine {
     }
 
     fun stopAudioPreview() {
-        activeAudioProcess?.let { proc ->
-            runCatching { proc.destroyForcibly() }
-        }
+        activeAudioProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
         activeAudioProcess = null
         activeAudioLine?.let { line ->
             runCatching {
@@ -251,26 +284,31 @@ class DesktopMediaEngine {
         val mixInputs = mutableListOf<String>()
         var inputIdx = 0
 
-        // Build video audio bus (only if at least one video clip is audible)
-        val hasAudibleVideo = timeline.videoClips.any { !it.effectiveMuted(timeline.muteAllImportedVideos) }
+        val hasAudibleVideo = timeline.videoClips.any {
+            !it.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)
+        }
         if (hasAudibleVideo && timeline.videoClips.isNotEmpty()) {
             val videoAudioLabels = mutableListOf<String>()
             timeline.videoClips.forEachIndexed { idx, clip ->
-                args += listOf("-i", clip.filePath)
-                val myIdx = inputIdx++
                 val label = "[va$idx]"
-                if (clip.effectiveMuted(timeline.muteAllImportedVideos)) {
+                if (clip.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)) {
                     val durSec = String.format(Locale.US, "%.3f", clip.durationMs / 1000.0)
                     filterChains += "anullsrc=channel_layout=stereo:sample_rate=48000,atrim=duration=$durSec,asetpts=PTS-STARTPTS$label"
                 } else {
+                    args += listOf("-i", clip.filePath)
+                    val myIdx = inputIdx++
                     val startSec = String.format(Locale.US, "%.3f", clip.trimStartMs / 1000.0)
                     val endSec = String.format(Locale.US, "%.3f", clip.trimEndMs / 1000.0)
                     val vol = String.format(Locale.US, "%.3f", clip.volume.coerceIn(0f, 2f))
                     val atempo = FfmpegCommandBuilder.buildAtempoChain(clip.safeSpeed)
+                    val fades = FfmpegCommandBuilder.buildAudioFadeChain(clip.durationMs, clip.fadeInMs, clip.fadeOutMs)
                     filterChains += buildString {
                         append("[$myIdx:a]atrim=start=$startSec:end=$endSec,asetpts=PTS-STARTPTS,")
+                        if (clip.isReversed) append("areverse,")
                         if (atempo.isNotEmpty()) append(atempo).append(",")
-                        append("volume=$vol,aformat=sample_rates=48000:channel_layouts=stereo$label")
+                        append("volume=$vol,")
+                        if (fades.isNotEmpty()) append(fades).append(",")
+                        append("aformat=sample_rates=48000:channel_layouts=stereo$label")
                     }
                 }
                 videoAudioLabels += label
@@ -287,9 +325,12 @@ class DesktopMediaEngine {
             val endSec = String.format(Locale.US, "%.3f", audio.trimEndMs / 1000.0)
             val vol = String.format(Locale.US, "%.3f", audio.volume.coerceIn(0f, 2f))
             val delay = audio.startTimeMs.coerceAtLeast(0L)
+            val fades = FfmpegCommandBuilder.buildAudioFadeChain(audio.durationMs, audio.fadeInMs, audio.fadeOutMs)
             filterChains += buildString {
                 append("[$myIdx:a]atrim=start=$startSec:end=$endSec,asetpts=PTS-STARTPTS,")
-                append("volume=$vol,aformat=sample_rates=48000:channel_layouts=stereo")
+                append("volume=$vol,")
+                if (fades.isNotEmpty()) append(fades).append(",")
+                append("aformat=sample_rates=48000:channel_layouts=stereo")
                 if (delay > 0L) append(",adelay=${delay}|${delay}")
                 append(label)
             }
@@ -326,7 +367,7 @@ class DesktopMediaEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         if (!availability.isAvailable) {
             return@withContext Result.failure(
-                IllegalStateException("FFmpeg was not found. Install FFmpeg or use the Windows release bundle which includes FFmpeg automatically.")
+                IllegalStateException("FFmpeg was not found. Install FFmpeg or use the Windows release bundle.")
             )
         }
         if (timeline.videoClips.isEmpty()) {
@@ -391,9 +432,7 @@ class DesktopMediaEngine {
     }
 
     fun cancelExport() {
-        activeExportProcess?.let { proc ->
-            runCatching { proc.destroyForcibly() }
-        }
+        activeExportProcess?.let { proc -> runCatching { proc.destroyForcibly() } }
         activeExportProcess = null
     }
 

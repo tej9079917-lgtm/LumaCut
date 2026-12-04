@@ -81,6 +81,8 @@ import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VideoCameraBack
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -94,11 +96,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.lumacut.shared.TimelineZoomState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -394,6 +399,26 @@ fun EditorScreen(
         uri?.let { viewModel.importProjectBundle(it) }
     }
 
+    val createPortableProjectJson = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        uri?.let { viewModel.exportPortableProjectJsonToUri(it) }
+    }
+
+    val openPortableProjectJson = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        uri?.let { viewModel.importPortableProjectJsonFromUri(it) }
+    }
+
+    val onSavePortableProjectAction: () -> Unit = {
+        val safeName = state.projectTitle.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "LumaCut_Project" }
+        createPortableProjectJson.launch("$safeName.lumacut.json")
+    }
+    val onOpenPortableProjectAction: () -> Unit = {
+        openPortableProjectJson.launch(arrayOf("application/json", "text/plain", "*/*"))
+    }
+
     val requestVoiceoverMicPermission = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -544,8 +569,13 @@ fun EditorScreen(
                     onStepBack = { viewModel.stepFrame(-100L) },
                     onStepForward = { viewModel.stepFrame(100L) },
                     onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
+                    onToggleMagneticSnap = { viewModel.toggleMagneticSnap() },
                     onToggleScopes = { viewModel.toggleVideoScopes() },
                     onZoomChange = { viewModel.setTimelineZoom(it) },
+                    onZoomNormalizedSlider = { viewModel.setTimelineZoomNormalized(it) },
+                    onFitTimelineToView = { viewModel.fitTimelineToView() },
+                    onSavePortableProject = onSavePortableProjectAction,
+                    onOpenPortableProject = onOpenPortableProjectAction,
                     onOpenExport = { viewModel.openExportSheet() },
                     onPickMainMedia = {
                         pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -660,8 +690,16 @@ fun EditorScreen(
                             playheadMs = state.playheadMs,
                             isPlaying = state.isPlaying,
                             zoom = state.timelineZoom,
+                            zoomState = state.zoomState,
+                            snapGuideLabel = state.snapGuideLabel,
                             selection = state.selection,
                             onSeek = { viewModel.scrubTo(it) },
+                            onScaleZoom = { viewModel.scaleTimelineZoomBy(it) },
+                            onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
+                            onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
+                            onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                            onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
+                            onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                             onPauseForScrub = { viewModel.pausePlayback() },
                             onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                             onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
@@ -731,6 +769,8 @@ fun EditorScreen(
                         onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
                         onOpenStudioHelp = { showStudioHelpDirectory = true },
                         onOpenSettings = onOpenSettings,
+                        onSavePortableProject = onSavePortableProjectAction,
+                        onOpenPortableProject = onOpenPortableProjectAction,
                         onUndo = { viewModel.undo() },
                         onRedo = { viewModel.redo() },
                         onOpenHistory = { viewModel.openHistorySheet() },
@@ -757,8 +797,16 @@ fun EditorScreen(
                                 playheadMs = state.playheadMs,
                                 isPlaying = state.isPlaying,
                                 zoom = state.timelineZoom,
+                                zoomState = state.zoomState,
+                                snapGuideLabel = state.snapGuideLabel,
                                 selection = state.selection,
                                 onSeek = { viewModel.scrubTo(it) },
+                                onScaleZoom = { viewModel.scaleTimelineZoomBy(it) },
+                                onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
+                                onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
+                                onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                                onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
+                                onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                                 onPauseForScrub = { viewModel.pausePlayback() },
                                 onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                                 onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
@@ -884,7 +932,8 @@ fun EditorScreen(
                             playheadMs = state.playheadMs,
                             totalDurationMs = state.timeline.totalDurationMs,
                             isPlaying = state.isPlaying,
-                            zoom = state.timelineZoom,
+                            zoomState = state.zoomState,
+                            magneticSnapEnabled = state.timeline.magneticSnapEnabled,
                             showScopes = state.showVideoScopes,
                             hasAudioBeats = state.timeline.audioClips.any { it.timelineBeatPositionsMs().isNotEmpty() },
                             muteAllImportedVideos = state.timeline.muteAllImportedVideos,
@@ -895,8 +944,12 @@ fun EditorScreen(
                             onSnapNextBeat = { viewModel.snapPlayheadToBeat(next = true) },
                             onToggleScopes = { viewModel.toggleVideoScopes() },
                             onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
+                            onToggleMagneticSnap = { viewModel.toggleMagneticSnap() },
                             onQuickSplit = { viewModel.splitSelectedAtPlayhead() },
-                            onZoomChange = { viewModel.setTimelineZoom(it) }
+                            onZoomOut = { viewModel.zoomTimelineOut() },
+                            onZoomIn = { viewModel.zoomTimelineIn() },
+                            onZoomNormalizedSlider = { viewModel.setTimelineZoomNormalized(it) },
+                            onFitTimeline = { viewModel.fitTimelineToView() }
                         )
 
                         if (workspaceLayout == WorkspaceLayoutMode.TIMELINE_TOP) {
@@ -959,8 +1012,16 @@ fun EditorScreen(
                                 playheadMs = state.playheadMs,
                                 isPlaying = state.isPlaying,
                                 zoom = state.timelineZoom,
+                                zoomState = state.zoomState,
+                                snapGuideLabel = state.snapGuideLabel,
                                 selection = state.selection,
                                 onSeek = { viewModel.scrubTo(it) },
+                                onScaleZoom = { viewModel.scaleTimelineZoomBy(it) },
+                                onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
+                                onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
+                                onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                                onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
+                                onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                                 onPauseForScrub = { viewModel.pausePlayback() },
                                 onSelectMainClip = { viewModel.selectItem(SelectedItem.MainClipItem(it)) },
                                 onSelectOverlay = { viewModel.selectItem(SelectedItem.OverlayItem(it)) },
@@ -1049,6 +1110,7 @@ fun EditorScreen(
                         onOpenChapters = { showChapterMarkersSheet = true },
                         onOpenBrandKit = { showBrandKitSheet = true },
                         onInsertFreezeFrame = { viewModel.insertFreezeFrameAtPlayhead() },
+                        onToggleReverseMainClip = { id -> viewModel.toggleReverseClip(id) },
                         onSplit = { viewModel.splitSelectedAtPlayhead() },
                         onDuplicate = { viewModel.duplicateSelected() },
                         onDelete = { viewModel.deleteSelected() },
@@ -1444,7 +1506,8 @@ private fun TransportControlBar(
     playheadMs: Long,
     totalDurationMs: Long,
     isPlaying: Boolean,
-    zoom: Float,
+    zoomState: TimelineZoomState,
+    magneticSnapEnabled: Boolean,
     showScopes: Boolean,
     hasAudioBeats: Boolean,
     muteAllImportedVideos: Boolean,
@@ -1455,8 +1518,12 @@ private fun TransportControlBar(
     onSnapNextBeat: () -> Unit,
     onToggleScopes: () -> Unit,
     onToggleMuteAllVideos: () -> Unit,
+    onToggleMagneticSnap: () -> Unit,
     onQuickSplit: () -> Unit,
-    onZoomChange: (Float) -> Unit
+    onZoomOut: () -> Unit,
+    onZoomIn: () -> Unit,
+    onZoomNormalizedSlider: (Float) -> Unit,
+    onFitTimeline: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -1567,6 +1634,27 @@ private fun TransportControlBar(
                     maxLines = 1
                 )
             }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (magneticSnapEnabled) AmberContainer else ActiveRail)
+                    .border(
+                        1.dp,
+                        if (magneticSnapEnabled) CinemaAmber else BorderHairline,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onToggleMagneticSnap() }
+                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                    .testTag("magnetic_snap_toggle"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (magneticSnapEnabled) "Snap" else "Free",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (magneticSnapEnabled) CinemaAmber else SilverMuted,
+                    maxLines = 1
+                )
+            }
             Spacer(modifier = Modifier.width(2.dp))
             IconButton(
                 onClick = onToggleScopes,
@@ -1581,21 +1669,33 @@ private fun TransportControlBar(
             }
             IconButton(
                 onClick = onQuickSplit,
-                modifier = Modifier.size(36.dp).testTag("transport_split_button")
+                modifier = Modifier.size(34.dp).testTag("transport_split_button")
             ) {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split at playhead", tint = CinemaAmber, modifier = Modifier.size(18.dp))
             }
             IconButton(
-                onClick = { onZoomChange(zoom - 0.3f) },
-                modifier = Modifier.size(30.dp)
+                onClick = onZoomOut,
+                modifier = Modifier.size(28.dp).testTag("timeline_zoom_out_button")
             ) {
-                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out timeline", tint = SilverMuted, modifier = Modifier.size(17.dp))
+                Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out timeline", tint = SilverMuted, modifier = Modifier.size(16.dp))
+            }
+            Slider(
+                value = zoomState.toNormalizedSlider(),
+                onValueChange = onZoomNormalizedSlider,
+                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber),
+                modifier = Modifier.width(76.dp).testTag("timeline_zoom_slider")
+            )
+            IconButton(
+                onClick = onZoomIn,
+                modifier = Modifier.size(28.dp).testTag("timeline_zoom_in_button")
+            ) {
+                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in timeline", tint = SilverMuted, modifier = Modifier.size(16.dp))
             }
             IconButton(
-                onClick = { onZoomChange(zoom + 0.3f) },
-                modifier = Modifier.size(30.dp)
+                onClick = onFitTimeline,
+                modifier = Modifier.size(28.dp).testTag("timeline_zoom_fit_button")
             ) {
-                Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in timeline", tint = SilverMuted, modifier = Modifier.size(17.dp))
+                Icon(Icons.Default.FitScreen, contentDescription = "Fit timeline to view", tint = CinemaAmber, modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -2017,6 +2117,7 @@ private fun ContextualToolRail(
     onOpenChapters: () -> Unit = {},
     onOpenBrandKit: () -> Unit = {},
     onInsertFreezeFrame: () -> Unit,
+    onToggleReverseMainClip: (String) -> Unit = {},
     onSplit: () -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
@@ -2357,6 +2458,15 @@ private fun ContextualToolRail(
                     ToolRailButton(icon = Icons.Default.Subtitles, label = "Auto CC", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.CAPTIONS, onClick = { onOpenInspector(InspectorTab.CAPTIONS) }, testTag = "clip_captions_button")
                     ToolRailButton(icon = Icons.Default.Crop, label = "Mask", tint = TrackVideoBlue, isActive = state.activeInspector == InspectorTab.MASK, onClick = { onOpenInspector(InspectorTab.MASK) }, testTag = "clip_mask_button")
                     ToolRailButton(icon = Icons.Default.AcUnit, label = "Freeze", tint = CinemaAmber, onClick = onInsertFreezeFrame, testTag = "clip_freeze_button")
+                    val isClipReversed = state.timeline.mainClips.firstOrNull { it.id == sel.clipId }?.isReversed == true
+                    ToolRailButton(
+                        icon = Icons.Default.Replay,
+                        label = if (isClipReversed) "Reversed" else "Reverse",
+                        tint = CinemaAmber,
+                        isActive = isClipReversed,
+                        onClick = { onToggleReverseMainClip(sel.clipId) },
+                        testTag = "clip_reverse_button"
+                    )
                     ToolRailButton(icon = Icons.Default.Animation, label = "Motion", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.KEYFRAMES, onClick = { onOpenInspector(InspectorTab.KEYFRAMES) }, testTag = "clip_keyframes_button")
                     ToolRailButton(icon = Icons.Default.Speed, label = "Speed", tint = TrackAudioRose, isActive = state.activeInspector == InspectorTab.SPEED, onClick = { onOpenInspector(InspectorTab.SPEED) }, testTag = "clip_speed_button")
                     ToolRailButton(icon = Icons.Default.Compare, label = "Transition", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSITION, onClick = onOpenTransitions, testTag = "clip_transition_button")

@@ -79,10 +79,13 @@ import com.example.media.OfflineSpeechModelManager
 import com.example.media.OnlineVoiceCloneTtsEngine
 import com.example.media.PhoneticTransliterator
 import com.example.media.RenderQueueManager
+import com.example.media.SharedProjectBridge
 import com.example.media.SpeedRampPreset
 import com.example.media.SrtCodec
 import com.example.media.StudioCreativeTools
 import com.example.media.VoiceoverRecorder
+import com.lumacut.shared.MagneticSnapEngine
+import com.lumacut.shared.TimelineZoomState
 import com.example.media.YouTubeImportedAsset
 import com.example.security.ClonedVoiceProfile
 import com.example.security.OnlineVoiceCloneProvider
@@ -197,6 +200,9 @@ data class EditorUiState(
     val seekNonce: Long = 0L,
     val isPlaying: Boolean = false,
     val timelineZoom: Float = 1f,
+    val zoomState: TimelineZoomState = TimelineZoomState(baseDpPerSecond = 64f),
+    val timelineViewportWidthDp: Float = 360f,
+    val snapGuideLabel: String? = null,
     val isTimelineExpanded: Boolean = false,
     val selection: SelectedItem = SelectedItem.None,
     val activeInspector: InspectorTab = InspectorTab.NONE,
@@ -615,11 +621,35 @@ class EditorViewModel(
         }
     }
 
-    fun scrubTo(ms: Long) {
+    fun scrubTo(ms: Long, allowSnap: Boolean = true) {
         if (_uiState.value.isPlaying) {
             pausePlayback()
         }
-        seekTo(ms)
+        val state = _uiState.value
+        val total = state.timeline.totalDurationMs.coerceAtLeast(0L)
+        val clamped = ms.coerceIn(0L, total)
+        val snapResult = if (allowSnap && state.timeline.magneticSnapEnabled) {
+            val beats = state.timeline.audioClips
+                .flatMap { it.timelineBeatPositionsMs() }
+                .distinct()
+            MagneticSnapEngine.snap(
+                rawMs = clamped,
+                enabled = true,
+                zoomState = state.zoomState,
+                clipBoundariesMs = state.timeline.allSnapBoundariesMs(),
+                markerTimesMs = state.timeline.chapterMarkers.map { it.timeMs },
+                beatTimesMs = beats
+            )
+        } else {
+            com.lumacut.shared.MagneticSnapResult(clamped, snapped = false)
+        }
+        _uiState.update {
+            it.copy(
+                playheadMs = snapResult.timeMs.coerceIn(0L, total),
+                seekNonce = it.seekNonce + 1L,
+                snapGuideLabel = if (snapResult.snapped) snapResult.targetLabel else null
+            )
+        }
     }
 
     fun stepFrame(deltaMs: Long) {
@@ -653,7 +683,189 @@ class EditorViewModel(
     }
 
     fun setTimelineZoom(zoom: Float) {
-        _uiState.update { it.copy(timelineZoom = zoom.coerceIn(0.45f, 3.0f)) }
+        _uiState.update {
+            val updated = it.zoomState.withScale(zoom)
+            it.copy(timelineZoom = updated.clampedScale, zoomState = updated)
+        }
+    }
+
+    fun zoomTimelineIn() {
+        _uiState.update {
+            val updated = it.zoomState.zoomIn()
+            it.copy(timelineZoom = updated.clampedScale, zoomState = updated)
+        }
+    }
+
+    fun zoomTimelineOut() {
+        _uiState.update {
+            val updated = it.zoomState.zoomOut()
+            it.copy(timelineZoom = updated.clampedScale, zoomState = updated)
+        }
+    }
+
+    fun scaleTimelineZoomBy(factor: Float) {
+        _uiState.update {
+            val updated = it.zoomState.scaleBy(factor)
+            it.copy(timelineZoom = updated.clampedScale, zoomState = updated)
+        }
+    }
+
+    fun setTimelineZoomNormalized(normalized: Float) {
+        _uiState.update {
+            val updated = it.zoomState.fromNormalizedSlider(normalized)
+            it.copy(timelineZoom = updated.clampedScale, zoomState = updated)
+        }
+    }
+
+    fun updateTimelineViewportWidth(widthDp: Float) {
+        if (widthDp > 100f) {
+            _uiState.update { it.copy(timelineViewportWidthDp = widthDp) }
+        }
+    }
+
+    fun fitTimelineToView() {
+        _uiState.update { state ->
+            val fitted = state.zoomState.fitToViewport(
+                totalDurationMs = state.timeline.totalDurationMs.coerceAtLeast(5_000L),
+                viewportWidthDp = state.timelineViewportWidthDp
+            )
+            state.copy(timelineZoom = fitted.clampedScale, zoomState = fitted)
+        }
+        val pct = _uiState.value.zoomState.zoomPercent
+        _feedback.tryEmit("Timeline fitted ($pct%)")
+    }
+
+    fun toggleMagneticSnap() {
+        val state = _uiState.value
+        val next = !state.timeline.magneticSnapEnabled
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(magneticSnapEnabled = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Magnetic Snap ON" else "Magnetic Snap OFF"
+            )
+        )
+        _feedback.tryEmit(if (next) "Magnetic Snap ON" else "Magnetic Snap OFF")
+    }
+
+    fun toggleVideoTrackLock() {
+        val state = _uiState.value
+        val next = !state.timeline.videoTrackLocked
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(videoTrackLocked = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Lock V1 Video Track" else "Unlock V1 Video Track"
+            )
+        )
+        _feedback.tryEmit(if (next) "V1 Video track locked" else "V1 Video track unlocked")
+    }
+
+    fun toggleAudioTrackLock() {
+        val state = _uiState.value
+        val next = !state.timeline.audioTrackLocked
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(audioTrackLocked = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Lock A1 Audio Track" else "Unlock A1 Audio Track"
+            )
+        )
+        _feedback.tryEmit(if (next) "A1 Audio track locked" else "A1 Audio track unlocked")
+    }
+
+    fun toggleVideoTrackSolo() {
+        val state = _uiState.value
+        val next = !state.timeline.videoTrackSolo
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(videoTrackSolo = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Solo V1 Video Track" else "Unsolo V1 Video Track"
+            )
+        )
+        _feedback.tryEmit(if (next) "V1 Video track soloed" else "V1 Video solo cleared")
+    }
+
+    fun toggleAudioTrackSolo() {
+        val state = _uiState.value
+        val next = !state.timeline.audioTrackSolo
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(audioTrackSolo = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Solo A1 Audio Track" else "Unsolo A1 Audio Track"
+            )
+        )
+        _feedback.tryEmit(if (next) "A1 Audio track soloed" else "A1 Audio solo cleared")
+    }
+
+    fun exportPortableProjectJsonToUri(uri: Uri) {
+        val state = _uiState.value
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val json = SharedProjectBridge.exportToJson(
+                    projectTitle = state.projectTitle,
+                    aspectRatio = state.aspectRatio,
+                    timeline = state.timeline
+                )
+                appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                } ?: error("Unable to open output stream")
+            }.fold(
+                onSuccess = { _feedback.tryEmit("Saved portable .lumacut.json project") },
+                onFailure = { err -> _feedback.tryEmit("Project save failed: ${err.message}") }
+            )
+        }
+    }
+
+    fun importPortableProjectJsonFromUri(uri: Uri) {
+        pausePlayback()
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val raw = appContext.contentResolver.openInputStream(uri)
+                    ?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }
+                    ?: error("Unable to read project file")
+                SharedProjectBridge.importFromJson(raw).getOrThrow()
+            }.fold(
+                onSuccess = { imported ->
+                    val beforeDoc = _uiState.value.toDocumentState()
+                    val afterDoc = EditorDocumentState(
+                        projectTitle = imported.projectTitle,
+                        aspectRatio = imported.aspectRatio,
+                        timeline = imported.timeline
+                    )
+                    withContext(Dispatchers.Main) {
+                        historyManager.breakCoalescing()
+                        dispatchCommand(
+                            TimelineSnapshotCommand(
+                                beforeDocument = beforeDoc,
+                                afterDocument = afterDoc,
+                                label = "Open ${imported.projectTitle}"
+                            ),
+                            newSelection = SelectedItem.None,
+                            newInspector = InspectorTab.NONE
+                        )
+                        seekTo(0L)
+                        _feedback.tryEmit("Opened '${imported.projectTitle}'")
+                    }
+                },
+                onFailure = { err ->
+                    _feedback.tryEmit("Open project failed: ${err.message}")
+                }
+            )
+        }
     }
 
     fun toggleTimelineExpanded() {
@@ -1217,6 +1429,10 @@ class EditorViewModel(
 
         when (val sel = state.selection) {
             is SelectedItem.MainClipItem -> {
+                if (state.timeline.videoTrackLocked) {
+                    _feedback.tryEmit("Unlock V1 Video track to split")
+                    return
+                }
                 val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == sel.clipId }
                 if (range == null || playhead <= range.startMs + minPiece || playhead >= range.endMs - minPiece) {
                     _feedback.tryEmit("Move playhead inside the clip to split")
@@ -1247,6 +1463,10 @@ class EditorViewModel(
                 _feedback.tryEmit("Split overlay layer")
             }
             is SelectedItem.AudioItem -> {
+                if (state.timeline.audioTrackLocked) {
+                    _feedback.tryEmit("Unlock A1 Audio track to split")
+                    return
+                }
                 val clip = state.timeline.audioClips.firstOrNull { it.id == sel.audioId }
                 if (clip == null || playhead <= clip.startTimeMs + minPiece || playhead >= clip.endTimeMs - minPiece) {
                     _feedback.tryEmit("Move playhead inside the audio clip to split")
@@ -1266,6 +1486,10 @@ class EditorViewModel(
                 _feedback.tryEmit("Split audio track")
             }
             else -> {
+                if (state.timeline.videoTrackLocked) {
+                    _feedback.tryEmit("Unlock V1 Video track to split")
+                    return
+                }
                 val range = state.timeline.mainClipAt(playhead)
                 if (range == null || playhead <= range.startMs + minPiece || playhead >= range.endMs - minPiece) {
                     _feedback.tryEmit("Position playhead inside a clip to cut")
@@ -1309,6 +1533,10 @@ class EditorViewModel(
     }
 
     fun trimMainClip(clipId: String, deltaStartMs: Long, deltaEndMs: Long) {
+        if (_uiState.value.timeline.videoTrackLocked) {
+            _feedback.tryEmit("Unlock V1 Video track to trim")
+            return
+        }
         val clip = _uiState.value.timeline.mainClips.firstOrNull { it.id == clipId } ?: return
         val maxEnd = if (clip.mediaType == MainMediaType.IMAGE) 30_000L else clip.sourceDurationMs
         val newStart = (clip.trimStartMs + deltaStartMs)
@@ -1376,6 +1604,10 @@ class EditorViewModel(
     }
 
     fun trimAudioClip(audioId: String, deltaTimelineStartMs: Long, deltaTrimStartMs: Long, deltaTrimEndMs: Long) {
+        if (_uiState.value.timeline.audioTrackLocked) {
+            _feedback.tryEmit("Unlock A1 Audio track to trim")
+            return
+        }
         val clip = _uiState.value.timeline.audioClips.firstOrNull { it.id == audioId } ?: return
         val shiftedStart = (clip.startTimeMs + deltaTimelineStartMs).coerceAtLeast(0L)
         val newTrimStart = (clip.trimStartMs + deltaTrimStartMs)
@@ -1458,9 +1690,14 @@ class EditorViewModel(
 
     fun deleteSelected() {
         pausePlayback()
+        val timeline = _uiState.value.timeline
         when (val sel = _uiState.value.selection) {
             is SelectedItem.MainClipItem -> {
-                val clips = _uiState.value.timeline.mainClips
+                if (timeline.videoTrackLocked) {
+                    _feedback.tryEmit("Unlock V1 Video track to delete")
+                    return
+                }
+                val clips = timeline.mainClips
                 val idx = clips.indexOfFirst { it.id == sel.clipId }
                 if (idx < 0) return
                 dispatchCommand(
@@ -1471,7 +1708,7 @@ class EditorViewModel(
                 _feedback.tryEmit("Removed clip")
             }
             is SelectedItem.OverlayItem -> {
-                val overlays = _uiState.value.timeline.overlays
+                val overlays = timeline.overlays
                 val idx = overlays.indexOfFirst { it.id == sel.overlayId }
                 if (idx < 0) return
                 dispatchCommand(
@@ -1482,7 +1719,11 @@ class EditorViewModel(
                 _feedback.tryEmit("Removed overlay")
             }
             is SelectedItem.AudioItem -> {
-                val audios = _uiState.value.timeline.audioClips
+                if (timeline.audioTrackLocked) {
+                    _feedback.tryEmit("Unlock A1 Audio track to delete")
+                    return
+                }
+                val audios = timeline.audioClips
                 val idx = audios.indexOfFirst { it.id == sel.audioId }
                 if (idx < 0) return
                 dispatchCommand(

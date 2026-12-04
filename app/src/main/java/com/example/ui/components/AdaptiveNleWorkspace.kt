@@ -83,6 +83,9 @@ import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VideoCameraBack
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.material3.Button
@@ -94,6 +97,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -175,6 +180,8 @@ fun CompactStudioTopBar(
     onOpenAddOnStore: () -> Unit,
     onOpenStudioHelp: () -> Unit,
     onOpenSettings: () -> Unit,
+    onSavePortableProject: () -> Unit = {},
+    onOpenPortableProject: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -324,7 +331,9 @@ fun CompactStudioTopBar(
                         onOpenAddOnStore = onOpenAddOnStore,
                         onOpenAutomationConsole = onOpenAutomationConsole,
                         onOpenStudioHelp = onOpenStudioHelp,
-                        onOpenSettings = onOpenSettings
+                        onOpenSettings = onOpenSettings,
+                        onSavePortableProject = onSavePortableProject,
+                        onOpenPortableProject = onOpenPortableProject
                     )
                 }
 
@@ -446,8 +455,13 @@ fun AdaptiveWideNleStudio(
     onStepBack: () -> Unit,
     onStepForward: () -> Unit,
     onToggleMuteAllVideos: () -> Unit,
+    onToggleMagneticSnap: () -> Unit = {},
     onToggleScopes: () -> Unit,
     onZoomChange: (Float) -> Unit,
+    onZoomNormalizedSlider: (Float) -> Unit = {},
+    onFitTimelineToView: () -> Unit = {},
+    onSavePortableProject: () -> Unit = {},
+    onOpenPortableProject: () -> Unit = {},
     onOpenExport: () -> Unit,
     onPickMainMedia: () -> Unit,
     onPickOverlayImage: () -> Unit,
@@ -657,7 +671,9 @@ fun AdaptiveWideNleStudio(
                     onOpenAddOnStore = onOpenAddOnStore,
                     onOpenAutomationConsole = onOpenAutomationConsole,
                     onOpenStudioHelp = onOpenStudioHelp,
-                    onOpenSettings = onOpenSettings
+                    onOpenSettings = onOpenSettings,
+                    onSavePortableProject = onSavePortableProject,
+                    onOpenPortableProject = onOpenPortableProject
                 )
             }
 
@@ -913,6 +929,23 @@ fun AdaptiveWideNleStudio(
                             )
                         }
 
+                        val snapOn = state.timeline.magneticSnapEnabled
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (snapOn) AmberContainer else ActiveRail)
+                                .border(1.dp, if (snapOn) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { onToggleMagneticSnap() }
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                                .testTag("wide_magnetic_snap_toggle")
+                        ) {
+                            Text(
+                                text = if (snapOn) "Snap" else "Free",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (snapOn) CinemaAmber else SilverMuted
+                            )
+                        }
+
                         IconButton(onClick = onToggleScopes, modifier = Modifier.size(32.dp)) {
                             Icon(
                                 Icons.Default.ShowChart,
@@ -921,11 +954,20 @@ fun AdaptiveWideNleStudio(
                                 modifier = Modifier.size(17.dp)
                             )
                         }
-                        IconButton(onClick = { onZoomChange(state.timelineZoom - 0.3f) }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { onZoomChange(state.zoomState.zoomOut().clampedScale) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.ZoomOut, contentDescription = "Zoom out timeline", tint = SilverMuted, modifier = Modifier.size(16.dp))
                         }
-                        IconButton(onClick = { onZoomChange(state.timelineZoom + 0.3f) }, modifier = Modifier.size(30.dp)) {
+                        Slider(
+                            value = state.zoomState.toNormalizedSlider(),
+                            onValueChange = onZoomNormalizedSlider,
+                            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber),
+                            modifier = Modifier.width(84.dp).testTag("wide_timeline_zoom_slider")
+                        )
+                        IconButton(onClick = { onZoomChange(state.zoomState.zoomIn().clampedScale) }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.ZoomIn, contentDescription = "Zoom in timeline", tint = SilverMuted, modifier = Modifier.size(16.dp))
+                        }
+                        IconButton(onClick = onFitTimelineToView, modifier = Modifier.size(28.dp).testTag("wide_timeline_zoom_fit_btn")) {
+                            Icon(Icons.Default.FitScreen, contentDescription = "Fit timeline to view", tint = CinemaAmber, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -1313,13 +1355,28 @@ private fun StudioOverflowDropdown(
     onOpenAddOnStore: () -> Unit,
     onOpenAutomationConsole: () -> Unit,
     onOpenStudioHelp: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onSavePortableProject: () -> Unit = {},
+    onOpenPortableProject: () -> Unit = {}
 ) {
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         modifier = Modifier.background(StudioSlate)
     ) {
+        DropdownMenuItem(
+            text = { Text("Save Project (.lumacut.json)", color = ChalkWhite) },
+            leadingIcon = { Icon(Icons.Default.Save, null, tint = CinemaAmber) },
+            onClick = { onDismiss(); onSavePortableProject() },
+            modifier = Modifier.testTag("save_portable_project_menu_item")
+        )
+        DropdownMenuItem(
+            text = { Text("Open Project (.lumacut.json)", color = ChalkWhite) },
+            leadingIcon = { Icon(Icons.Default.FolderOpen, null, tint = TrackOverlayEmerald) },
+            onClick = { onDismiss(); onOpenPortableProject() },
+            modifier = Modifier.testTag("open_portable_project_menu_item")
+        )
+        HorizontalDivider(color = BorderHairline)
         DropdownMenuItem(
             text = {
                 Text(
