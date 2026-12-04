@@ -112,6 +112,14 @@ enum class OnlineVoiceCloneProvider(
         signupUrl = "https://platform.openai.com/api-keys",
         supportsInstantClone = false
     ),
+    GEMINI_TTS(
+        displayName = "Gemini Neural TTS",
+        shortBadge = "Gemini TTS",
+        description = "Expressive multilingual Gemini 2.5 Flash TTS using your Gemini API key.",
+        keyHint = "AIzaSy...",
+        signupUrl = "https://aistudio.google.com/apikey",
+        supportsInstantClone = false
+    ),
     CARTESIA(
         displayName = "Cartesia Sonic Clone",
         shortBadge = "Cartesia",
@@ -148,6 +156,7 @@ data class VoiceCloneCredentialState(
     val activeProvider: OnlineVoiceCloneProvider = OnlineVoiceCloneProvider.ELEVENLABS,
     val hasElevenLabsKey: Boolean = false,
     val hasOpenAiTtsKey: Boolean = false,
+    val hasGeminiTtsKey: Boolean = false,
     val hasCartesiaKey: Boolean = false,
     val hasCustomTtsKey: Boolean = false,
     val customEndpointUrl: String = "",
@@ -157,6 +166,7 @@ data class VoiceCloneCredentialState(
     fun hasKeyFor(provider: OnlineVoiceCloneProvider): Boolean = when (provider) {
         OnlineVoiceCloneProvider.ELEVENLABS -> hasElevenLabsKey
         OnlineVoiceCloneProvider.OPENAI_TTS -> hasOpenAiTtsKey
+        OnlineVoiceCloneProvider.GEMINI_TTS -> hasGeminiTtsKey
         OnlineVoiceCloneProvider.CARTESIA -> hasCartesiaKey
         OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS -> hasCustomTtsKey && customEndpointUrl.startsWith("https://")
     }
@@ -215,8 +225,16 @@ class SecureCredentialStore private constructor(context: Context) {
 
     fun getAiApiKey(provider: AiCaptionProvider): String? {
         val prefKey = prefKeyFor(provider) ?: return null
-        val cipherBlob = prefs.getString(prefKey, null) ?: return null
-        return decrypt(cipherBlob)?.trim()?.takeIf { it.isNotEmpty() }
+        val direct = prefs.getString(prefKey, null)?.let { decrypt(it) }?.trim()?.takeIf { it.isNotEmpty() }
+        if (direct != null) return direct
+        // Seamlessly reuse Gemini/OpenAI keys saved via TTS settings
+        return when (provider) {
+            AiCaptionProvider.GEMINI_API_KEY ->
+                prefs.getString(KEY_GEMINI_TTS_API_KEY, null)?.let { decrypt(it) }?.trim()?.takeIf { it.isNotEmpty() }
+            AiCaptionProvider.OPENAI_WHISPER ->
+                prefs.getString(KEY_OPENAI_TTS_API_KEY, null)?.let { decrypt(it) }?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
     }
 
     // ---- Online AI Voice Clone & TTS Credential Management ----
@@ -244,6 +262,7 @@ class SecureCredentialStore private constructor(context: Context) {
             editor.putString(KEY_CUSTOM_TTS_URL, customEndpointUrl.trim())
         }
         editor.apply()
+        _aiState.value = readAiState()
         _voiceCloneState.value = readVoiceCloneState()
     }
 
@@ -253,6 +272,7 @@ class SecureCredentialStore private constructor(context: Context) {
             editor.remove(KEY_CUSTOM_TTS_URL)
         }
         editor.apply()
+        _aiState.value = readAiState()
         _voiceCloneState.value = readVoiceCloneState()
     }
 
@@ -262,11 +282,14 @@ class SecureCredentialStore private constructor(context: Context) {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
         if (direct != null) return direct
-        // Allow OpenAI TTS to seamlessly reuse the user's already-saved OpenAI Whisper key
-        if (provider == OnlineVoiceCloneProvider.OPENAI_TTS) {
-            return getAiApiKey(AiCaptionProvider.OPENAI_WHISPER)
+        // Allow OpenAI TTS & Gemini TTS to seamlessly reuse saved Auto-Caption keys
+        return when (provider) {
+            OnlineVoiceCloneProvider.OPENAI_TTS ->
+                prefs.getString(KEY_OPENAI_API_KEY, null)?.let { decrypt(it) }?.trim()?.takeIf { it.isNotEmpty() }
+            OnlineVoiceCloneProvider.GEMINI_TTS ->
+                prefs.getString(KEY_GEMINI_API_KEY, null)?.let { decrypt(it) }?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
         }
-        return null
     }
 
     fun getCustomTtsEndpointUrl(): String =
@@ -330,12 +353,14 @@ class SecureCredentialStore private constructor(context: Context) {
         val active = OnlineVoiceCloneProvider.fromStored(prefs.getString(KEY_ACTIVE_VOICE_PROVIDER, null))
         val elKey = getVoiceCloneApiKey(OnlineVoiceCloneProvider.ELEVENLABS)
         val oaKey = getVoiceCloneApiKey(OnlineVoiceCloneProvider.OPENAI_TTS)
+        val gemKey = getVoiceCloneApiKey(OnlineVoiceCloneProvider.GEMINI_TTS)
         val cartKey = getVoiceCloneApiKey(OnlineVoiceCloneProvider.CARTESIA)
         val customKey = getVoiceCloneApiKey(OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS)
         val customUrl = getCustomTtsEndpointUrl()
         val activeRaw = when (active) {
             OnlineVoiceCloneProvider.ELEVENLABS -> elKey.orEmpty()
             OnlineVoiceCloneProvider.OPENAI_TTS -> oaKey.orEmpty()
+            OnlineVoiceCloneProvider.GEMINI_TTS -> gemKey.orEmpty()
             OnlineVoiceCloneProvider.CARTESIA -> cartKey.orEmpty()
             OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS -> customKey.orEmpty()
         }
@@ -343,6 +368,7 @@ class SecureCredentialStore private constructor(context: Context) {
             activeProvider = active,
             hasElevenLabsKey = !elKey.isNullOrEmpty(),
             hasOpenAiTtsKey = !oaKey.isNullOrEmpty(),
+            hasGeminiTtsKey = !gemKey.isNullOrEmpty(),
             hasCartesiaKey = !cartKey.isNullOrEmpty(),
             hasCustomTtsKey = !customKey.isNullOrEmpty(),
             customEndpointUrl = customUrl,
@@ -354,6 +380,7 @@ class SecureCredentialStore private constructor(context: Context) {
     private fun voicePrefKeyFor(provider: OnlineVoiceCloneProvider): String = when (provider) {
         OnlineVoiceCloneProvider.ELEVENLABS -> KEY_ELEVENLABS_API_KEY
         OnlineVoiceCloneProvider.OPENAI_TTS -> KEY_OPENAI_TTS_API_KEY
+        OnlineVoiceCloneProvider.GEMINI_TTS -> KEY_GEMINI_TTS_API_KEY
         OnlineVoiceCloneProvider.CARTESIA -> KEY_CARTESIA_API_KEY
         OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS -> KEY_CUSTOM_TTS_API_KEY
     }
@@ -505,6 +532,7 @@ class SecureCredentialStore private constructor(context: Context) {
         private const val KEY_ACTIVE_VOICE_PROVIDER = "active_voice_clone_provider"
         private const val KEY_ELEVENLABS_API_KEY = "enc_elevenlabs_api_key"
         private const val KEY_OPENAI_TTS_API_KEY = "enc_openai_tts_api_key"
+        private const val KEY_GEMINI_TTS_API_KEY = "enc_gemini_tts_api_key"
         private const val KEY_CARTESIA_API_KEY = "enc_cartesia_api_key"
         private const val KEY_CUSTOM_TTS_API_KEY = "enc_custom_tts_api_key"
         private const val KEY_CUSTOM_TTS_URL = "custom_tts_endpoint_url"

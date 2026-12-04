@@ -1,12 +1,16 @@
 package com.lumacut.desktop.state
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.lumacut.desktop.ai.DesktopAiServices
 import com.lumacut.desktop.input.DesktopShortcutAction
 import com.lumacut.desktop.media.DesktopMediaEngine
+import com.lumacut.desktop.media.DesktopThumbnailGenerator
 import com.lumacut.desktop.media.FfmpegAvailability
 import com.lumacut.shared.MagneticSnapEngine
+import com.lumacut.shared.SharedAiProvider
 import com.lumacut.shared.SharedAspectRatio
 import com.lumacut.shared.SharedAudioClip
+import com.lumacut.shared.SharedCaptionOutputMode
 import com.lumacut.shared.SharedColorGrade
 import com.lumacut.shared.SharedCommandStack
 import com.lumacut.shared.SharedExportConfig
@@ -34,9 +38,54 @@ import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.roundToLong
 
+enum class DesktopScreenMode {
+    WELCOME_HUB,
+    STUDIO_WORKSPACE
+}
+
+enum class DesktopSettingsSection(val label: String) {
+    GENERAL("General"),
+    AI_KEYS("AI & API Keys"),
+    APPEARANCE("Appearance"),
+    SHORTCUTS("Shortcuts"),
+    AUTOMATION("Automation"),
+    VERSION("Version"),
+    ABOUT("About")
+}
+
+enum class DesktopLibraryTab(val label: String) {
+    MEDIA("Media"),
+    AUDIO("Audio"),
+    TEXT("Text"),
+    TRANSITIONS("Transitions"),
+    EFFECTS("Effects"),
+    FILTERS("Filters"),
+    ADJUST("Adjust")
+}
+
+enum class DesktopMediaSubFilter(val label: String) {
+    ALL("All media"),
+    VIDEO("Video"),
+    AUDIO("Audio"),
+    TEXT("Titles")
+}
+
+enum class DesktopPreviewQuality(val label: String) {
+    FULL("Full"),
+    HALF("Half")
+}
+
+data class DesktopPanelVisibility(
+    val library: Boolean = true,
+    val preview: Boolean = true,
+    val inspector: Boolean = true,
+    val timeline: Boolean = true
+)
+
 enum class DesktopInspectorTab(val label: String) {
     CLIP("Clip"),
     AUDIO("Audio"),
+    AI("AI Studio"),
     COLOR("Color"),
     TEXT("Text"),
     MARKERS("Markers"),
@@ -59,6 +108,26 @@ sealed interface DesktopExportState {
 }
 
 data class DesktopEditorUiState(
+    val activeScreen: DesktopScreenMode = DesktopScreenMode.WELCOME_HUB,
+    val showSettingsOverlay: Boolean = false,
+    val activeSettingsSection: DesktopSettingsSection = DesktopSettingsSection.GENERAL,
+    val desktopSettings: DesktopAppSettings = DesktopAppSettings(),
+    val recentProjects: List<RecentProjectEntry> = emptyList(),
+    val recentThumbnails: Map<String, ImageBitmap> = emptyMap(),
+    val loadingThumbnails: Set<String> = emptySet(),
+    val aiCredentials: DesktopAiCredentialsState = DesktopAiCredentialsState(),
+    val isGeneratingCaptions: Boolean = false,
+    val isGeneratingTts: Boolean = false,
+    val aiStatusMessage: String? = null,
+    val aiErrorMessage: String? = null,
+    val currentProjectFile: File? = null,
+    val isProjectDirty: Boolean = false,
+    val panelVisibility: DesktopPanelVisibility = DesktopPanelVisibility(),
+    val activeLibraryTab: DesktopLibraryTab = DesktopLibraryTab.MEDIA,
+    val mediaSubFilter: DesktopMediaSubFilter = DesktopMediaSubFilter.ALL,
+    val previewQuality: DesktopPreviewQuality = DesktopPreviewQuality.FULL,
+    val isHandToolMode: Boolean = false,
+    val showAudioMeter: Boolean = true,
     val timeline: SharedTimelineState = SharedTimelineState(),
     val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
@@ -107,9 +176,22 @@ class DesktopEditorController(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val commandStack = SharedCommandStack()
+    private val thumbnailGenerator = DesktopThumbnailGenerator(mediaEngine)
+
+    private val initialSettings = DesktopWorkspaceStore.loadSettings()
+    private val initialRecents = DesktopWorkspaceStore.loadRecentProjects()
+    private val initialAiCreds = DesktopWorkspaceStore.loadAiCredentialsState()
 
     private val _uiState = MutableStateFlow(
-        DesktopEditorUiState(ffmpegAvailability = mediaEngine.availability)
+        DesktopEditorUiState(
+            ffmpegAvailability = mediaEngine.availability,
+            desktopSettings = initialSettings,
+            recentProjects = initialRecents,
+            aiCredentials = initialAiCreds,
+            exportFps = initialSettings.defaultExportFps,
+            exportResolutionHeight = initialSettings.defaultExportHeight,
+            timeline = SharedTimelineState(magneticSnapEnabled = initialSettings.magneticTimeline)
+        )
     )
     val uiState: StateFlow<DesktopEditorUiState> = _uiState.asStateFlow()
 
@@ -117,6 +199,397 @@ class DesktopEditorController(
     private var audioPreviewJob: Job? = null
     private var frameJob: Job? = null
     private var exportJob: Job? = null
+    private var thumbnailJob: Job? = null
+
+    init {
+        refreshRecentThumbnails()
+    }
+
+    fun createNewProject(title: String = "Untitled LumaCut Project", ratio: SharedAspectRatio = SharedAspectRatio.RATIO_16_9) {
+        pausePlayback()
+        val settings = _uiState.value.desktopSettings
+        val fresh = SharedTimelineState(
+            projectTitle = title,
+            aspectRatio = ratio,
+            magneticSnapEnabled = settings.magneticTimeline
+        )
+        commandStack.reset(fresh)
+        syncFromStack(fresh)
+        _uiState.update {
+            it.copy(
+                activeScreen = DesktopScreenMode.STUDIO_WORKSPACE,
+                currentProjectFile = null,
+                isProjectDirty = false,
+                playheadMs = 0L,
+                selection = DesktopSelection.None,
+                previewFrame = null,
+                statusBanner = "Started new project '$title'"
+            )
+        }
+    }
+
+    fun returnToWelcomeHub() {
+        pausePlayback()
+        val recents = DesktopWorkspaceStore.loadRecentProjects()
+        _uiState.update {
+            it.copy(
+                activeScreen = DesktopScreenMode.WELCOME_HUB,
+                showSettingsOverlay = false,
+                recentProjects = recents
+            )
+        }
+        refreshRecentThumbnails()
+    }
+
+    fun refreshRecentThumbnails() {
+        val recents = _uiState.value.recentProjects
+        if (recents.isEmpty()) return
+        thumbnailJob?.cancel()
+        thumbnailJob = scope.launch {
+            val missingPaths = recents
+                .filter { _uiState.value.recentThumbnails[it.filePath] == null }
+                .map { it.filePath }
+                .toSet()
+            if (missingPaths.isNotEmpty()) {
+                _uiState.update { it.copy(loadingThumbnails = it.loadingThumbnails + missingPaths) }
+            }
+            var updatedList = _uiState.value.recentProjects
+            var listChanged = false
+            for (entry in recents) {
+                val result = thumbnailGenerator.loadOrGenerateForRecent(entry)
+                if (result != null) {
+                    val (thumbFile, bitmap) = result
+                    _uiState.update { cur ->
+                        cur.copy(
+                            recentThumbnails = cur.recentThumbnails + (entry.filePath to bitmap),
+                            loadingThumbnails = cur.loadingThumbnails - entry.filePath
+                        )
+                    }
+                    if (entry.thumbnailPath != thumbFile.absolutePath) {
+                        updatedList = updatedList.map {
+                            if (it.filePath == entry.filePath) it.copy(thumbnailPath = thumbFile.absolutePath) else it
+                        }
+                        listChanged = true
+                    }
+                } else {
+                    _uiState.update { cur ->
+                        cur.copy(loadingThumbnails = cur.loadingThumbnails - entry.filePath)
+                    }
+                }
+            }
+            if (listChanged) {
+                DesktopWorkspaceStore.saveRecentProjects(updatedList)
+                _uiState.update { it.copy(recentProjects = updatedList) }
+            }
+        }
+    }
+
+    fun verifyAndSaveAiKey(
+        provider: SharedAiProvider,
+        rawKey: String,
+        onComplete: (Result<String>) -> Unit = {}
+    ) {
+        scope.launch {
+            val check = DesktopAiServices.verifyApiKey(provider, rawKey)
+            check.onSuccess { msg ->
+                val updated = DesktopWorkspaceStore.saveAiApiKey(provider, rawKey)
+                _uiState.update {
+                    it.copy(
+                        aiCredentials = updated,
+                        aiStatusMessage = msg,
+                        aiErrorMessage = null,
+                        statusBanner = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(aiErrorMessage = err.localizedMessage ?: "Verification failed")
+                }
+            }
+            onComplete(check)
+        }
+    }
+
+    fun removeAiKey(provider: SharedAiProvider) {
+        val updated = DesktopWorkspaceStore.saveAiApiKey(provider, "")
+        _uiState.update {
+            it.copy(
+                aiCredentials = updated,
+                aiStatusMessage = "Removed ${provider.shortBadge} API key",
+                aiErrorMessage = null
+            )
+        }
+    }
+
+    fun setActiveCaptionProvider(provider: SharedAiProvider) {
+        val updated = DesktopWorkspaceStore.setActiveCaptionProvider(provider)
+        _uiState.update { it.copy(aiCredentials = updated) }
+    }
+
+    fun setActiveTtsProvider(provider: SharedAiProvider) {
+        val updated = DesktopWorkspaceStore.setActiveTtsProvider(provider)
+        _uiState.update { it.copy(aiCredentials = updated) }
+    }
+
+    fun generateAiAutoCaptions(
+        sourceLanguage: String,
+        outputMode: SharedCaptionOutputMode
+    ) {
+        val state = _uiState.value
+        if (state.isGeneratingCaptions) return
+        val provider = state.aiCredentials.activeCaptionProvider
+        val apiKey = DesktopWorkspaceStore.getAiApiKey(provider)
+        if (apiKey.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    aiErrorMessage = "Add your ${provider.shortBadge} API key in Settings → AI & API Keys first.",
+                    aiStatusMessage = null
+                )
+            }
+            return
+        }
+        val placedRange = state.selectedVideoClip?.let { sel ->
+            state.timeline.videoClipRanges().firstOrNull { it.clip.id == sel.id }
+        } ?: state.timeline.videoClipAt(state.playheadMs)
+            ?: state.timeline.videoClipRanges().firstOrNull()
+
+        if (placedRange == null) {
+            _uiState.update {
+                it.copy(aiErrorMessage = "Import a video clip onto V1 before generating Auto-Captions.")
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isGeneratingCaptions = true,
+                aiErrorMessage = null,
+                aiStatusMessage = "Generating ${outputMode.shortLabel} captions via ${provider.shortBadge}…"
+            )
+        }
+
+        scope.launch {
+            val res = DesktopAiServices.generateAutoCaptions(
+                mediaEngine = mediaEngine,
+                clip = placedRange.clip,
+                clipTimelineStartMs = placedRange.startMs,
+                provider = provider,
+                apiKey = apiKey,
+                sourceLanguage = sourceLanguage,
+                outputMode = outputMode
+            )
+            res.fold(
+                onSuccess = { segments ->
+                    commit("AI Auto-Captions (${outputMode.shortLabel})") { timeline ->
+                        var next = timeline
+                        segments.forEach { seg ->
+                            next = SharedTimelineOps.addTextOverlay(
+                                state = next,
+                                text = seg.text,
+                                startTimeMs = seg.startMs,
+                                durationMs = (seg.endMs - seg.startMs).coerceAtLeast(450L),
+                                fontSizeSp = 38,
+                                colorHex = "#FFFFFF",
+                                position = SharedTextPosition.LOWER_THIRD
+                            )
+                        }
+                        next
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingCaptions = false,
+                            aiStatusMessage = "Added ${segments.size} ${outputMode.shortLabel} captions to T1",
+                            aiErrorMessage = null,
+                            statusBanner = "Generated ${segments.size} captions (${outputMode.shortLabel})"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingCaptions = false,
+                            aiStatusMessage = null,
+                            aiErrorMessage = err.localizedMessage ?: "Auto-Captions failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun generateAiTtsVoiceover(
+        text: String,
+        voiceId: String,
+        speed: Float = 1.0f
+    ) {
+        val state = _uiState.value
+        if (state.isGeneratingTts) return
+        val provider = state.aiCredentials.activeTtsProvider
+        val apiKey = DesktopWorkspaceStore.getAiApiKey(provider)
+        if (apiKey.isNullOrBlank()) {
+            _uiState.update {
+                it.copy(
+                    aiErrorMessage = "Add your ${provider.shortBadge} API key in Settings → AI & API Keys first.",
+                    aiStatusMessage = null
+                )
+            }
+            return
+        }
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            _uiState.update { it.copy(aiErrorMessage = "Type narration text to synthesize speech.") }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                isGeneratingTts = true,
+                aiErrorMessage = null,
+                aiStatusMessage = "Synthesizing voiceover via ${provider.shortBadge}…"
+            )
+        }
+
+        scope.launch {
+            val res = DesktopAiServices.synthesizeSpeech(
+                provider = provider,
+                apiKey = apiKey,
+                text = cleanText,
+                voiceId = voiceId,
+                speed = speed
+            )
+            res.fold(
+                onSuccess = { outFile ->
+                    val probe = mediaEngine.probeMedia(outFile)
+                    val atMs = _uiState.value.playheadMs
+                    val label = "${provider.shortBadge} TTS: ${cleanText.take(24)}"
+                    val durMs = probe.durationMs.coerceAtLeast(800L)
+                    val newAudioClip = SharedAudioClip(
+                        filePath = outFile.absolutePath,
+                        displayName = label,
+                        startTimeMs = atMs,
+                        sourceDurationMs = durMs,
+                        trimStartMs = 0L,
+                        trimEndMs = durMs
+                    )
+                    commit("AI TTS Voiceover") { timeline ->
+                        SharedTimelineOps.importAudioClips(timeline, listOf(newAudioClip))
+                    }
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingTts = false,
+                            aiStatusMessage = "Added ${provider.shortBadge} voiceover to A1",
+                            aiErrorMessage = null,
+                            statusBanner = "Generated AI voiceover on A1"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingTts = false,
+                            aiStatusMessage = null,
+                            aiErrorMessage = err.localizedMessage ?: "Text-to-Speech failed"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun openRecentProject(entry: RecentProjectEntry) {
+        val file = File(entry.filePath)
+        if (!file.exists()) {
+            removeRecentProject(entry.filePath)
+            _uiState.update { it.copy(statusBanner = "Project file not found on disk: ${file.name}") }
+            return
+        }
+        loadProjectJson(file)
+    }
+
+    fun removeRecentProject(filePath: String) {
+        val updated = _uiState.value.recentProjects.filterNot { it.filePath == filePath }
+        DesktopWorkspaceStore.saveRecentProjects(updated)
+        _uiState.update { it.copy(recentProjects = updated) }
+    }
+
+    fun openSettings(section: DesktopSettingsSection = DesktopSettingsSection.GENERAL) {
+        _uiState.update { it.copy(showSettingsOverlay = true, activeSettingsSection = section) }
+    }
+
+    fun closeSettings() {
+        _uiState.update { it.copy(showSettingsOverlay = false) }
+    }
+
+    fun selectSettingsSection(section: DesktopSettingsSection) {
+        _uiState.update { it.copy(activeSettingsSection = section) }
+    }
+
+    fun updateDesktopSettings(transform: (DesktopAppSettings) -> DesktopAppSettings) {
+        val updated = transform(_uiState.value.desktopSettings)
+        DesktopWorkspaceStore.saveSettings(updated)
+        _uiState.update { state ->
+            state.copy(
+                desktopSettings = updated,
+                exportFps = updated.defaultExportFps,
+                exportResolutionHeight = updated.defaultExportHeight,
+                timeline = state.timeline.copy(magneticSnapEnabled = updated.magneticTimeline),
+                statusBanner = "Settings updated"
+            )
+        }
+    }
+
+    fun togglePanelVisibility(
+        library: Boolean? = null,
+        preview: Boolean? = null,
+        inspector: Boolean? = null,
+        timeline: Boolean? = null
+    ) {
+        _uiState.update { state ->
+            val cur = state.panelVisibility
+            val next = cur.copy(
+                library = library ?: cur.library,
+                preview = preview ?: cur.preview,
+                inspector = inspector ?: cur.inspector,
+                timeline = timeline ?: cur.timeline
+            )
+            state.copy(panelVisibility = next, isInspectorVisible = next.inspector)
+        }
+    }
+
+    fun resetPanelLayout() {
+        _uiState.update {
+            it.copy(
+                panelVisibility = DesktopPanelVisibility(),
+                isInspectorVisible = true,
+                showAudioMeter = true,
+                statusBanner = "Workspace layout reset"
+            )
+        }
+    }
+
+    fun selectLibraryTab(tab: DesktopLibraryTab) {
+        _uiState.update { it.copy(activeLibraryTab = tab) }
+    }
+
+    fun selectMediaSubFilter(filter: DesktopMediaSubFilter) {
+        _uiState.update { it.copy(mediaSubFilter = filter) }
+    }
+
+    fun setPreviewQuality(quality: DesktopPreviewQuality) {
+        _uiState.update { it.copy(previewQuality = quality, statusBanner = "Preview quality: ${quality.label}") }
+    }
+
+    fun toggleHandToolMode() {
+        _uiState.update { it.copy(isHandToolMode = !it.isHandToolMode) }
+    }
+
+    fun toggleAudioMeter() {
+        _uiState.update { it.copy(showAudioMeter = !it.showAudioMeter) }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selection = DesktopSelection.None) }
+    }
 
     fun setTextInputFocused(focused: Boolean) {
         _uiState.update { it.copy(isTextInputFocused = focused) }
@@ -569,12 +1042,53 @@ class DesktopEditorController(
     }
 
     fun saveProjectJson(file: File) {
+        val snap = _uiState.value
         runCatching {
-            val json = SharedProjectJsonCodec.encode(_uiState.value.timeline)
+            val json = SharedProjectJsonCodec.encode(snap.timeline)
             file.parentFile?.mkdirs()
             file.writeText(json)
         }.fold(
-            onSuccess = { _uiState.update { it.copy(statusBanner = "Saved project to ${file.name}") } },
+            onSuccess = {
+                val firstVideoPath = snap.timeline.videoClips.firstOrNull()?.filePath.orEmpty()
+                val existingThumb = snap.recentProjects.firstOrNull { it.filePath == file.absolutePath }?.thumbnailPath.orEmpty()
+                val entry = RecentProjectEntry(
+                    filePath = file.absolutePath,
+                    title = snap.timeline.projectTitle,
+                    durationMs = snap.timeline.totalDurationMs,
+                    resolutionLabel = "${snap.exportResolutionHeight}p · ${snap.timeline.aspectRatio.label}",
+                    fps = snap.exportFps,
+                    updatedAtMs = System.currentTimeMillis(),
+                    firstVideoPath = firstVideoPath,
+                    thumbnailPath = existingThumb
+                )
+                val updatedRecents = (listOf(entry) + snap.recentProjects.filterNot { it.filePath == entry.filePath }).take(12)
+                DesktopWorkspaceStore.saveRecentProjects(updatedRecents)
+                _uiState.update {
+                    it.copy(
+                        currentProjectFile = file,
+                        isProjectDirty = false,
+                        recentProjects = updatedRecents,
+                        statusBanner = "Saved project to ${file.name}"
+                    )
+                }
+                // Refresh project thumbnail asynchronously so Welcome Hub displays the latest opening frame
+                scope.launch {
+                    val generated = thumbnailGenerator.generateForTimeline(snap.timeline)
+                    if (generated != null) {
+                        val (thumbFile, bitmap) = generated
+                        val patched = _uiState.value.recentProjects.map {
+                            if (it.filePath == file.absolutePath) it.copy(thumbnailPath = thumbFile.absolutePath) else it
+                        }
+                        DesktopWorkspaceStore.saveRecentProjects(patched)
+                        _uiState.update { cur ->
+                            cur.copy(
+                                recentProjects = patched,
+                                recentThumbnails = cur.recentThumbnails + (file.absolutePath to bitmap)
+                            )
+                        }
+                    }
+                }
+            },
             onFailure = { err -> _uiState.update { it.copy(statusBanner = "Save failed: ${err.message}") } }
         )
     }
@@ -588,14 +1102,49 @@ class DesktopEditorController(
             onSuccess = { loaded ->
                 commandStack.reset(loaded)
                 syncFromStack(loaded)
+                val snap = _uiState.value
+                val firstVideoPath = loaded.videoClips.firstOrNull()?.filePath.orEmpty()
+                val existingThumb = snap.recentProjects.firstOrNull { it.filePath == file.absolutePath }?.thumbnailPath.orEmpty()
+                val entry = RecentProjectEntry(
+                    filePath = file.absolutePath,
+                    title = loaded.projectTitle,
+                    durationMs = loaded.totalDurationMs,
+                    resolutionLabel = "${snap.exportResolutionHeight}p · ${loaded.aspectRatio.label}",
+                    fps = snap.exportFps,
+                    updatedAtMs = System.currentTimeMillis(),
+                    firstVideoPath = firstVideoPath,
+                    thumbnailPath = existingThumb
+                )
+                val updatedRecents = (listOf(entry) + snap.recentProjects.filterNot { it.filePath == entry.filePath }).take(12)
+                DesktopWorkspaceStore.saveRecentProjects(updatedRecents)
                 _uiState.update {
                     it.copy(
+                        activeScreen = DesktopScreenMode.STUDIO_WORKSPACE,
+                        currentProjectFile = file,
+                        isProjectDirty = false,
+                        recentProjects = updatedRecents,
                         playheadMs = 0L,
                         selection = DesktopSelection.None,
                         statusBanner = "Loaded project '${loaded.projectTitle}'"
                     )
                 }
                 refreshPreviewFrame()
+                scope.launch {
+                    val generated = thumbnailGenerator.generateForTimeline(loaded)
+                    if (generated != null) {
+                        val (thumbFile, bitmap) = generated
+                        val patched = _uiState.value.recentProjects.map {
+                            if (it.filePath == file.absolutePath) it.copy(thumbnailPath = thumbFile.absolutePath) else it
+                        }
+                        DesktopWorkspaceStore.saveRecentProjects(patched)
+                        _uiState.update { cur ->
+                            cur.copy(
+                                recentProjects = patched,
+                                recentThumbnails = cur.recentThumbnails + (file.absolutePath to bitmap)
+                            )
+                        }
+                    }
+                }
             },
             onFailure = { err ->
                 _uiState.update { it.copy(statusBanner = "Open failed: ${err.message}") }
@@ -836,6 +1385,7 @@ class DesktopEditorController(
             val clampedPlayhead = current.playheadMs.coerceIn(0L, state.totalDurationMs)
             current.copy(
                 timeline = state,
+                isProjectDirty = commandStack.canUndo,
                 playheadMs = clampedPlayhead,
                 canUndo = commandStack.canUndo,
                 canRedo = commandStack.canRedo,

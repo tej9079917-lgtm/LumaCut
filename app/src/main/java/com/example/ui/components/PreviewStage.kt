@@ -43,12 +43,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material.icons.filled.MovieFilter
 import androidx.compose.material.icons.filled.OpenWith
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -726,13 +726,8 @@ fun PreviewStage(
                     }
 
                     val clipMotion = remember(activeClip, activeRange, playheadMs) {
-                        val range = activeRange
-                        if (range != null) {
-                            val localMs = (playheadMs - range.startMs).coerceIn(0L, activeClip.durationMs)
-                            KeyframeEvaluator.evaluate(activeClip, localMs)
-                        } else {
-                            ClipTransform()
-                        }
+                        val localMs = (playheadMs - activeRange.startMs).coerceIn(0L, activeClip.durationMs)
+                        KeyframeEvaluator.evaluate(activeClip, localMs)
                     }
 
                     val needsWipeClip = transitionVisual.wipeClipStartFrac > 0.001f ||
@@ -740,7 +735,7 @@ fun PreviewStage(
                         transitionVisual.wipeClipTopFrac > 0.001f ||
                         transitionVisual.wipeClipBottomFrac < 0.999f
 
-                    val clipLocalMs = activeRange?.let { (playheadMs - it.startMs).coerceIn(0L, activeClip.durationMs) } ?: 0L
+                    val clipLocalMs = (playheadMs - activeRange.startMs).coerceIn(0L, activeClip.durationMs)
                     val flipX = if (clipMotion.flipHorizontal) -1f else 1f
                     val flipY = if (clipMotion.flipVertical) -1f else 1f
                     val fullFillBoost = if (clipMotion.fullFrameFill) 1.18f else 1f
@@ -1009,7 +1004,7 @@ fun PreviewStage(
 
                 // 5C4. Interactive Before / After Split Comparison Wipe (Original Left vs Graded Right)
                 if (compareBeforeAfter && activeClip != null) {
-                    val splitLocalMs = (playheadMs - (activeRange?.startMs ?: 0L)).coerceAtLeast(0L)
+                    val splitLocalMs = (playheadMs - activeRange.startMs).coerceAtLeast(0L)
                     val ungradedFrame = rememberLiveClipFrameBitmap(clip = activeClip, localTimelineMs = splitLocalMs, maxDim = 640)
                     var splitFrac by remember { mutableStateOf(0.5f) }
                     Box(
@@ -2529,7 +2524,7 @@ private fun InteractiveOverlayNode(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.RotateRight,
+                    imageVector = Icons.AutoMirrored.Filled.RotateRight,
                     contentDescription = "Rotate overlay",
                     tint = CinemaAmber,
                     modifier = Modifier.size(14.dp)

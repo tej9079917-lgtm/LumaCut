@@ -280,13 +280,14 @@ object OpticalPointTracker {
                         frameW = w
                         frameH = h
 
-                        if (template == null) {
+                        val currentTemplate = template
+                        if (currentTemplate == null) {
                             curX = (initialAnchorX.coerceIn(0.05f, 0.95f) * w).toInt()
                             curY = (initialAnchorY.coerceIn(0.05f, 0.95f) * h).toInt()
                             template = LuminancePatchMatcher.extractPatch(luma, w, h, curX, curY)
                         } else {
                             val match = LuminancePatchMatcher.findBestMatch(
-                                template = template!!,
+                                template = currentTemplate,
                                 frameLuma = luma,
                                 width = w,
                                 height = h,
@@ -298,9 +299,8 @@ object OpticalPointTracker {
                             // Adaptive template blend when confidence is high to survive lighting drift
                             if (match.confidence > 0.72f) {
                                 val fresh = LuminancePatchMatcher.extractPatch(luma, w, h, curX, curY)
-                                val prevT = template!!
-                                for (k in prevT.indices) {
-                                    prevT[k] = prevT[k] * 0.85f + fresh[k] * 0.15f
+                                for (k in currentTemplate.indices) {
+                                    currentTemplate[k] = currentTemplate[k] * 0.85f + fresh[k] * 0.15f
                                 }
                             }
                         }

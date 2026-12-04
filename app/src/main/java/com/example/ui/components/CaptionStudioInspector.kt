@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CloudDownload
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -455,7 +455,7 @@ fun CaptionStudioInspector(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.Login, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
+                        Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
                         Text(
                             text = "Sign in with Google for Cloud Gemini AI (or use Offline AI free)",
                             style = MaterialTheme.typography.labelSmall,

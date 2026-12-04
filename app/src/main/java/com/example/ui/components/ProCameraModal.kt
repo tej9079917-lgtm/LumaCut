@@ -17,6 +17,8 @@ import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -49,11 +51,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.WarningAmber
@@ -386,8 +388,16 @@ fun ProCameraModal(
                         videoCapture = vc
 
                         var lastAnalyzeNs = 0L
+                        val analysisResolution = ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(320, 240),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                                )
+                            )
+                            .build()
                         val imageAnalysis = ImageAnalysis.Builder()
-                            .setTargetResolution(Size(320, 240))
+                            .setResolutionSelector(analysisResolution)
                             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                             .build()
                             .also { analysis ->
@@ -634,7 +644,7 @@ fun ProCameraModal(
                             testTag = "procam_zebra_toggle"
                         )
                         HudMiniToggle(
-                            icon = Icons.Default.ShowChart,
+                            icon = Icons.AutoMirrored.Filled.ShowChart,
                             label = "Hist",
                             active = showHistogram,
                             onClick = { showHistogram = !showHistogram },

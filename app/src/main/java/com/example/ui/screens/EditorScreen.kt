@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -70,7 +71,6 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Publish
 import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
@@ -178,8 +178,12 @@ import com.example.ui.components.ExportBottomSheet
 import com.example.ui.components.FilterInspector
 import com.example.ui.components.FontLibraryInspector
 import com.example.ui.components.ImageOverlayInspector
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Image
+import com.example.data.EditorPropertyPreferences
 import com.example.ui.components.AdaptiveWideNleStudio
 import com.example.ui.components.CompactStudioTopBar
+import com.example.ui.components.KineMasterLandscapeWorkspace
 import com.example.ui.components.KeyframeInspector
 import com.example.ui.components.LowerThirdTemplatesInspector
 import com.example.ui.components.MaskAndTransformInspector
@@ -472,12 +476,28 @@ fun EditorScreen(
         }
     }
 
-    val onToggleOrientation: (Boolean) -> Unit = { toLandscape ->
-        context.findHostActivity()?.requestedOrientation = if (toLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+    val propertySettings by EditorPropertyPreferences.settings.collectAsStateWithLifecycle()
+    var manualOrientationOverride by remember { mutableStateOf<Boolean?>(null) }
+
+    LaunchedEffect(context) {
+        EditorPropertyPreferences.load(context)
+    }
+
+    LaunchedEffect(propertySettings.autoRotateEnabled, manualOrientationOverride) {
+        val activity = context.findHostActivity() ?: return@LaunchedEffect
+        activity.requestedOrientation = when (manualOrientationOverride) {
+            true -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            false -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            null -> if (propertySettings.autoRotateEnabled) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            }
         }
+    }
+
+    val onToggleOrientation: (Boolean) -> Unit = { toLandscape ->
+        manualOrientationOverride = toLandscape
     }
 
     DisposableEffect(Unit) {
@@ -542,15 +562,12 @@ fun EditorScreen(
                 .fillMaxSize()
                 .background(ObsidianBg)
         ) {
-            val isWideAdaptiveStudio = maxWidth >= 720.dp || maxWidth > maxHeight
+            val isLandscape = maxWidth > maxHeight
 
-            if (isWideAdaptiveStudio) {
-                AdaptiveWideNleStudio(
+            if (isLandscape) {
+                KineMasterLandscapeWorkspace(
                     state = state,
                     isTimelineExpanded = state.isTimelineExpanded,
-                    activeQueueCount = activeQueueCount,
-                    installedAddOnCount = installedPackIds.size,
-                    isMcpRunning = mcpStatus.isRunning,
                     onToggleTimelineExpanded = { viewModel.toggleTimelineExpanded() },
                     onSwitchToPortrait = { onToggleOrientation(false) },
                     onNavigateBack = {
@@ -558,24 +575,14 @@ fun EditorScreen(
                         viewModel.saveNow()
                         onNavigateBack()
                     },
-                    onEditTitle = { showRenameDialog = true },
-                    onToggleAspect = { viewModel.openInspector(InspectorTab.CANVAS) },
+                    onOpenSettings = onOpenSettings,
+                    onJumpToStart = { viewModel.scrubTo(0L) },
+                    onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
                     onUndo = { viewModel.undo() },
                     onRedo = { viewModel.redo() },
-                    onOpenHistory = { viewModel.openHistorySheet() },
                     onSplit = { viewModel.splitSelectedAtPlayhead() },
                     onDeleteSelected = { viewModel.deleteSelected() },
                     onTogglePlayPause = { viewModel.togglePlayPause() },
-                    onStepBack = { viewModel.stepFrame(-100L) },
-                    onStepForward = { viewModel.stepFrame(100L) },
-                    onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
-                    onToggleMagneticSnap = { viewModel.toggleMagneticSnap() },
-                    onToggleScopes = { viewModel.toggleVideoScopes() },
-                    onZoomChange = { viewModel.setTimelineZoom(it) },
-                    onZoomNormalizedSlider = { viewModel.setTimelineZoomNormalized(it) },
-                    onFitTimelineToView = { viewModel.fitTimelineToView() },
-                    onSavePortableProject = onSavePortableProjectAction,
-                    onOpenPortableProject = onOpenPortableProjectAction,
                     onOpenExport = { viewModel.openExportSheet() },
                     onPickMainMedia = {
                         pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
@@ -588,28 +595,16 @@ fun EditorScreen(
                     },
                     onAddTextOverlay = { viewModel.addTextOverlay() },
                     onAddFx = { type -> viewModel.addFxLayer(type, fullFrame = false) },
+                    onOpenDoodle = { viewModel.openInspector(InspectorTab.DOODLE) },
                     onOpenCutout = { viewModel.openInspector(InspectorTab.CUTOUT) },
                     onOpenCaptions = { viewModel.openInspector(InspectorTab.CAPTIONS) },
+                    onOpenLocalTts = { showLocalTtsSheet = true },
+                    onOpenSmartTools = { showSmartToolsSheet = true },
                     onPickAudio = { pickAudioFile.launch(arrayOf("audio/*")) },
                     onToggleVoiceover = onToggleVoiceover,
                     onOpenCamera = { viewModel.openProCamera() },
-                    onOpenVisualFilterGallery = { showVisualFilterGallery = true },
-                    onOpenSmartTools = { showSmartToolsSheet = true },
-                    onOpenThumbnailDesigner = { showThumbnailDesigner = true },
-                    onOpenChapters = { showChapterMarkersSheet = true },
-                    onOpenBrandKit = { showBrandKitSheet = true },
-                    onOpenRenderQueue = { showRenderQueueSheet = true },
-                    onOpenYouTube = {
-                        youtubeUploadUri = null
-                        youtubeUploadTitle = state.projectTitle
-                        youtubeSheetTab = 0
-                    },
-                    onOpenAddOnStore = { addOnStoreCategory = AddOnCategory.ALL },
-                    onOpenAutomationConsole = { showAutomationConsole = true },
-                    onOpenStudioHelp = { showStudioHelpDirectory = true },
-                    onOpenSettings = onOpenSettings,
                     onSelectInspectorTab = { tab -> viewModel.openInspector(tab) },
-                    onCloseInspector = { viewModel.closeInspector() },
+                    onReturnToWheel = { viewModel.closeInspector() },
                     previewContent = { mod ->
                         PreviewStage(
                             aspectRatio = state.aspectRatio,
@@ -898,6 +893,35 @@ fun EditorScreen(
                                         }
                                     }
                                 }
+                                // Floating "Full / Rotate" pill bottom-right (matching portrait editor screenshot)
+                                Surface(
+                                    color = StudioSlate.copy(alpha = 0.85f),
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(start = 10.dp, bottom = 10.dp)
+                                        .border(1.dp, BorderHairline, RoundedCornerShape(999.dp))
+                                        .clickable { onToggleOrientation(true) }
+                                        .testTag("portrait_rotate_landscape_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ScreenRotation,
+                                            contentDescription = "Switch to Landscape Wheel Mode",
+                                            tint = ChalkWhite,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Full",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ChalkWhite
+                                        )
+                                    }
+                                }
                                 if (hasRadialSelection) {
                                     RadialMenuTriggerButton(
                                         selectedClipName = radialClipTitle,
@@ -1007,6 +1031,113 @@ fun EditorScreen(
                                 }
                             }
                         } else {
+                            // Inline CapCut-style Track Quick Strip: Mute / Turn on + Cover + Add Subtitle + Add Clip
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(ObsidianBg)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (state.timeline.muteAllImportedVideos) ErrorCrimson.copy(alpha = 0.2f) else StudioSlate)
+                                        .border(
+                                            1.dp,
+                                            if (state.timeline.muteAllImportedVideos) ErrorCrimson else BorderHairline,
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable { viewModel.toggleMuteAllImportedVideos() }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        .testTag("inline_track_mute_button"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.timeline.muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff
+                                        else Icons.AutoMirrored.Filled.VolumeUp,
+                                        contentDescription = "Mute or unmute video clips",
+                                        tint = if (state.timeline.muteAllImportedVideos) ErrorCrimson else ChalkWhite,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (state.timeline.muteAllImportedVideos) "Turn on" else "Mute",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (state.timeline.muteAllImportedVideos) ErrorCrimson else ChalkWhite
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioSlate)
+                                        .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                                        .clickable { showThumbnailDesigner = true }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                        .testTag("inline_track_cover_button"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Image,
+                                        contentDescription = "Edit Cover Thumbnail",
+                                        tint = ChalkWhite,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Cover",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ChalkWhite
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(StudioSlate)
+                                        .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                                        .clickable { viewModel.openInspector(InspectorTab.CAPTIONS) }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Subtitles,
+                                        contentDescription = "Add Subtitle",
+                                        tint = SilverMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "+ Subtitle",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SilverMuted
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.weight(1f))
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ChalkWhite)
+                                        .clickable {
+                                            pickMainVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                        }
+                                        .testTag("inline_timeline_add_clip_button"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add video or photo clip",
+                                        tint = ObsidianBg,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
                             MultilayerTimeline(
                                 timeline = state.timeline,
                                 playheadMs = state.playheadMs,
@@ -1661,7 +1792,7 @@ private fun TransportControlBar(
                 modifier = Modifier.size(32.dp).testTag("toggle_scopes_button")
             ) {
                 Icon(
-                    imageVector = Icons.Default.ShowChart,
+                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
                     contentDescription = "Toggle Video Scopes",
                     tint = if (showScopes) CinemaAmber else SilverMuted,
                     modifier = Modifier.size(18.dp)

@@ -27,13 +27,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -76,7 +77,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Login
 import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.media.OfflineLanguagePackState
 import com.example.media.OfflinePackStatus
@@ -275,7 +275,7 @@ fun AiCaptionSetupBottomSheet(
                                     .height(44.dp)
                                     .testTag("firebase_google_signout_button")
                             ) {
-                                Icon(Icons.Default.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Sign Out of Google", color = ErrorCrimson, style = MaterialTheme.typography.labelLarge)
                             }
@@ -303,7 +303,7 @@ fun AiCaptionSetupBottomSheet(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Signing in…", style = MaterialTheme.typography.labelLarge)
                                 } else {
-                                    Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Sign in with Google", style = MaterialTheme.typography.labelLarge)
                                 }
@@ -397,7 +397,7 @@ fun AiCaptionSetupBottomSheet(
                                                 verifyMessage = "Signed out of ${provider.displayName}"
                                             }
                                         ) {
-                                            Icon(Icons.Default.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text("Sign Out", color = ErrorCrimson, style = MaterialTheme.typography.labelMedium)
                                         }

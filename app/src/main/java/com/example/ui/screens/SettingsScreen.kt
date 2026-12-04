@@ -24,16 +24,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -68,7 +68,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material.icons.filled.Close
+import com.example.data.EditorPropertyPreferences
 import com.example.data.GlobalMutePreferences
+import com.example.ui.components.PropertySettingsAudioCard
+import com.example.ui.components.PropertySettingsCommonCard
+import com.example.ui.components.PropertySettingsProjectCard
+import com.example.ui.components.PropertySettingsVideoCard
+import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.media.OfflineLanguagePackState
 import com.example.media.OfflinePackStatus
 import com.example.media.OfflineSpeechModelManager
@@ -76,6 +83,7 @@ import com.example.media.OnlineVoiceCloneTtsEngine
 import com.example.media.SpeechDiagnosticReport
 import com.example.media.SpeechServicesDiagnosticEngine
 import com.example.model.FeatureHelpTopic
+import com.example.security.AiCaptionProvider
 import com.example.security.OnlineVoiceCloneProvider
 import com.example.security.SecureCredentialStore
 import com.example.ui.components.FeatureHelpButton
@@ -116,17 +124,32 @@ fun SettingsScreen(
     val packs by modelManager.packs.collectAsStateWithLifecycle()
     val statusMessage by modelManager.statusMessage.collectAsStateWithLifecycle()
     val disabledTags by modelManager.disabledOfflineTags.collectAsStateWithLifecycle()
+    val aiCaptionState by credentialStore.aiState.collectAsStateWithLifecycle()
     val voiceCloneState by credentialStore.voiceCloneState.collectAsStateWithLifecycle()
     val autoMuteImportedVideos by GlobalMutePreferences.autoMuteImportedVideosDefault.collectAsStateWithLifecycle()
+    val propertySettings by EditorPropertyPreferences.settings.collectAsStateWithLifecycle()
 
     LaunchedEffect(context) {
         GlobalMutePreferences.load(context)
+        EditorPropertyPreferences.load(context)
     }
 
     var diagnosticReport by remember { mutableStateOf(SpeechDiagnosticReport(isChecking = true)) }
     var languageFilter by remember { mutableStateOf(LanguageFilter.ALL) }
 
-    // Voice Clone API key section state
+    // Unified AI Auto-Captions API key section state (Gemini, OpenAI, Groq)
+    var selectedCaptionProvider by remember(aiCaptionState.activeProvider) {
+        mutableStateOf(
+            if (aiCaptionState.activeProvider.requiresUserKey) aiCaptionState.activeProvider
+            else AiCaptionProvider.GEMINI_API_KEY
+        )
+    }
+    var captionApiKeyDraft by remember(selectedCaptionProvider) { mutableStateOf("") }
+    var isVerifyingCaptionKey by remember { mutableStateOf(false) }
+    var captionKeyFeedback by remember { mutableStateOf<String?>(null) }
+    var captionKeyError by remember { mutableStateOf<String?>(null) }
+
+    // Voice Clone & Neural TTS API key section state (ElevenLabs, OpenAI, Gemini TTS, Cartesia)
     var selectedVoiceProvider by remember(voiceCloneState.activeProvider) {
         mutableStateOf(voiceCloneState.activeProvider)
     }
@@ -172,7 +195,7 @@ fun SettingsScreen(
         containerColor = ObsidianBg,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            Surface(color = StudioSlate) {
+            Surface(color = ObsidianBg) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -188,25 +211,19 @@ fun SettingsScreen(
                             .testTag("settings_back_button")
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close Property Settings",
                             tint = ChalkWhite
                         )
                     }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Studio Settings",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = ChalkWhite
-                        )
-                        Text(
-                            text = "Language Management • Speech Diagnostics • AI Voice Keys",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SilverMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = "Property Settings",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = ChalkWhite,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     FeatureHelpButton(topic = FeatureHelpTopic.SETTINGS_LANGUAGES)
                     IconButton(
                         onClick = { triggerDiagnosticAndRefresh() },
@@ -232,12 +249,38 @@ fun SettingsScreen(
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = innerPadding.calculateTopPadding() + 14.dp,
+                top = innerPadding.calculateTopPadding() + 10.dp,
                 bottom = innerPadding.calculateBottomPadding() + 32.dp
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Audio & Workflow Defaults (Auto-Mute Imported Videos)
+            // Property Settings Cards (matching uploaded mobile screenshots)
+            item {
+                PropertySettingsCommonCard(
+                    settings = propertySettings,
+                    onUpdate = { transform -> EditorPropertyPreferences.update(context, transform) }
+                )
+            }
+            item {
+                PropertySettingsProjectCard(
+                    settings = propertySettings,
+                    onUpdate = { transform -> EditorPropertyPreferences.update(context, transform) }
+                )
+            }
+            item {
+                PropertySettingsVideoCard(
+                    settings = propertySettings,
+                    onUpdate = { transform -> EditorPropertyPreferences.update(context, transform) }
+                )
+            }
+            item {
+                PropertySettingsAudioCard(
+                    settings = propertySettings,
+                    onUpdate = { transform -> EditorPropertyPreferences.update(context, transform) }
+                )
+            }
+
+            // Audio & Workflow Defaults (Auto-Mute Imported Videos)
             item {
                 Row(
                     modifier = Modifier
@@ -421,7 +464,228 @@ fun SettingsScreen(
                 )
             }
 
-            // 3. Online AI Voice Clone & TTS API Keys Section
+            // 3. AI Auto-Captions API Keys Section (Gemini, OpenAI, Groq — 3-Mode Multilingual Captions)
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(InspectorCharcoal)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                        .padding(14.dp)
+                        .testTag("settings_ai_captions_keys_section"),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Subtitles,
+                            contentDescription = null,
+                            tint = TrackOverlayEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "AI Auto-Captions API Keys (Any Language)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = ChalkWhite
+                            )
+                            Text(
+                                text = "Connect Gemini or OpenAI for Hindi, Telugu & 99+ languages in Native Script, English Pronunciation (Hinglish/Tenglish), or Translate to English. Keys also unlock Gemini/OpenAI TTS automatically.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            AiCaptionProvider.GEMINI_API_KEY,
+                            AiCaptionProvider.OPENAI_WHISPER,
+                            AiCaptionProvider.GROQ_WHISPER
+                        ).forEach { provider ->
+                            val picked = selectedCaptionProvider == provider
+                            val hasKey = aiCaptionState.hasKeyFor(provider)
+                            val isActive = aiCaptionState.activeProvider == provider
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(
+                                        1.dp,
+                                        if (picked) CinemaAmber else if (isActive) TrackOverlayEmerald else BorderHairline,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable {
+                                        selectedCaptionProvider = provider
+                                        if (hasKey) credentialStore.setActiveAiProvider(provider)
+                                        captionKeyFeedback = null
+                                        captionKeyError = null
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("settings_caption_provider_${provider.name.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (hasKey) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = TrackOverlayEmerald,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = provider.shortBadge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (picked) CinemaAmber else ChalkWhite
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = selectedCaptionProvider.description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
+                    )
+
+                    if (aiCaptionState.hasKeyFor(selectedCaptionProvider)) {
+                        val savedMask = remember(selectedCaptionProvider, aiCaptionState) {
+                            SecureCredentialStore.maskSecret(credentialStore.getAiApiKey(selectedCaptionProvider).orEmpty())
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ObsidianBg)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Saved key: ${savedMask.ifBlank { "Configured" }}" +
+                                    if (aiCaptionState.activeProvider == selectedCaptionProvider) " • Active" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TrackOverlayEmerald
+                            )
+                            IconButton(
+                                onClick = {
+                                    credentialStore.clearAiApiKey(selectedCaptionProvider)
+                                    captionKeyFeedback = "Removed ${selectedCaptionProvider.shortBadge} key"
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "Remove saved caption API key",
+                                    tint = ErrorCrimson,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = captionApiKeyDraft,
+                        onValueChange = { captionApiKeyDraft = it },
+                        label = { Text("${selectedCaptionProvider.shortBadge} API Key") },
+                        placeholder = { Text(selectedCaptionProvider.keyHint) },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = CinemaAmber,
+                            unfocusedBorderColor = BorderHairline,
+                            focusedTextColor = ChalkWhite,
+                            unfocusedTextColor = ChalkWhite
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_caption_api_key_input")
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            enabled = !isVerifyingCaptionKey && captionApiKeyDraft.isNotBlank(),
+                            onClick = {
+                                scope.launch {
+                                    isVerifyingCaptionKey = true
+                                    captionKeyError = null
+                                    captionKeyFeedback = null
+                                    val check = MultiProviderTranscriptionEngine.verifyCredentials(
+                                        provider = selectedCaptionProvider,
+                                        rawApiKey = captionApiKeyDraft
+                                    )
+                                    check.onSuccess { msg ->
+                                        credentialStore.saveAiApiKey(selectedCaptionProvider, captionApiKeyDraft)
+                                        captionApiKeyDraft = ""
+                                        captionKeyFeedback = msg
+                                    }.onFailure { err ->
+                                        captionKeyError = err.localizedMessage ?: "Key verification failed"
+                                    }
+                                    isVerifyingCaptionKey = false
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = TrackOverlayEmerald, contentColor = ObsidianBg),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .testTag("settings_save_caption_key_button")
+                        ) {
+                            if (isVerifyingCaptionKey) {
+                                CircularProgressIndicator(color = ObsidianBg, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Verifying…", style = MaterialTheme.typography.labelMedium)
+                            } else {
+                                Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(5.dp))
+                                Text("Verify & Save Key", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+
+                        if (selectedCaptionProvider.signupUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(selectedCaptionProvider.signupUrl))
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.height(42.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Get Key", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+                            }
+                        }
+                    }
+
+                    if (!captionKeyFeedback.isNullOrBlank()) {
+                        Text(captionKeyFeedback!!, style = MaterialTheme.typography.labelSmall, color = TrackOverlayEmerald)
+                    }
+                    if (!captionKeyError.isNullOrBlank()) {
+                        Text(captionKeyError!!, style = MaterialTheme.typography.labelSmall, color = ErrorCrimson)
+                    }
+                }
+            }
+
+            // 4. Online AI Voice Clone & TTS API Keys Section (ElevenLabs, OpenAI, Gemini TTS, Cartesia)
             item {
                 Column(
                     modifier = Modifier
@@ -639,7 +903,7 @@ fun SettingsScreen(
                                 },
                                 modifier = Modifier.height(42.dp)
                             ) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(14.dp))
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Get Key", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
                             }

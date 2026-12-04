@@ -71,7 +71,7 @@ class EditHistoryManager(
             top.mergeKey == command.mergeKey &&
             (command.timestampMs - top.timestampMs) in 0L..coalesceWindowMs
 
-        val merged = if (canMerge) top?.mergeWith(command) else null
+        val merged = if (canMerge) top.mergeWith(command) else null
         if (merged != null) {
             undoStack.removeLast()
             undoStack.addLast(merged)

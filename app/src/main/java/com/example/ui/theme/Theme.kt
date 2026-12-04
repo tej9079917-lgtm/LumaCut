@@ -3,14 +3,15 @@ package com.example.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
 
-private val ColorTokensOutlineSubtle = androidx.compose.ui.graphics.Color(0xFF20242E)
+private val ColorTokensOutlineSubtle = Color(0xFF23232C)
 
 private val LumaCutDarkColorScheme = darkColorScheme(
-    primary = CinemaAmber,
-    onPrimary = OnAmber,
-    primaryContainer = AmberContainer,
-    onPrimaryContainer = AmberBright,
+    primary = CoralRed,
+    onPrimary = OnCoral,
+    primaryContainer = CoralContainer,
+    onPrimaryContainer = CoralBright,
     secondary = SilverMuted,
     onSecondary = ObsidianBg,
     secondaryContainer = ActiveRail,

@@ -1,0 +1,758 @@
+package com.lumacut.desktop.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lumacut.desktop.state.DesktopEditorController
+import com.lumacut.desktop.state.DesktopEditorUiState
+import com.lumacut.desktop.state.DesktopInspectorTab
+import com.lumacut.desktop.state.DesktopSelection
+import com.lumacut.desktop.theme.ActiveRail
+import com.lumacut.desktop.theme.BorderHairline
+import com.lumacut.desktop.theme.ChalkWhite
+import com.lumacut.desktop.theme.ElectricLime
+import com.lumacut.desktop.theme.ErrorCrimson
+import com.lumacut.desktop.theme.LimeContainer
+import com.lumacut.desktop.theme.ObsidianBg
+import com.lumacut.desktop.theme.OnLime
+import com.lumacut.desktop.theme.SilverMuted
+import com.lumacut.desktop.theme.SlateDim
+import com.lumacut.desktop.theme.StudioSlate
+import com.lumacut.desktop.theme.TrackAudioRose
+import com.lumacut.desktop.theme.TrackOverlayEmerald
+import com.lumacut.desktop.theme.TrackVideoBlue
+import com.lumacut.shared.SharedTrackKind
+import com.lumacut.shared.formatFrameAccurateTimecode
+import com.lumacut.shared.formatSharedTimecode
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Full-Width Modular Bottom Card ("Timeline 1") modeled on the uploaded Windows Desktop screenshots:
+ * - Tab header ("Timeline 1" + zoom readout + snap guide pill)
+ * - Dedicated single-row Timeline Toolbar (+, Undo/Redo, Split, Trim, Duplicate, Delete, Hand tool,
+ *   Electric Lime Snap & Mute toggles, Text/Audio/Marker buttons, Fit-to-View, Zoom slider, dB Meter toggle)
+ * - Multi-track timeline canvas with compact left headers, blue-capped filmstrip video clips with
+ *   embedded bottom waveform, Electric Lime playhead needle + handle cap, and docked Stereo dB Meter.
+ */
+@Composable
+fun DesktopTimelineCard(
+    state: DesktopEditorUiState,
+    controller: DesktopEditorController,
+    onPickVideoFiles: () -> Unit,
+    onPickAudioFiles: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(StudioSlate)
+            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+            .testTag("desktop_timeline_card")
+    ) {
+        // 1. Timeline Tab Strip + Dedicated Toolbar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(38.dp)
+                .background(ObsidianBg.copy(alpha = 0.55f))
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Active "Timeline 1" Tab Pill
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(ActiveRail)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(ElectricLime)
+                )
+                Text("Timeline 1", style = MaterialTheme.typography.labelMedium, color = ChalkWhite, fontWeight = FontWeight.SemiBold)
+            }
+
+            ToolbarDivider()
+
+            // Primary Edit Tools
+            TimelineToolIcon(Icons.Default.Add, "Import Video", ElectricLime, onPickVideoFiles)
+            TimelineToolIcon(Icons.AutoMirrored.Filled.Undo, "Undo (Ctrl+Z)", if (state.canUndo) ChalkWhite else SlateDim, { controller.undo() }, state.canUndo)
+            TimelineToolIcon(Icons.AutoMirrored.Filled.Redo, "Redo (Ctrl+Y)", if (state.canRedo) ChalkWhite else SlateDim, { controller.redo() }, state.canRedo)
+            TimelineToolIcon(Icons.Default.ContentCut, "Split at Playhead (S)", ElectricLime, { controller.splitAtPlayhead() })
+            TimelineToolIcon(Icons.Default.ContentCopy, "Duplicate (Ctrl+D)", ChalkWhite, { controller.duplicateSelected() })
+            TimelineToolIcon(
+                Icons.Default.DeleteOutline,
+                "Delete Selected (Del)",
+                if (state.selection != DesktopSelection.None) ErrorCrimson else SlateDim,
+                { controller.deleteSelected() },
+                enabled = state.selection != DesktopSelection.None
+            )
+
+            ToolbarDivider()
+
+            // Hand Tool Toggle
+            TimelineToggleChip(
+                label = if (state.isHandToolMode) "Hand" else "Select",
+                icon = Icons.Default.PanTool,
+                active = state.isHandToolMode,
+                activeColor = ElectricLime,
+                onClick = { controller.toggleHandToolMode() }
+            )
+
+            // Electric Lime Highlighted Magnetic Snap Toggle
+            TimelineToggleChip(
+                label = "Snap",
+                icon = null,
+                active = state.timeline.magneticSnapEnabled,
+                activeColor = ElectricLime,
+                onClick = { controller.toggleMagneticSnap() },
+                testTag = "desktop_magnetic_snap_toggle"
+            )
+
+            // Global Mute All Videos Toggle (synchronized with SharedTimelineState & FFmpeg export)
+            TimelineToggleChip(
+                label = if (state.timeline.muteAllImportedVideos) "Videos Muted" else "Mute Videos",
+                icon = if (state.timeline.muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                active = state.timeline.muteAllImportedVideos,
+                activeColor = ErrorCrimson,
+                onClick = { controller.toggleMuteAllImportedVideos() },
+                testTag = "desktop_mute_all_videos_toggle"
+            )
+
+            ToolbarDivider()
+
+            // Quick Add Text / Audio / Marker
+            TimelineToolIcon(Icons.Default.TextFields, "Add Title at Playhead", TrackOverlayEmerald, { controller.addTextOverlay("New Title") })
+            TimelineToolIcon(Icons.Default.LibraryMusic, "Import Audio", TrackAudioRose, onPickAudioFiles)
+            TimelineToolIcon(Icons.Default.Bookmark, "Add Chapter Marker (M)", ElectricLime, {
+                controller.addChapterMarker("Chapter ${state.timeline.chapterMarkers.size + 1}")
+                controller.selectInspector(DesktopInspectorTab.MARKERS)
+            })
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            if (state.snapGuideLabel != null) {
+                Text(
+                    text = state.snapGuideLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ElectricLime
+                )
+            }
+
+            // Zoom Controls: Fit-to-View, -, Logarithmic Slider, +, % Readout
+            TimelineToolIcon(Icons.Default.FitScreen, "Fit to View (0)", ElectricLime, { controller.fitTimelineToView() }, testTag = "desktop_zoom_fit_button")
+            TimelineToolIcon(Icons.Default.ZoomOut, "Zoom Out (-)", SilverMuted, { controller.zoomOut() }, testTag = "desktop_zoom_out_button")
+            Slider(
+                value = state.zoomState.toNormalizedSlider(),
+                onValueChange = { controller.setZoomNormalizedSlider(it) },
+                colors = SliderDefaults.colors(
+                    thumbColor = ElectricLime,
+                    activeTrackColor = ElectricLime,
+                    inactiveTrackColor = ActiveRail
+                ),
+                modifier = Modifier.width(104.dp).testTag("desktop_zoom_slider")
+            )
+            TimelineToolIcon(Icons.Default.ZoomIn, "Zoom In (+)", SilverMuted, { controller.zoomIn() }, testTag = "desktop_zoom_in_button")
+            Text(
+                text = "${state.zoomState.zoomPercent}%",
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = SilverMuted,
+                modifier = Modifier.width(38.dp)
+            )
+
+            // Stereo Meter Toggle
+            TimelineToggleChip(
+                label = "dB",
+                icon = Icons.Default.GraphicEq,
+                active = state.showAudioMeter,
+                activeColor = ElectricLime,
+                onClick = { controller.toggleAudioMeter() },
+                testTag = "desktop_toggle_audio_meter"
+            )
+        }
+
+        HorizontalDivider(color = BorderHairline, thickness = 1.dp)
+
+        // 2. Track Area + Right-Docked Stereo L/R Audio Level Meter
+        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            DesktopMultiTrackCanvas(
+                state = state,
+                controller = controller,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            if (state.showAudioMeter) {
+                Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(BorderHairline))
+                DesktopStereoAudioMeter(state = state)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopMultiTrackCanvas(
+    state: DesktopEditorUiState,
+    controller: DesktopEditorController,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val dpPerSec = state.zoomState.dpPerSecond
+    val pxPerMs = with(density) { (dpPerSec.dp.toPx()) / 1000f }
+    val totalMs = maxOf(state.timeline.totalDurationMs, 20_000L)
+    val trackWidthDp = ((totalMs / 1000f) * dpPerSec).dp + 240.dp
+    val hScroll = rememberScrollState()
+    val vScroll = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val headerWidth = 112.dp
+
+    Row(modifier = modifier.background(ObsidianBg.copy(alpha = 0.35f))) {
+        // Compact Left Track Headers (matching uploaded Windows NLE track controls)
+        Column(
+            modifier = Modifier
+                .width(headerWidth)
+                .fillMaxHeight()
+                .background(StudioSlate)
+                .verticalScroll(vScroll)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .background(ObsidianBg.copy(alpha = 0.55f))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text("TRACKS", style = MaterialTheme.typography.labelSmall, color = SlateDim, fontSize = 9.sp)
+            }
+            HorizontalDivider(color = BorderHairline)
+            DesktopTrackHeaderCell(
+                code = "V1",
+                title = "Video",
+                accent = TrackVideoBlue,
+                locked = state.timeline.trackFlags.videoTrackLocked,
+                solo = state.timeline.trackFlags.videoTrackSolo,
+                muted = state.timeline.muteAllImportedVideos,
+                onToggleLock = { controller.toggleTrackLock(SharedTrackKind.VIDEO) },
+                onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.VIDEO) },
+                heightDp = 64
+            )
+            HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+            DesktopTrackHeaderCell(
+                code = "T1",
+                title = "Titles",
+                accent = TrackOverlayEmerald,
+                locked = state.timeline.trackFlags.textTrackLocked,
+                solo = false,
+                muted = false,
+                onToggleLock = { controller.toggleTrackLock(SharedTrackKind.TEXT) },
+                onToggleSolo = {},
+                heightDp = 38
+            )
+            HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+            DesktopTrackHeaderCell(
+                code = "A1",
+                title = "Audio",
+                accent = TrackAudioRose,
+                locked = state.timeline.trackFlags.audioTrackLocked,
+                solo = state.timeline.trackFlags.audioTrackSolo,
+                muted = false,
+                onToggleLock = { controller.toggleTrackLock(SharedTrackKind.AUDIO) },
+                onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.AUDIO) },
+                heightDp = 50
+            )
+        }
+
+        Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(BorderHairline))
+
+        // Scrollable Horizontal Track Canvas with Ctrl+Scroll Zoom & Electric Lime Playhead
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .pointerInput(state.playheadMs, state.zoomState, hScroll.value) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed) {
+                                val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+                                if (deltaY != 0f) {
+                                    val factor = if (deltaY < 0f) 1.16f else 1f / 1.16f
+                                    val oldPxPerMs = with(density) { state.zoomState.dpPerSecond.dp.toPx() / 1000f }
+                                    val playheadViewportOffset = (state.playheadMs * oldPxPerMs) - hScroll.value
+                                    val nextZoom = state.zoomState.scaleBy(factor)
+                                    controller.scaleZoomBy(factor)
+                                    val newPxPerMs = with(density) { nextZoom.dpPerSecond.dp.toPx() / 1000f }
+                                    val targetScroll = ((state.playheadMs * newPxPerMs) - playheadViewportOffset).roundToInt().coerceAtLeast(0)
+                                    coroutineScope.launch { hScroll.scrollTo(targetScroll) }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            }
+                        }
+                    }
+                }
+        ) {
+            val viewportW = maxWidth.value
+            LaunchedEffect(viewportW) { controller.updateViewportWidth(viewportW) }
+
+            val playheadXdp = ((state.playheadMs / 1000f) * dpPerSec).dp
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .horizontalScroll(hScroll)
+                    .verticalScroll(vScroll)
+            ) {
+                Column(modifier = Modifier.width(trackWidthDp)) {
+                    // Timecode Ruler (click/drag to scrub)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .background(ObsidianBg.copy(alpha = 0.7f))
+                            .pointerInput(pxPerMs) {
+                                detectTapGestures { offset ->
+                                    controller.scrubTo((offset.x / pxPerMs).toLong())
+                                }
+                            }
+                            .pointerInput(pxPerMs) {
+                                detectHorizontalDragGestures { change, _ ->
+                                    change.consume()
+                                    controller.scrubTo((change.position.x / pxPerMs).toLong())
+                                }
+                            }
+                    ) {
+                        val rulerSpec = state.zoomState.rulerSpec()
+                        val majorStepMs = rulerSpec.majorTickMs.coerceAtLeast(100L)
+                        val minorStepMs = rulerSpec.minorTickMs.coerceAtLeast(10L)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            var tickMs = 0L
+                            while (tickMs <= totalMs) {
+                                val x = tickMs * pxPerMs
+                                drawLine(SlateDim, Offset(x, size.height * 0.45f), Offset(x, size.height), 1f)
+                                var subMs = tickMs + minorStepMs
+                                while (subMs < tickMs + majorStepMs && subMs <= totalMs) {
+                                    val mx = subMs * pxPerMs
+                                    if (mx <= size.width) {
+                                        drawLine(BorderHairline, Offset(mx, size.height * 0.72f), Offset(mx, size.height), 1f)
+                                    }
+                                    subMs += minorStepMs
+                                }
+                                tickMs += majorStepMs
+                            }
+                        }
+                        var labelMs = 0L
+                        while (labelMs <= totalMs) {
+                            Text(
+                                text = formatFrameAccurateTimecode(labelMs, fps = state.exportFps),
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = SilverMuted,
+                                modifier = Modifier.offset(x = ((labelMs / 1000f) * dpPerSec).dp + 3.dp, y = 2.dp)
+                            )
+                            labelMs += majorStepMs
+                        }
+
+                        // Chapter Marker Diamonds
+                        state.timeline.chapterMarkers.forEach { marker ->
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = ((marker.timeMs / 1000f) * dpPerSec).dp - 5.dp, y = 14.dp)
+                                    .size(10.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(ElectricLime)
+                                    .clickable {
+                                        controller.scrubTo(marker.timeMs, allowSnap = false)
+                                        controller.selectInspector(DesktopInspectorTab.MARKERS)
+                                    }
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = BorderHairline)
+
+                    // V1 Video Track — Blue-Capped Filmstrip Clips with Embedded Bottom Waveform
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .background(ObsidianBg.copy(alpha = 0.28f))
+                            .pointerInput(pxPerMs) {
+                                detectTapGestures { offset -> controller.scrubTo((offset.x / pxPerMs).toLong()) }
+                            }
+                    ) {
+                        state.timeline.videoClipRanges().forEach { placed ->
+                            val clip = placed.clip
+                            val leftDp = ((placed.startMs / 1000f) * dpPerSec).dp
+                            val widthDp = (((placed.endMs - placed.startMs) / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
+                            val isSelected = state.selectedVideoClip?.id == clip.id
+                            val effectivelyMuted = state.timeline.muteAllImportedVideos || clip.isMuted
+
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = leftDp, y = 5.dp)
+                                    .width(widthDp)
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(Color(0xFF1A2538))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) ElectricLime else TrackVideoBlue.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(7.dp)
+                                    )
+                                    .clickable { controller.selectVideoClip(clip.id) }
+                            ) {
+                                // Signature Blue Top Cap Bar (matching uploaded Windows NLE clip look)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .background(if (isSelected) ElectricLime else TrackVideoBlue)
+                                )
+
+                                // Filmstrip Divider Lines + Embedded Bottom Audio Waveform
+                                Canvas(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
+                                    val frameGap = 34.dp.toPx()
+                                    var fx = frameGap
+                                    while (fx < size.width) {
+                                        drawLine(
+                                            color = Color.White.copy(alpha = 0.08f),
+                                            start = Offset(fx, 0f),
+                                            end = Offset(fx, size.height * 0.68f),
+                                            strokeWidth = 1f
+                                        )
+                                        fx += frameGap
+                                    }
+                                    // Embedded bottom audio waveform band
+                                    val waveTop = size.height * 0.70f
+                                    val waveHeight = size.height * 0.28f
+                                    drawRect(
+                                        color = Color(0xFF101724),
+                                        topLeft = Offset(0f, waveTop),
+                                        size = androidx.compose.ui.geometry.Size(size.width, waveHeight)
+                                    )
+                                    if (!effectivelyMuted) {
+                                        val bars = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(4)
+                                        val step = size.width / bars
+                                        val seed = clip.id.hashCode()
+                                        for (i in 0 until bars) {
+                                            val amp = (0.25f + 0.72f * abs(sin((i + seed) * 0.45f))) * clip.volume.coerceIn(0.15f, 1f)
+                                            val bh = waveHeight * amp
+                                            drawLine(
+                                                color = TrackVideoBlue.copy(alpha = 0.85f),
+                                                start = Offset(i * step + 1.5f, waveTop + waveHeight - bh),
+                                                end = Offset(i * step + 1.5f, waveTop + waveHeight),
+                                                strokeWidth = 2f
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 7.dp, end = 6.dp, top = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = clip.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ChalkWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (effectivelyMuted) {
+                                        Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = ErrorCrimson, modifier = Modifier.size(12.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+
+                    // T1 Titles Track
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(38.dp)
+                            .background(ObsidianBg.copy(alpha = 0.2f))
+                    ) {
+                        state.timeline.textOverlays.forEach { overlay ->
+                            val leftDp = ((overlay.startTimeMs / 1000f) * dpPerSec).dp
+                            val widthDp = ((overlay.durationMs / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
+                            val isSelected = state.selectedTextOverlay?.id == overlay.id
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = leftDp, y = 4.dp)
+                                    .width(widthDp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(TrackOverlayEmerald.copy(alpha = 0.25f))
+                                    .border(if (isSelected) 2.dp else 1.dp, if (isSelected) ElectricLime else TrackOverlayEmerald, RoundedCornerShape(6.dp))
+                                    .clickable { controller.selectTextOverlay(overlay.id) }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = overlay.text,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ChalkWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+
+                    // A1 Audio Track
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .background(ObsidianBg.copy(alpha = 0.25f))
+                    ) {
+                        state.timeline.audioClips.forEach { audio ->
+                            val leftDp = ((audio.startTimeMs / 1000f) * dpPerSec).dp
+                            val widthDp = ((audio.durationMs / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
+                            val isSelected = state.selectedAudioClip?.id == audio.id
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = leftDp, y = 5.dp)
+                                    .width(widthDp)
+                                    .height(40.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(TrackAudioRose.copy(alpha = 0.22f))
+                                    .border(if (isSelected) 2.dp else 1.dp, if (isSelected) ElectricLime else TrackAudioRose, RoundedCornerShape(6.dp))
+                                    .clickable { controller.selectAudioClip(audio.id) }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "${audio.displayName} (${formatSharedTimecode(audio.durationMs)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ChalkWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Signature Electric Lime Playhead Needle + Handle Cap
+                Box(
+                    modifier = Modifier
+                        .offset(x = playheadXdp - 7.dp)
+                        .width(14.dp)
+                        .height(180.dp)
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val cap = Path().apply {
+                            moveTo(cx - 6.dp.toPx(), 0f)
+                            lineTo(cx + 6.dp.toPx(), 0f)
+                            lineTo(cx + 6.dp.toPx(), 9.dp.toPx())
+                            lineTo(cx, 15.dp.toPx())
+                            lineTo(cx - 6.dp.toPx(), 9.dp.toPx())
+                            close()
+                        }
+                        drawPath(cap, ElectricLime)
+                        drawLine(ElectricLime, Offset(cx, 14.dp.toPx()), Offset(cx, size.height), strokeWidth = 2.dp.toPx())
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopTrackHeaderCell(
+    code: String,
+    title: String,
+    accent: Color,
+    locked: Boolean,
+    solo: Boolean,
+    muted: Boolean,
+    onToggleLock: () -> Unit,
+    onToggleSolo: () -> Unit,
+    heightDp: Int
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height((heightDp - 16).coerceAtLeast(14).dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(accent)
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(code, style = MaterialTheme.typography.labelMedium, color = ChalkWhite, fontWeight = FontWeight.Bold)
+            Text(
+                text = if (muted) "Muted" else title,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (muted) ErrorCrimson else SilverMuted,
+                fontSize = 9.sp
+            )
+        }
+        IconButton(onClick = onToggleLock, modifier = Modifier.size(22.dp)) {
+            Icon(
+                imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                contentDescription = "Lock $code",
+                tint = if (locked) ElectricLime else SlateDim,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (solo) ElectricLime else ActiveRail)
+                .clickable { onToggleSolo() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("S", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = if (solo) OnLime else SilverMuted)
+        }
+    }
+}
+
+@Composable
+private fun TimelineToolIcon(
+    icon: ImageVector,
+    desc: String,
+    tint: Color,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    testTag: String? = null
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier
+            .size(28.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+    ) {
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(16.dp))
+    }
+}
+
+@Composable
+private fun TimelineToggleChip(
+    label: String,
+    icon: ImageVector?,
+    active: Boolean,
+    activeColor: Color,
+    onClick: () -> Unit,
+    testTag: String? = null
+) {
+    val bg = if (active) activeColor.copy(alpha = 0.2f) else ActiveRail
+    val border = if (active) activeColor else BorderHairline
+    val fg = if (active) activeColor else SilverMuted
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(6.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = label, tint = fg, modifier = Modifier.size(13.dp))
+        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = fg, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ToolbarDivider() {
+    Box(modifier = Modifier.width(1.dp).height(18.dp).background(BorderHairline))
+}

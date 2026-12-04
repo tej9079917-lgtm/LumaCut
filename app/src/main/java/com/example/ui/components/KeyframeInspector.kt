@@ -24,16 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Opacity
-import androidx.compose.material.icons.filled.Opacity
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -123,22 +122,22 @@ fun KeyframeInspector(
             return@Surface
         }
 
-        val targetTitle = if (isAnimatingOverlay) {
-            selectedOverlay!!.displayName.ifBlank { selectedOverlay.text.take(18) }
+        val targetTitle = if (selectedOverlay != null) {
+            selectedOverlay.displayName.ifBlank { selectedOverlay.text.take(18) }
         } else {
             clip!!.displayName
         }
-        val targetStartMs = if (isAnimatingOverlay) selectedOverlay!!.startTimeMs else clipStartMs
-        val targetDurationMs = if (isAnimatingOverlay) selectedOverlay!!.durationMs else clip!!.durationMs
-        val targetKeyframes = if (isAnimatingOverlay) selectedOverlay!!.keyframes else clip!!.keyframes
+        val targetStartMs = if (selectedOverlay != null) selectedOverlay.startTimeMs else clipStartMs
+        val targetDurationMs = if (selectedOverlay != null) selectedOverlay.durationMs else clip!!.durationMs
+        val targetKeyframes = if (selectedOverlay != null) selectedOverlay.keyframes else clip!!.keyframes
         val localMs = (playheadMs - targetStartMs).coerceIn(0L, targetDurationMs.coerceAtLeast(1L))
         val sortedKeyframes = remember(targetKeyframes) { targetKeyframes.sortedBy { it.timeOffsetMs } }
         val activeKeyframe = remember(targetKeyframes, localMs) {
             KeyframeEvaluator.findKeyframeNearList(targetKeyframes, localMs, toleranceMs = 90L)
         }
         val currentTransform = remember(clip, selectedOverlay, localMs, playheadMs) {
-            if (isAnimatingOverlay) {
-                KeyframeEvaluator.evaluateOverlay(selectedOverlay!!, playheadMs)
+            if (selectedOverlay != null) {
+                KeyframeEvaluator.evaluateOverlay(selectedOverlay, playheadMs)
             } else {
                 KeyframeEvaluator.evaluate(clip!!, localMs)
             }
@@ -427,7 +426,7 @@ fun KeyframeInspector(
                 testTag = "slider_kf_opacity"
             )
             KeyframeSliderRow(
-                icon = Icons.Default.RotateRight,
+                icon = Icons.AutoMirrored.Filled.RotateRight,
                 label = "Rotate",
                 valueText = String.format("%+d°", currentTransform.rotationDegrees.roundToInt()),
                 value = currentTransform.rotationDegrees,

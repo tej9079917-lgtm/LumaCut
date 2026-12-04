@@ -3,9 +3,11 @@ package com.example.media
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Base64
 import com.example.security.ClonedVoiceProfile
 import com.example.security.OnlineVoiceCloneProvider
 import com.example.security.SecureCredentialStore
+import com.lumacut.shared.SharedAiPromptAndCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -54,6 +56,14 @@ object OnlineVoiceCloneTtsEngine {
         ClonedVoiceProfile("el_rachel", "Rachel (Studio)", OnlineVoiceCloneProvider.ELEVENLABS, "21m00Tcm4TlvDq8ikWAM", isCloned = false, subtitle = "Calm narrative"),
         ClonedVoiceProfile("el_adam", "Adam (Deep)", OnlineVoiceCloneProvider.ELEVENLABS, "pNInz6obpgDQGcFmaJgB", isCloned = false, subtitle = "Cinema narrator"),
         ClonedVoiceProfile("el_bella", "Bella (Warm)", OnlineVoiceCloneProvider.ELEVENLABS, "EXAVITQu4vr4xnSDxMaL", isCloned = false, subtitle = "Conversational")
+    )
+
+    val geminiBuiltInVoices: List<ClonedVoiceProfile> = listOf(
+        ClonedVoiceProfile("gem_kore", "Kore (Clear Studio)", OnlineVoiceCloneProvider.GEMINI_TTS, "Kore", isCloned = false, subtitle = "Multilingual crisp narrator"),
+        ClonedVoiceProfile("gem_puck", "Puck (Upbeat)", OnlineVoiceCloneProvider.GEMINI_TTS, "Puck", isCloned = false, subtitle = "Energetic creator voice"),
+        ClonedVoiceProfile("gem_charon", "Charon (Deep)", OnlineVoiceCloneProvider.GEMINI_TTS, "Charon", isCloned = false, subtitle = "Documentary & cinematic"),
+        ClonedVoiceProfile("gem_aoede", "Aoede (Warm)", OnlineVoiceCloneProvider.GEMINI_TTS, "Aoede", isCloned = false, subtitle = "Storytelling & Hindi/Telugu"),
+        ClonedVoiceProfile("gem_fenrir", "Fenrir (Bold)", OnlineVoiceCloneProvider.GEMINI_TTS, "Fenrir", isCloned = false, subtitle = "Trailer & hype shorts")
     )
 
     /**
@@ -127,6 +137,12 @@ object OnlineVoiceCloneTtsEngine {
                     .get()
                     .build()
 
+                OnlineVoiceCloneProvider.GEMINI_TTS -> Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash")
+                    .addHeader("x-goog-api-key", key)
+                    .get()
+                    .build()
+
                 OnlineVoiceCloneProvider.CARTESIA -> Request.Builder()
                     .url("https://api.cartesia.ai/voices")
                     .addHeader("X-API-Key", key)
@@ -164,6 +180,7 @@ object OnlineVoiceCloneTtsEngine {
 
         when (provider) {
             OnlineVoiceCloneProvider.OPENAI_TTS -> Result.success(savedLocal + openAiBuiltInVoices)
+            OnlineVoiceCloneProvider.GEMINI_TTS -> Result.success(savedLocal + geminiBuiltInVoices)
             OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS -> {
                 val defaults = listOf(
                     ClonedVoiceProfile("custom_default", "Default Server Voice", provider, "alloy", isCloned = false, subtitle = "Server voice ID")
@@ -415,7 +432,7 @@ object OnlineVoiceCloneTtsEngine {
             ?: return@withContext Result.failure(IllegalStateException("Enter and save your ${provider.shortBadge} API key first."))
 
         val audioDir = File(context.filesDir, "lumacut_media/audio").apply { mkdirs() }
-        val ext = if (provider == OnlineVoiceCloneProvider.CARTESIA) "wav" else "mp3"
+        val ext = if (provider == OnlineVoiceCloneProvider.CARTESIA || provider == OnlineVoiceCloneProvider.GEMINI_TTS) "wav" else "mp3"
         val outFile = File(audioDir, "ai_clone_${System.currentTimeMillis()}.$ext")
 
         try {
@@ -481,6 +498,45 @@ object OnlineVoiceCloneTtsEngine {
                         .build()
                 }
 
+                OnlineVoiceCloneProvider.GEMINI_TTS -> {
+                    val safeVoice = voiceId.trim().ifBlank { "Kore" }
+                    val speechPrompt = if (languageDisplayName.equals("Auto", ignoreCase = true) || languageDisplayName.isBlank()) {
+                        cleanText
+                    } else {
+                        "Speak naturally in $languageDisplayName: $cleanText"
+                    }
+                    val payload = JSONObject()
+                        .put(
+                            "contents",
+                            org.json.JSONArray().put(
+                                JSONObject().put(
+                                    "parts",
+                                    org.json.JSONArray().put(JSONObject().put("text", speechPrompt))
+                                )
+                            )
+                        )
+                        .put(
+                            "generationConfig",
+                            JSONObject()
+                                .put("responseModalities", org.json.JSONArray().put("AUDIO"))
+                                .put(
+                                    "speechConfig",
+                                    JSONObject().put(
+                                        "voiceConfig",
+                                        JSONObject().put(
+                                            "prebuiltVoiceConfig",
+                                            JSONObject().put("voiceName", safeVoice)
+                                        )
+                                    )
+                                )
+                        )
+                    Request.Builder()
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent")
+                        .addHeader("x-goog-api-key", apiKey)
+                        .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                }
+
                 OnlineVoiceCloneProvider.CUSTOM_HTTPS_TTS -> {
                     val validUrl = validateCustomHttpsEndpoint(store.getCustomTtsEndpointUrl()).getOrElse {
                         return@withContext Result.failure(it)
@@ -507,11 +563,35 @@ object OnlineVoiceCloneTtsEngine {
                         IllegalStateException("${provider.shortBadge} TTS failed (HTTP ${resp.code}): ${detail.ifBlank { "check key & voice ID" }}")
                     )
                 }
-                val bytes = resp.body?.bytes()
-                if (bytes == null || bytes.size < 256) {
-                    return@withContext Result.failure(IllegalStateException("${provider.shortBadge} returned empty audio."))
+                if (provider == OnlineVoiceCloneProvider.GEMINI_TTS) {
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val root = JSONObject(bodyStr)
+                    val inlineData = root.optJSONArray("candidates")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("content")
+                        ?.optJSONArray("parts")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("inlineData")
+                    val b64 = inlineData?.optString("data", "").orEmpty()
+                    val mime = inlineData?.optString("mimeType", "").orEmpty()
+                    if (b64.isBlank()) {
+                        return@withContext Result.failure(IllegalStateException("Gemini TTS returned empty audio."))
+                    }
+                    val rawBytes = Base64.decode(b64, Base64.DEFAULT)
+                    val finalWav = if (mime.contains("wav", ignoreCase = true)) {
+                        rawBytes
+                    } else {
+                        val rate = Regex("rate=(\\d+)").find(mime)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 24_000
+                        SharedAiPromptAndCodec.wrapPcm16AsWav(rawBytes, sampleRate = rate, channels = 1)
+                    }
+                    outFile.writeBytes(finalWav)
+                } else {
+                    val bytes = resp.body?.bytes()
+                    if (bytes == null || bytes.size < 256) {
+                        return@withContext Result.failure(IllegalStateException("${provider.shortBadge} returned empty audio."))
+                    }
+                    outFile.writeBytes(bytes)
                 }
-                outFile.writeBytes(bytes)
             }
 
             val durationMs = measureDurationMs(outFile).coerceAtLeast(600L)

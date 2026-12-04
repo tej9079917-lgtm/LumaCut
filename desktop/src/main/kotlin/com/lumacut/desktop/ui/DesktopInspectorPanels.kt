@@ -58,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -82,6 +83,16 @@ import com.lumacut.desktop.theme.StudioSlate
 import com.lumacut.desktop.theme.TrackAudioRose
 import com.lumacut.desktop.theme.TrackOverlayEmerald
 import com.lumacut.desktop.theme.TrackVideoBlue
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
+import com.lumacut.desktop.ai.DesktopAiServices
+import com.lumacut.desktop.state.DesktopSettingsSection
+import com.lumacut.shared.SharedAiLanguages
+import com.lumacut.shared.SharedAiProvider
+import com.lumacut.shared.SharedCaptionOutputMode
 import com.lumacut.shared.SharedColorGrade
 import com.lumacut.shared.SharedFilterPreset
 import com.lumacut.shared.SharedTextPosition
@@ -96,14 +107,13 @@ fun DesktopDockedInspector(
     onImportAudio: () -> Unit,
     onPickExportDestination: () -> Unit,
     onRevealInExplorer: (File) -> Unit,
-    onCopyToClipboard: (String, String) -> Unit
+    onCopyToClipboard: (String, String) -> Unit,
+    modifier: Modifier = Modifier.width(340.dp)
 ) {
     Column(
-        modifier = Modifier
-            .width(340.dp)
+        modifier = modifier
             .fillMaxHeight()
             .background(InspectorCharcoal)
-            .border(0.5.dp, BorderHairline)
     ) {
         // Scrollable 7-Tab Inspector Header
         Row(
@@ -146,6 +156,7 @@ fun DesktopDockedInspector(
             when (state.activeInspector) {
                 DesktopInspectorTab.CLIP -> ClipEditDesktopPanel(state, controller)
                 DesktopInspectorTab.AUDIO -> AudioMixerDesktopPanel(state, controller, onImportAudio)
+                DesktopInspectorTab.AI -> AiStudioDesktopPanel(state, controller)
                 DesktopInspectorTab.COLOR -> ColorGradeDesktopPanel(state, controller)
                 DesktopInspectorTab.TEXT -> TextOverlayDesktopPanel(state, controller)
                 DesktopInspectorTab.MARKERS -> ChapterMarkersDesktopPanel(state, controller, onCopyToClipboard)
@@ -418,6 +429,259 @@ private fun AudioMixerDesktopPanel(
         Icon(Icons.Default.LibraryMusic, contentDescription = null, tint = TrackAudioRose, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(6.dp))
         Text("Add Background Music / Voiceover", color = ChalkWhite)
+    }
+}
+
+@Composable
+private fun AiStudioDesktopPanel(
+    state: DesktopEditorUiState,
+    controller: DesktopEditorController
+) {
+    val creds = state.aiCredentials
+    var selectedLang by remember { mutableStateOf("Auto-Detect") }
+    var captionMode by remember { mutableStateOf(SharedCaptionOutputMode.ROMANIZED_ENGLISH) }
+    var ttsScript by remember { mutableStateOf("") }
+    var ttsSpeed by remember { mutableStateOf(1.0f) }
+
+    val ttsProvider = creds.activeTtsProvider
+    val voices = remember(ttsProvider) { DesktopAiServices.voicesByProvider[ttsProvider].orEmpty() }
+    var selectedVoiceId by remember(ttsProvider) { mutableStateOf(voices.firstOrNull()?.id.orEmpty()) }
+
+    // Header + Quick Open AI Keys button
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(17.dp))
+            Text("AI Captions & TTS", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(ActiveRail)
+                .border(1.dp, CinemaAmber.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                .clickable { controller.openSettings(DesktopSettingsSection.AI_KEYS) }
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .testTag("desktop_inspector_open_ai_keys")
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(Icons.Default.Key, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(12.dp))
+                Text("API Keys", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+            }
+        }
+    }
+
+    if (!state.aiStatusMessage.isNullOrBlank()) {
+        Text(state.aiStatusMessage, style = MaterialTheme.typography.labelSmall, color = TrackOverlayEmerald)
+    }
+    if (!state.aiErrorMessage.isNullOrBlank()) {
+        Text(state.aiErrorMessage, style = MaterialTheme.typography.labelSmall, color = ErrorCrimson)
+    }
+
+    // 1. Multilingual Auto-Captions Section
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianBg)
+            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.Subtitles, contentDescription = null, tint = TrackOverlayEmerald, modifier = Modifier.size(16.dp))
+            Text("Multilingual Auto-Captions", style = MaterialTheme.typography.labelLarge, color = ChalkWhite)
+        }
+
+        // Caption Engine Toggle (Gemini / OpenAI)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(SharedAiProvider.GEMINI, SharedAiProvider.OPENAI).forEach { p ->
+                val picked = creds.activeCaptionProvider == p
+                val hasKey = creds.hasKeyFor(p)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (picked) AmberContainer else ActiveRail)
+                        .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                        .clickable { controller.setActiveCaptionProvider(p) }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (hasKey) "${p.shortBadge} ✓" else p.shortBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (picked) CinemaAmber else ChalkWhite
+                    )
+                }
+            }
+        }
+
+        Text("Spoken Audio Language", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            SharedAiLanguages.all.forEach { lang ->
+                val picked = selectedLang == lang.displayName
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (picked) AmberContainer else ActiveRail)
+                        .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(6.dp))
+                        .clickable { selectedLang = lang.displayName }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = if (lang.isoCode == null) "Auto" else "${lang.displayName} (${lang.nativeLabel})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (picked) CinemaAmber else ChalkWhite
+                    )
+                }
+            }
+        }
+
+        Text("Caption Output Style", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            SharedCaptionOutputMode.entries.forEach { mode ->
+                val picked = captionMode == mode
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (picked) TrackOverlayEmerald.copy(alpha = 0.16f) else ActiveRail)
+                        .border(1.dp, if (picked) TrackOverlayEmerald else BorderHairline, RoundedCornerShape(7.dp))
+                        .clickable { captionMode = mode }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("desktop_caption_mode_${mode.name.lowercase()}")
+                ) {
+                    Text(mode.shortLabel, style = MaterialTheme.typography.labelMedium, color = if (picked) TrackOverlayEmerald else ChalkWhite)
+                    Text(mode.description, style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                }
+            }
+        }
+
+        Button(
+            enabled = !state.isGeneratingCaptions && state.timeline.videoClips.isNotEmpty(),
+            onClick = { controller.generateAiAutoCaptions(selectedLang, captionMode) },
+            colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
+            modifier = Modifier.fillMaxWidth().height(38.dp).testTag("desktop_generate_captions_btn")
+        ) {
+            if (state.isGeneratingCaptions) {
+                CircularProgressIndicator(color = OnAmber, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Transcribing…", style = MaterialTheme.typography.labelMedium)
+            } else {
+                Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Generate Captions to T1", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+    }
+
+    // 2. Neural AI Text-to-Speech Section
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianBg)
+            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.RecordVoiceOver, contentDescription = null, tint = TrackAudioRose, modifier = Modifier.size(16.dp))
+            Text("AI Text-to-Speech (Any Language)", style = MaterialTheme.typography.labelLarge, color = ChalkWhite)
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            SharedAiProvider.entries.forEach { p ->
+                val picked = ttsProvider == p
+                val hasKey = creds.hasKeyFor(p)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (picked) AmberContainer else ActiveRail)
+                        .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                        .clickable { controller.setActiveTtsProvider(p) }
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (hasKey) "${p.shortBadge} ✓" else p.shortBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (picked) CinemaAmber else ChalkWhite
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            voices.forEach { voice ->
+                val picked = selectedVoiceId == voice.id
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (picked) TrackAudioRose.copy(alpha = 0.2f) else ActiveRail)
+                        .border(1.dp, if (picked) TrackAudioRose else BorderHairline, RoundedCornerShape(6.dp))
+                        .clickable { selectedVoiceId = voice.id }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(voice.label, style = MaterialTheme.typography.labelSmall, color = if (picked) TrackAudioRose else ChalkWhite)
+                }
+            }
+        }
+
+        OutlinedTextField(
+            value = ttsScript,
+            onValueChange = { ttsScript = it },
+            label = { Text("Narration script (Hindi, Telugu, English…)", color = SilverMuted) },
+            minLines = 2,
+            maxLines = 4,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = ChalkWhite,
+                unfocusedTextColor = ChalkWhite,
+                focusedBorderColor = CinemaAmber,
+                unfocusedBorderColor = BorderHairline
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { controller.setTextInputFocused(it.isFocused) }
+                .testTag("desktop_tts_script_input")
+        )
+
+        Text("Voice Speed: ${String.format("%.2fx", ttsSpeed)}", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+        Slider(
+            value = ttsSpeed,
+            onValueChange = { ttsSpeed = it },
+            valueRange = 0.75f..1.4f,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+
+        Button(
+            enabled = !state.isGeneratingTts && ttsScript.isNotBlank(),
+            onClick = { controller.generateAiTtsVoiceover(ttsScript, selectedVoiceId, ttsSpeed) },
+            colors = ButtonDefaults.buttonColors(containerColor = TrackAudioRose, contentColor = ChalkWhite),
+            modifier = Modifier.fillMaxWidth().height(38.dp).testTag("desktop_generate_tts_btn")
+        ) {
+            if (state.isGeneratingTts) {
+                CircularProgressIndicator(color = ChalkWhite, strokeWidth = 2.dp, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Synthesizing…", style = MaterialTheme.typography.labelMedium)
+            } else {
+                Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Generate Voiceover to A1", style = MaterialTheme.typography.labelMedium)
+            }
+        }
     }
 }
 

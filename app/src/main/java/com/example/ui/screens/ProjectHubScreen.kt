@@ -111,6 +111,54 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.FilterVintage
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.MovieCreation
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Style
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Surface
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import com.example.ui.theme.CoralBright
+import com.example.ui.theme.CoralContainer
+import com.example.ui.theme.CoralGradientEnd
+import com.example.ui.theme.CoralGradientStart
+import com.example.ui.theme.CoralRed
+import com.example.ui.theme.OnCoral
+import com.example.ui.theme.TrackAudioRose
+import com.example.ui.theme.TrackFxViolet
+import com.example.ui.theme.TrackVideoBlue
+
+private enum class HomeBottomTab(val label: String, val icon: ImageVector) {
+    EDIT("Edit", Icons.Default.MovieCreation),
+    TEMPLATES("Templates", Icons.Default.Style),
+    MATERIAL("Material", Icons.Default.FontDownload),
+    QUEUE("Queue", Icons.Default.QueuePlayNext),
+    ME("Settings", Icons.Default.Settings)
+}
+
+private data class StarterTemplateSpec(
+    val title: String,
+    val badge: String,
+    val ratio: AspectRatio,
+    val accent: Color
+)
+
+private val STARTER_TEMPLATES = listOf(
+    StarterTemplateSpec("Reels & Shorts", "9:16 • 60fps", AspectRatio.PORTRAIT_9_16, Color(0xFFFF424D)),
+    StarterTemplateSpec("Cinema Vlog", "16:9 • 1080p", AspectRatio.LANDSCAPE_16_9, Color(0xFF3B82F6)),
+    StarterTemplateSpec("Square Promo", "1:1 • Feed", AspectRatio.SQUARE_1_1, Color(0xFF9333EA)),
+    StarterTemplateSpec("Story Beat Cut", "9:16 • Fast", AspectRatio.PORTRAIT_9_16, Color(0xFF10B981))
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProjectHubScreen(
@@ -126,6 +174,7 @@ fun ProjectHubScreen(
     val bannerState by renderQueueManager.bannerState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
+    var activeBottomTab by remember { mutableStateOf(HomeBottomTab.EDIT) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
     var showRenderQueueSheet by remember { mutableStateOf(false) }
@@ -145,6 +194,15 @@ fun ProjectHubScreen(
         uri?.let { viewModel.importFont(it) }
     }
 
+    val openLatestOrCreate: (String, AspectRatio) -> Unit = { defaultTitle, ratio ->
+        val latest = projects.firstOrNull()
+        if (latest != null) {
+            onOpenProject(latest.id)
+        } else {
+            viewModel.createProject(defaultTitle, ratio, onOpenProject)
+        }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.toastMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
@@ -153,55 +211,249 @@ fun ProjectHubScreen(
 
     Scaffold(
         containerColor = ObsidianBg,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            HomeBottomNavigationBar(
+                activeTab = activeBottomTab,
+                activeQueueCount = activeQueueCount,
+                onSelectTab = { tab ->
+                    when (tab) {
+                        HomeBottomTab.EDIT -> activeBottomTab = HomeBottomTab.EDIT
+                        HomeBottomTab.TEMPLATES -> activeBottomTab = HomeBottomTab.TEMPLATES
+                        HomeBottomTab.MATERIAL -> showFontSheet = true
+                        HomeBottomTab.QUEUE -> showRenderQueueSheet = true
+                        HomeBottomTab.ME -> onOpenSettings()
+                    }
+                }
+            )
+        }
     ) { innerPadding ->
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 164.dp),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
-                top = innerPadding.calculateTopPadding() + 8.dp,
-                bottom = innerPadding.calculateBottomPadding() + 28.dp
+                top = innerPadding.calculateTopPadding() + 6.dp,
+                bottom = innerPadding.calculateBottomPadding() + 20.dp
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .background(ObsidianBg)
         ) {
-            // Studio Hero Header Banner
+            // 1. Minimal Studio Top Header (matching uploaded mobile Home screenshots)
             item(span = { GridItemSpan(maxLineSpan) }) {
-                StudioHeroBanner(
-                    projectCount = projects.size,
-                    customFontCount = fonts.count { it.isCustom },
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = ChalkWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Offline Mobile Video Studio",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = { showFontSheet = true },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = StudioSlate,
+                                contentColor = ChalkWhite
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("hub_font_studio_button")
+                        ) {
+                            Icon(Icons.Default.FontDownload, contentDescription = null, tint = CoralBright, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (fonts.count { it.isCustom } > 0) "Fonts (+${fonts.count { it.isCustom }})" else "Fonts",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(StudioSlate)
+                                .border(1.dp, BorderHairline, CircleShape)
+                                .testTag("hub_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Settings,
+                                contentDescription = "Open Property Settings",
+                                tint = ChalkWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Coral-Red Gradient "+ New editing" Hero Banner + Secondary AI/YouTube Quick Strip
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(126.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(CoralGradientStart, CoralRed, CoralGradientEnd)
+                                )
+                            )
+                            .clickable { showNewProjectDialog = true }
+                            .padding(horizontal = 20.dp, vertical = 16.dp)
+                            .testTag("new_project_button")
+                    ) {
+                        // Top-left "All Tools Free" / Offline pill
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ObsidianBg.copy(alpha = 0.24f))
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "All Tools Ready • Offline",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OnCoral,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        // Centered "+ New editing" CTA
+                        Row(
+                            modifier = Modifier.align(Alignment.Center),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(OnCoral),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = CoralRed,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                            Text(
+                                text = "New editing",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = OnCoral,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Text(
+                            text = if (projects.isEmpty()) "Start your first cut" else "${projects.size} local draft${if (projects.size > 1) "s" else ""}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnCoral.copy(alpha = 0.85f),
+                            modifier = Modifier.align(Alignment.BottomEnd)
+                        )
+                    }
+
+                    // Dual Secondary Action Cards (YouTube Bridge + AI & Packs)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(StudioSlate)
+                                .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    youtubeUploadUri = null
+                                    youtubeUploadTitle = ""
+                                    youtubeSheetTab = 0
+                                }
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                                .testTag("hub_youtube_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.PlayCircle, contentDescription = null, tint = CoralRed, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text("YouTube", style = MaterialTheme.typography.labelLarge, color = ChalkWhite)
+                                Text("Import & upload", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(StudioSlate)
+                                .border(1.dp, BorderHairline, RoundedCornerShape(14.dp))
+                                .clickable { showAiSetupSheet = true }
+                                .padding(horizontal = 12.dp, vertical = 11.dp)
+                                .testTag("hub_ai_models_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TrackFxViolet, modifier = Modifier.size(20.dp))
+                            Column {
+                                Text("AI & Packs", style = MaterialTheme.typography.labelLarge, color = ChalkWhite)
+                                Text("Captions & TTS", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. 2-Row x 5-Column Quick-Tool Icon Grid (matching uploaded Android Home layout)
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                QuickToolIconGrid(
                     activeQueueCount = activeQueueCount,
-                    onNewProject = { showNewProjectDialog = true },
-                    onOpenFontStudio = { showFontSheet = true },
-                    onOpenRenderQueue = { showRenderQueueSheet = true },
-                    onOpenYouTube = {
-                        youtubeUploadUri = null
-                        youtubeUploadTitle = ""
-                        youtubeSheetTab = 0
-                    },
+                    onNewEdit = { showNewProjectDialog = true },
+                    onOpenFonts = { showFontSheet = true },
                     onOpenAiSetup = { showAiSetupSheet = true },
-                    onOpenSettings = onOpenSettings
+                    onOpenQueue = { showRenderQueueSheet = true },
+                    onOpenSettings = onOpenSettings,
+                    onQuickOpenDraft = { title -> openLatestOrCreate(title, AspectRatio.PORTRAIT_9_16) }
                 )
             }
 
+            // Active background render progress banner if running
             if (bannerState.isRunning || activeQueueCount > 0) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(StudioSlate)
-                            .border(1.dp, CinemaAmber.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .border(1.dp, CoralRed.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
                             .clickable { showRenderQueueSheet = true }
                             .padding(12.dp)
                             .testTag("hub_active_render_banner")
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.QueuePlayNext, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.QueuePlayNext, contentDescription = null, tint = CoralBright, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Rendering: ${bannerState.activeTitle.ifBlank { "Queued jobs" }}",
@@ -214,13 +466,13 @@ fun ProjectHubScreen(
                             Text(
                                 text = "${(bannerState.progress * 100f).toInt()}%",
                                 style = MaterialTheme.typography.labelLarge,
-                                color = CinemaAmber
+                                color = CoralBright
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         LinearProgressIndicator(
                             progress = { bannerState.progress.coerceIn(0.02f, 1f) },
-                            color = CinemaAmber,
+                            color = CoralRed,
                             trackColor = ActiveRail,
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                         )
@@ -234,22 +486,90 @@ fun ProjectHubScreen(
                 }
             }
 
-            // Section Header
+            // 4. Trending Starter Templates Strip
+            item(span = { GridItemSpan(maxLineSpan) }) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Trending",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = ChalkWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Quick Start Presets",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        STARTER_TEMPLATES.forEach { tpl ->
+                            Box(
+                                modifier = Modifier
+                                    .width(138.dp)
+                                    .height(74.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            listOf(tpl.accent.copy(alpha = 0.28f), StudioSlate)
+                                        )
+                                    )
+                                    .border(1.dp, tpl.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        viewModel.createProject(tpl.title, tpl.ratio, onOpenProject)
+                                    }
+                                    .padding(10.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = tpl.badge,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tpl.accent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = tpl.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = ChalkWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Local Drafts Header (matching uploaded "Local Draft" section)
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 6.dp),
+                        .padding(top = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = stringResource(R.string.recent_projects),
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "Local Draft",
+                        style = MaterialTheme.typography.titleMedium,
                         color = ChalkWhite,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier.weight(1f)
                     )
                     Text(
-                        text = "Offline Local Storage",
+                        text = "${projects.size} saved",
                         style = MaterialTheme.typography.labelSmall,
                         color = SilverMuted
                     )
@@ -354,183 +674,130 @@ fun ProjectHubScreen(
 }
 
 @Composable
-private fun StudioHeroBanner(
-    projectCount: Int,
-    customFontCount: Int,
+private fun QuickToolIconGrid(
     activeQueueCount: Int,
-    onNewProject: () -> Unit,
-    onOpenFontStudio: () -> Unit,
-    onOpenRenderQueue: () -> Unit,
-    onOpenYouTube: () -> Unit,
+    onNewEdit: () -> Unit,
+    onOpenFonts: () -> Unit,
     onOpenAiSetup: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenQueue: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onQuickOpenDraft: (String) -> Unit
 ) {
-    Box(
+    val row1 = listOf(
+        Triple("Camera", Icons.Default.CameraAlt) { onQuickOpenDraft("Camera Cut") },
+        Triple("Material", Icons.Default.FontDownload, onOpenFonts),
+        Triple("Captions", Icons.Default.Subtitles, onOpenAiSetup),
+        Triple("Filter", Icons.Default.FilterVintage) { onQuickOpenDraft("Color Edit") },
+        Triple("Adjust", Icons.Default.Tune) { onQuickOpenDraft("Grade Cut") }
+    )
+    val row2 = listOf(
+        Triple("Audio", Icons.Default.GraphicEq) { onQuickOpenDraft("Audio Mix") },
+        Triple("Transition", Icons.Default.Layers) { onQuickOpenDraft("Transition Cut") },
+        Triple("Speed", Icons.Default.Speed) { onQuickOpenDraft("Speed Ramp") },
+        Triple(if (activeQueueCount > 0) "Queue ($activeQueueCount)" else "Queue", Icons.Default.QueuePlayNext, onOpenQueue),
+        Triple("Settings", Icons.Default.Settings, onOpenSettings)
+    )
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(236.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .border(1.dp, BorderHairline, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(16.dp))
+            .background(StudioSlate)
+            .border(1.dp, BorderHairline, RoundedCornerShape(16.dp))
+            .padding(horizontal = 8.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.img_studio_hero_1795703943154),
-            contentDescription = stringResource(R.string.cd_studio_hero),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            ObsidianBg.copy(alpha = 0.35f),
-                            ObsidianBg.copy(alpha = 0.72f),
-                            ObsidianBg.copy(alpha = 0.96f)
-                        )
-                    )
-                )
-        )
-
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
+        listOf(row1, row2).forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = ChalkWhite
-                    )
-                    Text(
-                        text = stringResource(R.string.studio_tagline),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CinemaAmber
-                    )
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onOpenFontStudio,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = InspectorCharcoal.copy(alpha = 0.85f),
-                            contentColor = ChalkWhite
-                        ),
-                        modifier = Modifier.testTag("hub_font_studio_button")
-                    ) {
-                        Icon(Icons.Default.FontDownload, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (customFontCount > 0) "Fonts (+$customFontCount)" else "Fonts",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
+                rowItems.forEach { (label, icon, action) ->
+                    Column(
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(CircleShape)
-                            .background(InspectorCharcoal.copy(alpha = 0.88f))
-                            .border(1.dp, BorderHairline, CircleShape)
-                            .testTag("hub_settings_button")
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { action() }
+                            .padding(vertical = 4.dp)
+                            .then(
+                                if (label.startsWith("Queue")) Modifier.testTag("hub_render_queue_button")
+                                else Modifier
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Settings,
-                            contentDescription = "Open Studio Settings & Language Management",
-                            tint = CinemaAmber,
-                            modifier = Modifier.size(20.dp)
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(InspectorCharcoal),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = label,
+                                tint = ChalkWhite,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
+        }
+    }
+}
 
-            // Quick Studio Bridge Row: YouTube, Render Queue, AI & Offline Models
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onOpenYouTube,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = InspectorCharcoal.copy(alpha = 0.88f),
-                        contentColor = ChalkWhite
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.weight(1f).height(38.dp).testTag("hub_youtube_button")
-                ) {
-                    Icon(Icons.Default.PlayCircle, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("YouTube", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-                FilledTonalButton(
-                    onClick = onOpenRenderQueue,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = InspectorCharcoal.copy(alpha = 0.88f),
-                        contentColor = ChalkWhite
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.weight(1f).height(38.dp).testTag("hub_render_queue_button")
+@Composable
+private fun HomeBottomNavigationBar(
+    activeTab: HomeBottomTab,
+    activeQueueCount: Int,
+    onSelectTab: (HomeBottomTab) -> Unit
+) {
+    Surface(
+        color = StudioSlate,
+        tonalElevation = 4.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(0.5.dp, BorderHairline)
+                .navigationBarsPadding()
+                .height(60.dp)
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            HomeBottomTab.entries.forEach { tab ->
+                val selected = activeTab == tab
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectTab(tab) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     Icon(
-                        Icons.Default.QueuePlayNext,
-                        contentDescription = null,
-                        tint = if (activeQueueCount > 0) TrackOverlayEmerald else CinemaAmber,
-                        modifier = Modifier.size(16.dp)
+                        imageVector = tab.icon,
+                        contentDescription = tab.label,
+                        tint = if (selected) CoralRed else SilverMuted,
+                        modifier = Modifier.size(22.dp)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (activeQueueCount > 0) "Queue ($activeQueueCount)" else "Queue",
+                        text = if (tab == HomeBottomTab.QUEUE && activeQueueCount > 0) "Queue ($activeQueueCount)" else tab.label,
                         style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1
+                        color = if (selected) CoralBright else SilverMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                }
-                FilledTonalButton(
-                    onClick = onOpenAiSetup,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = InspectorCharcoal.copy(alpha = 0.88f),
-                        contentColor = ChalkWhite
-                    ),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.weight(1f).height(38.dp).testTag("hub_ai_models_button")
-                ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("AI & Packs", style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                }
-            }
-
-            Column {
-                Text(
-                    text = if (projectCount == 0) "Multilayer cuts, YouTube bridge, background queue & AI captions"
-                    else "$projectCount saved project${if (projectCount > 1) "s" else ""} ready offline",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = SilverMuted
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = onNewProject,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CinemaAmber,
-                        contentColor = OnAmber
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("new_project_button")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(20.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.new_project), style = MaterialTheme.typography.titleSmall)
                 }
             }
         }

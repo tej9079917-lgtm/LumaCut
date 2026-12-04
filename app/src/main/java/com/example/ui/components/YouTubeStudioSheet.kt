@@ -21,12 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
@@ -240,7 +240,7 @@ fun YouTubeStudioBottomSheet(
                                 credentialStore.signOutYouTube()
                                 videos = emptyList()
                             }) {
-                                Icon(Icons.Default.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Sign Out", color = ErrorCrimson, style = MaterialTheme.typography.labelMedium)
                             }

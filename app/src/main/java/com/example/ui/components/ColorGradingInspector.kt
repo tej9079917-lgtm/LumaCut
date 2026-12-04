@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.InvertColors
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Tonality
 import androidx.compose.material.icons.filled.WbSunny
@@ -146,7 +146,7 @@ fun ColorAdjustInspector(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Icon(
-                                    Icons.Default.ShowChart,
+                                    Icons.AutoMirrored.Filled.ShowChart,
                                     contentDescription = "Toggle Video Scopes",
                                     tint = if (showScopes) CinemaAmber else SilverMuted,
                                     modifier = Modifier.size(13.dp)

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -72,7 +73,6 @@ import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Terminal
@@ -189,13 +189,13 @@ fun CompactStudioTopBar(
 ) {
     var showOverflowMenu by remember { mutableStateOf(false) }
 
-    Surface(color = StudioSlate) {
+    Surface(color = ObsidianBg) {
         Column(modifier = Modifier.fillMaxWidth().statusBarsPadding()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(56.dp)
-                    .padding(horizontal = 6.dp),
+                    .height(52.dp)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -203,8 +203,8 @@ fun CompactStudioTopBar(
                     modifier = Modifier.size(48.dp).testTag("editor_back_button")
                 ) {
                     Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to projects",
+                        Icons.Default.Close,
+                        contentDescription = "Close editor and return to projects",
                         tint = ChalkWhite
                     )
                 }
@@ -244,74 +244,81 @@ fun CompactStudioTopBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
+                                .clip(RoundedCornerShape(999.dp))
                                 .background(ActiveRail)
-                                .border(0.75.dp, BorderHairline, RoundedCornerShape(5.dp))
+                                .border(0.75.dp, BorderHairline, RoundedCornerShape(999.dp))
                                 .clickable { onToggleAspect() }
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                .padding(horizontal = 7.dp, vertical = 1.dp)
                                 .testTag("aspect_ratio_pill")
                         ) {
                             Text(
                                 text = aspectRatioLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = CinemaAmber
+                                color = ChalkWhite
                             )
                         }
-                        Text(
-                            text = workspaceLayoutLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SilverMuted,
-                            maxLines = 1
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ActiveRail)
+                                .clickable { onExport() }
+                                .padding(horizontal = 7.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "1080P ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                        }
                     }
                 }
 
                 IconButton(
                     onClick = onUndo,
                     enabled = canUndo,
-                    modifier = Modifier.size(42.dp).testTag("undo_button")
+                    modifier = Modifier.size(38.dp).testTag("undo_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Undo,
                         contentDescription = undoLabel?.let { "Undo $it" } ?: "Undo",
                         tint = if (canUndo) ChalkWhite else SlateDim,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
                     onClick = onRedo,
                     enabled = canRedo,
-                    modifier = Modifier.size(42.dp).testTag("redo_button")
+                    modifier = Modifier.size(38.dp).testTag("redo_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Redo,
                         contentDescription = redoLabel?.let { "Redo $it" } ?: "Redo",
                         tint = if (canRedo) ChalkWhite else SlateDim,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
                 IconButton(
                     onClick = onOpenHistory,
-                    modifier = Modifier.size(42.dp).testTag("history_button")
+                    modifier = Modifier.size(38.dp).testTag("history_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.History,
                         contentDescription = "Open edit history",
                         tint = if (historyCount > 0) CinemaAmber else SilverMuted,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
 
                 Box {
                     IconButton(
                         onClick = { showOverflowMenu = true },
-                        modifier = Modifier.size(42.dp).testTag("studio_more_menu_button")
+                        modifier = Modifier.size(38.dp).testTag("studio_more_menu_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "Studio tools and workspace menu",
                             tint = ChalkWhite,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                     }
 
@@ -337,7 +344,7 @@ fun CompactStudioTopBar(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(2.dp))
+                Spacer(modifier = Modifier.width(4.dp))
 
                 Button(
                     onClick = onExport,
@@ -345,16 +352,14 @@ fun CompactStudioTopBar(
                         containerColor = CinemaAmber,
                         contentColor = OnAmber
                     ),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier.height(38.dp).testTag("export_button")
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
+                    modifier = Modifier.height(36.dp).testTag("export_button")
                 ) {
-                    Icon(Icons.Default.Publish, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Export", style = MaterialTheme.typography.labelLarge)
+                    Text("Done", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
-            HorizontalDivider(color = BorderHairline, thickness = 0.75.dp)
+            HorizontalDivider(color = BorderHairline.copy(alpha = 0.6f), thickness = 0.5.dp)
         }
     }
 }
@@ -948,7 +953,7 @@ fun AdaptiveWideNleStudio(
 
                         IconButton(onClick = onToggleScopes, modifier = Modifier.size(32.dp)) {
                             Icon(
-                                Icons.Default.ShowChart,
+                                Icons.AutoMirrored.Filled.ShowChart,
                                 contentDescription = "Toggle Scopes",
                                 tint = if (state.showVideoScopes) CinemaAmber else SilverMuted,
                                 modifier = Modifier.size(17.dp)

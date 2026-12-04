@@ -9,27 +9,42 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-val ObsidianBg = Color(0xFF0D0F14)
-val StudioSlate = Color(0xFF161922)
-val InspectorCharcoal = Color(0xFF12151C)
-val ActiveRail = Color(0xFF1E2330)
-val BorderHairline = Color(0xFF2B3140)
-val CinemaAmber = Color(0xFFF59E0B)
-val AmberContainer = Color(0xFF3A290D)
-val OnAmber = Color(0xFF181104)
-val ChalkWhite = Color(0xFFF3F4F6)
-val SilverMuted = Color(0xFF9CA3AF)
-val SlateDim = Color(0xFF525A6D)
+// Windows Modular 4-Card NLE Palette — Matte Charcoal Cards & Electric Lime Accents
+val ObsidianBg = Color(0xFF0E0E10)
+val StudioSlate = Color(0xFF17171A)
+val InspectorCharcoal = Color(0xFF1A1A1E)
+val ActiveRail = Color(0xFF222228)
+val BorderHairline = Color(0xFF292931)
+
+// Electric Lime Accent Tokens (matching uploaded Windows Desktop NLE screenshots)
+val ElectricLime = Color(0xFFC8F53B)
+val ElectricLimeHover = Color(0xFFD5FA61)
+val LimeContainer = Color(0xFF26300E)
+val OnLime = Color(0xFF0E1104)
+
+// Legacy aliases mapped to Electric Lime so all inspector panels stay unified
+val CinemaAmber = ElectricLime
+val AmberContainer = LimeContainer
+val OnAmber = OnLime
+
+val ChalkWhite = Color(0xFFF5F5F7)
+val SilverMuted = Color(0xFF9C9CA8)
+val SlateDim = Color(0xFF5D5E6B)
+
+// Track & Stereo dB Meter Accents
 val TrackVideoBlue = Color(0xFF3B82F6)
 val TrackOverlayEmerald = Color(0xFF10B981)
-val TrackAudioRose = Color(0xFFF43F5E)
+val TrackAudioRose = Color(0xFFEC4899)
 val ErrorCrimson = Color(0xFFEF4444)
+val MeterGreen = Color(0xFF22C55E)
+val MeterAmber = Color(0xFFEAB308)
+val MeterRed = Color(0xFFEF4444)
 
 private val DesktopDarkColors = darkColorScheme(
-    primary = CinemaAmber,
-    onPrimary = OnAmber,
-    primaryContainer = AmberContainer,
-    onPrimaryContainer = CinemaAmber,
+    primary = ElectricLime,
+    onPrimary = OnLime,
+    primaryContainer = LimeContainer,
+    onPrimaryContainer = ElectricLime,
     secondary = TrackVideoBlue,
     onSecondary = ChalkWhite,
     tertiary = TrackOverlayEmerald,
@@ -45,7 +60,10 @@ private val DesktopDarkColors = darkColorScheme(
 )
 
 private val DesktopTypography = Typography(
-    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = ChalkWhite),
+    headlineMedium = TextStyle(fontSize = 26.sp, fontWeight = FontWeight.Bold, color = ChalkWhite),
+    headlineSmall = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Bold, color = ChalkWhite),
+    titleLarge = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = ChalkWhite),
+    titleMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ChalkWhite),
     titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = ChalkWhite),
     bodyMedium = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal, color = ChalkWhite),
     bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal, color = SilverMuted),

@@ -29,7 +29,7 @@ import java.util.concurrent.TimeUnit
  */
 object MultiProviderTranscriptionEngine {
 
-    private const val PERSONAL_GEMINI_MODEL = "gemini-3-flash-preview"
+    private const val PERSONAL_GEMINI_MODEL = "gemini-2.5-flash"
     private const val GROQ_WHISPER_MODEL = "whisper-large-v3-turbo"
     private const val OPENAI_WHISPER_MODEL = "whisper-1"
 
