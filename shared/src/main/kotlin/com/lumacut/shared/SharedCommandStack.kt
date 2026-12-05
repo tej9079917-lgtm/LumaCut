@@ -91,6 +91,32 @@ class SharedCommandStack(
  */
 object SharedTimelineOps {
 
+    fun addMediaBinAssets(
+        state: SharedTimelineState,
+        assets: List<SharedMediaAsset>
+    ): SharedTimelineState {
+        if (assets.isEmpty()) return state
+        val existingPaths = state.mediaBin.map { it.filePath }.toSet()
+        val deduped = assets.filter { it.filePath !in existingPaths }
+        if (deduped.isEmpty()) return state
+        return state.copy(mediaBin = state.mediaBin + deduped)
+    }
+
+    fun removeMediaBinAsset(
+        state: SharedTimelineState,
+        assetId: String
+    ): SharedTimelineState = state.copy(mediaBin = state.mediaBin.filterNot { it.id == assetId })
+
+    fun addVideoTrackLayer(state: SharedTimelineState): SharedTimelineState {
+        val nextCount = (state.effectiveVideoTrackCount + 1).coerceAtMost(6)
+        return state.copy(videoTrackCount = nextCount)
+    }
+
+    fun addAudioTrackLayer(state: SharedTimelineState): SharedTimelineState {
+        val nextCount = (state.effectiveAudioTrackCount + 1).coerceAtMost(6)
+        return state.copy(audioTrackCount = nextCount)
+    }
+
     fun importVideoClips(
         state: SharedTimelineState,
         newClips: List<SharedVideoClip>
@@ -101,7 +127,11 @@ object SharedTimelineOps {
         } else {
             newClips
         }
-        return state.copy(videoClips = state.videoClips + enforced)
+        val maxTrack = enforced.maxOfOrNull { it.trackIndex } ?: 0
+        return state.copy(
+            videoClips = state.videoClips + enforced,
+            videoTrackCount = maxOf(state.videoTrackCount, maxTrack + 1).coerceAtMost(6)
+        )
     }
 
     fun importAudioClips(
@@ -109,7 +139,56 @@ object SharedTimelineOps {
         newClips: List<SharedAudioClip>
     ): SharedTimelineState {
         if (newClips.isEmpty() || state.trackFlags.audioTrackLocked) return state
-        return state.copy(audioClips = state.audioClips + newClips)
+        val maxTrack = newClips.maxOfOrNull { it.trackIndex } ?: 0
+        return state.copy(
+            audioClips = state.audioClips + newClips,
+            audioTrackCount = maxOf(state.audioTrackCount, maxTrack + 1).coerceAtMost(6)
+        )
+    }
+
+    fun updateVideoLayerTransform(
+        state: SharedTimelineState,
+        clipId: String,
+        trackIndex: Int? = null,
+        timelineStartMs: Long? = null,
+        scale: Float? = null,
+        offsetXNorm: Float? = null,
+        offsetYNorm: Float? = null,
+        opacity: Float? = null
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        var maxTrack = state.videoTrackCount - 1
+        val updated = state.videoClips.map { clip ->
+            if (clip.id != clipId) clip else {
+                val nextTrack = (trackIndex ?: clip.trackIndex).coerceIn(0, 5)
+                if (nextTrack > maxTrack) maxTrack = nextTrack
+                clip.copy(
+                    trackIndex = nextTrack,
+                    timelineStartMs = (timelineStartMs ?: clip.timelineStartMs).coerceAtLeast(0L),
+                    scale = (scale ?: clip.scale).coerceIn(0.15f, 2.0f),
+                    offsetXNorm = (offsetXNorm ?: clip.offsetXNorm).coerceIn(0.05f, 0.95f),
+                    offsetYNorm = (offsetYNorm ?: clip.offsetYNorm).coerceIn(0.05f, 0.95f),
+                    opacity = (opacity ?: clip.opacity).coerceIn(0.05f, 1.0f)
+                )
+            }
+        }
+        return state.copy(
+            videoClips = updated,
+            videoTrackCount = maxOf(state.videoTrackCount, maxTrack + 1).coerceAtMost(6)
+        )
+    }
+
+    fun updateAudioClipTrack(
+        state: SharedTimelineState,
+        clipId: String,
+        trackIndex: Int
+    ): SharedTimelineState {
+        if (state.trackFlags.audioTrackLocked) return state
+        val safeTrack = trackIndex.coerceIn(0, 5)
+        return state.copy(
+            audioClips = state.audioClips.map { if (it.id == clipId) it.copy(trackIndex = safeTrack) else it },
+            audioTrackCount = maxOf(state.audioTrackCount, safeTrack + 1).coerceAtMost(6)
+        )
     }
 
     fun toggleMuteAllImportedVideos(state: SharedTimelineState): SharedTimelineState {
@@ -313,7 +392,7 @@ object SharedTimelineOps {
         preferredClipId: String? = null
     ): SharedTimelineState {
         if (state.trackFlags.videoTrackLocked) return state
-        val ranges = state.videoClipRanges()
+        val ranges = state.allVideoClipRanges()
         val targetRange = ranges.firstOrNull {
             (preferredClipId == null || it.clip.id == preferredClipId) &&
                 playheadMs > it.startMs + 150L && playheadMs < it.endMs - 150L
@@ -331,7 +410,8 @@ object SharedTimelineOps {
         val rightClip = clip.copy(
             id = UUID.randomUUID().toString(),
             displayName = "${clip.displayName} (2)",
-            trimStartMs = splitSourceMs
+            trimStartMs = splitSourceMs,
+            timelineStartMs = if (clip.isOverlayLayer) playheadMs else clip.timelineStartMs
         )
 
         val idx = state.videoClips.indexOfFirst { it.id == clip.id }

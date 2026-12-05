@@ -1,6 +1,7 @@
 package com.lumacut.desktop.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,14 +24,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,12 +37,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.lumacut.desktop.state.DesktopEditorController
 import com.lumacut.desktop.state.DesktopEditorUiState
 import com.lumacut.desktop.state.DesktopInspectorTab
@@ -58,7 +57,6 @@ import com.lumacut.desktop.theme.ChalkWhite
 import com.lumacut.desktop.theme.ElectricLime
 import com.lumacut.desktop.theme.LimeContainer
 import com.lumacut.desktop.theme.ObsidianBg
-import com.lumacut.desktop.theme.OnLime
 import com.lumacut.desktop.theme.SilverMuted
 import com.lumacut.desktop.theme.SlateDim
 import com.lumacut.desktop.theme.StudioSlate
@@ -67,14 +65,15 @@ import com.lumacut.desktop.theme.TrackOverlayEmerald
 import com.lumacut.desktop.theme.TrackVideoBlue
 import com.lumacut.shared.SharedColorGrade
 import com.lumacut.shared.SharedFilterPreset
+import com.lumacut.shared.SharedMediaAsset
+import com.lumacut.shared.SharedMediaKind
 import com.lumacut.shared.SharedTextPosition
 import com.lumacut.shared.formatSharedTimecode
 
 /**
- * Upper-Left Modular Card: Media & Assets Library
- * Matches the uploaded Windows NLE left panel with horizontal category tabs,
- * sub-category rail, dashed Import box, imported asset thumbnails with duration badges,
- * and one-click Text / Filter / Speed / Adjust presets.
+ * Upper-Left Modular Card: Project Media Bin & Creative Assets Library.
+ * Imported videos, images, and audio files stay organized in the Media Bin first,
+ * and users explicitly place any bin item onto V1, V2, V3… or A1, A2, A3… with one click.
  */
 @Composable
 fun DesktopMediaLibraryCard(
@@ -91,7 +90,7 @@ fun DesktopMediaLibraryCard(
             .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
             .testTag("desktop_library_card")
     ) {
-        // Card Header + Top Horizontal Category Strip
+        // Card Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -101,18 +100,19 @@ fun DesktopMediaLibraryCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "Library",
+                text = "Media Bin",
                 style = MaterialTheme.typography.titleSmall,
                 color = ChalkWhite,
                 fontWeight = FontWeight.SemiBold
             )
             Text(
-                text = "${state.timeline.videoClips.size}V · ${state.timeline.audioClips.size}A · ${state.timeline.textOverlays.size}T",
+                text = "${state.timeline.mediaBin.size} Bin · ${state.timeline.videoClips.size}V · ${state.timeline.audioClips.size}A",
                 style = MaterialTheme.typography.labelSmall,
                 color = SilverMuted
             )
         }
 
+        // Top Horizontal Category Strip
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -146,14 +146,13 @@ fun DesktopMediaLibraryCard(
 
         HorizontalDivider(color = BorderHairline, thickness = 1.dp)
 
-        // Tab Body
         when (state.activeLibraryTab) {
             DesktopLibraryTab.MEDIA, DesktopLibraryTab.AUDIO -> {
                 Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    // Compact Sub-Filter Sidebar (matching "All media / Video / Audio / Titles" rail)
+                    // Compact Sub-Filter Sidebar
                     Column(
                         modifier = Modifier
-                            .width(80.dp)
+                            .width(78.dp)
                             .fillMaxHeight()
                             .background(ObsidianBg.copy(alpha = 0.45f))
                             .padding(6.dp),
@@ -182,7 +181,7 @@ fun DesktopMediaLibraryCard(
 
                     Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(BorderHairline))
 
-                    // Asset Grid + Dashed Import Tile
+                    // Media Bin Grid + Dashed Import Tiles
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -191,13 +190,12 @@ fun DesktopMediaLibraryCard(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Dashed Import Tile (matching screenshot)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             DashedImportBox(
-                                label = "Import Video",
+                                label = "Import Media",
                                 onClick = onPickVideoFiles,
                                 modifier = Modifier.weight(1f).testTag("desktop_import_video_button")
                             )
@@ -208,45 +206,64 @@ fun DesktopMediaLibraryCard(
                             )
                         }
 
-                        val showVideo = state.activeLibraryTab == DesktopLibraryTab.MEDIA &&
+                        val showVisual = state.activeLibraryTab == DesktopLibraryTab.MEDIA &&
                             (state.mediaSubFilter == DesktopMediaSubFilter.ALL || state.mediaSubFilter == DesktopMediaSubFilter.VIDEO)
                         val showAudio = state.activeLibraryTab == DesktopLibraryTab.AUDIO ||
                             state.mediaSubFilter == DesktopMediaSubFilter.ALL || state.mediaSubFilter == DesktopMediaSubFilter.AUDIO
                         val showTitles = state.activeLibraryTab == DesktopLibraryTab.MEDIA &&
                             (state.mediaSubFilter == DesktopMediaSubFilter.ALL || state.mediaSubFilter == DesktopMediaSubFilter.TEXT)
 
-                        if (showVideo && state.timeline.videoClips.isNotEmpty()) {
-                            Text("Video Clips", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                            state.timeline.videoClips.forEach { clip ->
-                                val selected = state.selectedVideoClip?.id == clip.id
-                                LibraryAssetRow(
-                                    title = clip.displayName,
-                                    durationLabel = formatSharedTimecode(clip.durationMs),
-                                    badge = if (clip.isMuted || state.timeline.muteAllImportedVideos) "Muted" else "${clip.safeSpeed}x",
+                        val visualBin = state.timeline.mediaBin.filter {
+                            it.kind == SharedMediaKind.VIDEO || it.kind == SharedMediaKind.IMAGE
+                        }
+                        val audioBin = state.timeline.mediaBin.filter { it.kind == SharedMediaKind.AUDIO }
+                        val vTrackCount = state.timeline.effectiveVideoTrackCount
+                        val aTrackCount = state.timeline.effectiveAudioTrackCount
+
+                        if (showVisual && visualBin.isNotEmpty()) {
+                            Text(
+                                text = "Video & Image Bin (${visualBin.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                            visualBin.forEach { asset ->
+                                MediaBinAssetCard(
+                                    asset = asset,
+                                    thumbnail = state.mediaBinThumbnails[asset.id],
+                                    trackCount = vTrackCount,
+                                    trackPrefix = "V",
                                     accent = TrackVideoBlue,
-                                    isSelected = selected,
-                                    onClick = { controller.selectVideoClip(clip.id) }
+                                    onAddToTrack = { trackIdx ->
+                                        controller.addMediaAssetToVideoTrack(asset.id, trackIdx)
+                                    },
+                                    onRemoveFromBin = { controller.removeMediaBinAsset(asset.id) }
                                 )
                             }
                         }
 
-                        if (showAudio && state.timeline.audioClips.isNotEmpty()) {
-                            Text("Audio Tracks", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                            state.timeline.audioClips.forEach { audio ->
-                                val selected = state.selectedAudioClip?.id == audio.id
-                                LibraryAssetRow(
-                                    title = audio.displayName,
-                                    durationLabel = formatSharedTimecode(audio.durationMs),
-                                    badge = "${(audio.volume * 100).toInt()}%",
+                        if (showAudio && audioBin.isNotEmpty()) {
+                            Text(
+                                text = "Audio Bin (${audioBin.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                            audioBin.forEach { asset ->
+                                MediaBinAssetCard(
+                                    asset = asset,
+                                    thumbnail = null,
+                                    trackCount = aTrackCount,
+                                    trackPrefix = "A",
                                     accent = TrackAudioRose,
-                                    isSelected = selected,
-                                    onClick = { controller.selectAudioClip(audio.id) }
+                                    onAddToTrack = { trackIdx ->
+                                        controller.addMediaAssetToAudioTrack(asset.id, trackIdx)
+                                    },
+                                    onRemoveFromBin = { controller.removeMediaBinAsset(asset.id) }
                                 )
                             }
                         }
 
                         if (showTitles && state.timeline.textOverlays.isNotEmpty()) {
-                            Text("Titles & Captions", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                            Text("Timeline Titles (${state.timeline.textOverlays.size})", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
                             state.timeline.textOverlays.forEach { overlay ->
                                 val selected = state.selectedTextOverlay?.id == overlay.id
                                 LibraryAssetRow(
@@ -260,9 +277,9 @@ fun DesktopMediaLibraryCard(
                             }
                         }
 
-                        if (state.timeline.videoClips.isEmpty() && state.timeline.audioClips.isEmpty() && state.timeline.textOverlays.isEmpty()) {
+                        if (state.timeline.mediaBin.isEmpty() && state.timeline.textOverlays.isEmpty()) {
                             Text(
-                                text = "Import MP4/MOV video or MP3/WAV audio to populate your project media bin.",
+                                text = "Import MP4/MOV videos, PNG/JPG images, or MP3/WAV audio into your Media Bin. Nothing drops onto the timeline until you click +V1 / +V2 / +A1.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateDim,
                                 modifier = Modifier.padding(top = 6.dp)
@@ -289,9 +306,7 @@ fun DesktopMediaLibraryCard(
                             title = label,
                             subtitle = "${pos.label} · Click to add at playhead",
                             accent = TrackOverlayEmerald,
-                            onClick = {
-                                controller.addTextOverlay(text = text, position = pos)
-                            }
+                            onClick = { controller.addTextOverlay(text = text, position = pos) }
                         )
                     }
                 }
@@ -302,8 +317,9 @@ fun DesktopMediaLibraryCard(
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val activeClip = state.selectedVideoClip
                     Text(
-                        text = if (state.selectedVideoClip != null) "Apply Color Look to '${state.selectedVideoClip!!.displayName}'"
+                        text = if (activeClip != null) "Apply Color Look to '${activeClip.displayName}'"
                         else "Select a video clip on the timeline to apply looks",
                         style = MaterialTheme.typography.labelSmall,
                         color = SilverMuted
@@ -392,10 +408,132 @@ fun DesktopMediaLibraryCard(
                         }
                     )
                     LibraryPresetTile(
-                        title = "Freeze Frame (2.5s)",
+                        title = "Freeze Frame (2.0s)",
                         subtitle = "Insert still hold frame at playhead (F)",
                         accent = TrackOverlayEmerald,
                         onClick = { controller.insertFreezeFrameAtPlayhead() }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MediaBinAssetCard(
+    asset: SharedMediaAsset,
+    thumbnail: ImageBitmap?,
+    trackCount: Int,
+    trackPrefix: String,
+    accent: Color,
+    onAddToTrack: (Int) -> Unit,
+    onRemoveFromBin: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(ActiveRail.copy(alpha = 0.72f))
+            .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+            .padding(7.dp)
+            .testTag("desktop_bin_asset_${asset.id}"),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Thumbnail / Icon Preview
+            Box(
+                modifier = Modifier
+                    .width(48.dp)
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(ObsidianBg)
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail,
+                        contentDescription = asset.displayName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    val icon = when (asset.kind) {
+                        SharedMediaKind.VIDEO -> Icons.Default.Movie
+                        SharedMediaKind.IMAGE -> Icons.Default.Image
+                        SharedMediaKind.AUDIO -> Icons.Default.AudioFile
+                    }
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = asset.displayName,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ChalkWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val meta = buildString {
+                    append(formatSharedTimecode(asset.durationMs))
+                    if (asset.width > 0 && asset.height > 0) append(" · ${asset.width}×${asset.height}")
+                    else append(" · ${asset.kind.name}")
+                }
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable { onRemoveFromBin() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "Remove from bin", tint = SlateDim, modifier = Modifier.size(13.dp))
+            }
+        }
+
+        // Explicit target track placement pills (+V1, +V2, +V3... or +A1, +A2, +A3...)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val visibleTracks = trackCount.coerceIn(2, 6)
+            for (idx in 0 until visibleTracks) {
+                val isPrimary = idx == 0
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (isPrimary) accent.copy(alpha = 0.24f) else ObsidianBg)
+                        .border(
+                            1.dp,
+                            if (isPrimary) accent else BorderHairline,
+                            RoundedCornerShape(5.dp)
+                        )
+                        .clickable { onAddToTrack(idx) }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .testTag("desktop_bin_add_${trackPrefix}${idx + 1}_${asset.id}")
+                ) {
+                    Text(
+                        text = "+$trackPrefix${idx + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isPrimary) ChalkWhite else ElectricLime
                     )
                 }
             }
@@ -417,7 +555,7 @@ private fun DashedImportBox(
 ) {
     Box(
         modifier = modifier
-            .height(62.dp)
+            .height(58.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(ActiveRail.copy(alpha = 0.45f))
             .clickable { onClick() },

@@ -6,6 +6,7 @@ import com.lumacut.desktop.input.DesktopShortcutAction
 import com.lumacut.desktop.media.DesktopMediaEngine
 import com.lumacut.desktop.media.DesktopThumbnailGenerator
 import com.lumacut.desktop.media.FfmpegAvailability
+import com.lumacut.desktop.media.PreviewPerformanceMode
 import com.lumacut.shared.MagneticSnapEngine
 import com.lumacut.shared.SharedAiProvider
 import com.lumacut.shared.SharedAspectRatio
@@ -14,7 +15,11 @@ import com.lumacut.shared.SharedCaptionOutputMode
 import com.lumacut.shared.SharedColorGrade
 import com.lumacut.shared.SharedCommandStack
 import com.lumacut.shared.SharedExportConfig
+import com.lumacut.shared.SharedExportPreset
+import com.lumacut.shared.SharedExportPresets
 import com.lumacut.shared.SharedHistoryEntry
+import com.lumacut.shared.SharedMediaAsset
+import com.lumacut.shared.SharedMediaKind
 import com.lumacut.shared.SharedProjectJsonCodec
 import com.lumacut.shared.SharedTextOverlay
 import com.lumacut.shared.SharedTextPosition
@@ -36,6 +41,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.coroutines.coroutineContext
 import kotlin.math.roundToLong
 
 enum class DesktopScreenMode {
@@ -70,10 +76,7 @@ enum class DesktopMediaSubFilter(val label: String) {
     TEXT("Titles")
 }
 
-enum class DesktopPreviewQuality(val label: String) {
-    FULL("Full"),
-    HALF("Half")
-}
+// Preview performance modes live in com.lumacut.desktop.media.PreviewPerformanceMode
 
 data class DesktopPanelVisibility(
     val library: Boolean = true,
@@ -128,7 +131,7 @@ data class DesktopEditorUiState(
     val panelVisibility: DesktopPanelVisibility = DesktopPanelVisibility(),
     val activeLibraryTab: DesktopLibraryTab = DesktopLibraryTab.MEDIA,
     val mediaSubFilter: DesktopMediaSubFilter = DesktopMediaSubFilter.ALL,
-    val previewQuality: DesktopPreviewQuality = DesktopPreviewQuality.FULL,
+    val previewPerformanceMode: PreviewPerformanceMode = PreviewPerformanceMode.BALANCED_720P,
     val isHandToolMode: Boolean = false,
     val showAudioMeter: Boolean = true,
     val timeline: SharedTimelineState = SharedTimelineState(),
@@ -143,6 +146,8 @@ data class DesktopEditorUiState(
     val showShortcutsCheatsheet: Boolean = false,
     val isTextInputFocused: Boolean = false,
     val previewFrame: ImageBitmap? = null,
+    val overlayPreviewFrames: Map<String, ImageBitmap> = emptyMap(),
+    val mediaBinThumbnails: Map<String, ImageBitmap> = emptyMap(),
     val isImporting: Boolean = false,
     val isRecordingMic: Boolean = false,
     val isGeneratingProxy: Boolean = false,
@@ -158,15 +163,27 @@ data class DesktopEditorUiState(
     val historyCursor: Int = -1,
     val exportFps: Int = 30,
     val exportResolutionHeight: Int = 1080,
+    val exportWidthOverride: Int? = null,
     val exportCrf: Int = 20,
     val exportCodec: com.lumacut.shared.SharedExportCodec = com.lumacut.shared.SharedExportCodec.H264,
     val exportTenBit: Boolean = false,
     val exportPreferHw: Boolean = false,
+    val customExportPresets: List<SharedExportPreset> = emptyList(),
+    val activeExportPresetId: String? = null,
     val exportState: DesktopExportState = DesktopExportState.Idle,
     val ffmpegAvailability: FfmpegAvailability,
     val snapGuideLabel: String? = null,
     val statusBanner: String? = null
 ) {
+    val allExportPresets: List<SharedExportPreset>
+        get() = SharedExportPresets.builtIn + customExportPresets
+
+    val effectiveExportWidth: Int
+        get() = exportWidthOverride ?: run {
+            val ar = timeline.aspectRatio
+            ((((exportResolutionHeight * ar.widthRatio.toDouble()) / ar.heightRatio.toDouble()).toInt()) / 2) * 2
+        }.coerceAtLeast(360)
+
     val selectedVideoClip: SharedVideoClip?
         get() = (selection as? DesktopSelection.Video)?.let { sel ->
             timeline.videoClips.firstOrNull { it.id == sel.clipId }
@@ -193,6 +210,7 @@ class DesktopEditorController(
     private val initialSettings = DesktopWorkspaceStore.loadSettings()
     private val initialRecents = DesktopWorkspaceStore.loadRecentProjects()
     private val initialAiCreds = DesktopWorkspaceStore.loadAiCredentialsState()
+    private val initialCustomPresets = DesktopWorkspaceStore.loadCustomExportPresets()
 
     private val _uiState = MutableStateFlow(
         DesktopEditorUiState(
@@ -200,6 +218,7 @@ class DesktopEditorController(
             desktopSettings = initialSettings,
             recentProjects = initialRecents,
             aiCredentials = initialAiCreds,
+            customExportPresets = initialCustomPresets,
             exportFps = initialSettings.defaultExportFps,
             exportResolutionHeight = initialSettings.defaultExportHeight,
             timeline = SharedTimelineState(magneticSnapEnabled = initialSettings.magneticTimeline)
@@ -210,6 +229,7 @@ class DesktopEditorController(
     private var playbackJob: Job? = null
     private var audioPreviewJob: Job? = null
     private var frameJob: Job? = null
+    private var overlayFrameJob: Job? = null
     private var exportJob: Job? = null
     private var thumbnailJob: Job? = null
 
@@ -587,8 +607,21 @@ class DesktopEditorController(
         _uiState.update { it.copy(mediaSubFilter = filter) }
     }
 
-    fun setPreviewQuality(quality: DesktopPreviewQuality) {
-        _uiState.update { it.copy(previewQuality = quality, statusBanner = "Preview quality: ${quality.label}") }
+    fun setPreviewPerformanceMode(mode: PreviewPerformanceMode) {
+        mediaEngine.clearFrameCache()
+        _uiState.update {
+            it.copy(
+                previewPerformanceMode = mode,
+                statusBanner = "Preview mode: ${mode.label} (${mode.targetFps} fps)"
+            )
+        }
+        if (!_uiState.value.isPlaying) {
+            refreshPreviewFrame()
+        }
+    }
+
+    fun cyclePreviewPerformanceMode() {
+        setPreviewPerformanceMode(_uiState.value.previewPerformanceMode.next())
     }
 
     fun toggleHandToolMode() {
@@ -728,81 +761,222 @@ class DesktopEditorController(
         }
     }
 
+    /**
+     * Imports video or image files into the project's Media Bin ONLY (never auto-drops onto timeline).
+     * Users then explicitly place any bin item onto V1, V2, V3… with one click.
+     */
     fun importVideoFiles(files: List<File>) {
         if (files.isEmpty()) return
-        if (_uiState.value.timeline.trackFlags.videoTrackLocked) {
-            _uiState.update { it.copy(statusBanner = "Unlock V1 Video track to import clips") }
-            return
-        }
         scope.launch {
-            _uiState.update { it.copy(isImporting = true, statusBanner = "Importing ${files.size} video clip(s)...") }
-            val clips = files.filter { it.exists() && it.isFile }.map { file ->
+            _uiState.update { it.copy(isImporting = true, statusBanner = "Importing ${files.size} media item(s) to Media Bin...") }
+            val imageExts = setOf("png", "jpg", "jpeg", "webp")
+            val validFiles = files.filter { it.exists() && it.isFile }
+            val assets = validFiles.map { file ->
+                val ext = file.extension.lowercase()
+                val isImage = ext in imageExts
                 val probe = mediaEngine.probeMedia(file)
-                SharedVideoClip(
+                SharedMediaAsset(
                     filePath = file.absolutePath,
                     displayName = file.nameWithoutExtension,
-                    sourceDurationMs = probe.durationMs,
-                    trimStartMs = 0L,
-                    trimEndMs = probe.durationMs,
-                    hasAudioStream = probe.hasAudioStream,
+                    kind = if (isImage) SharedMediaKind.IMAGE else SharedMediaKind.VIDEO,
+                    durationMs = probe.durationMs,
                     width = probe.width,
-                    height = probe.height
+                    height = probe.height,
+                    hasAudioStream = !isImage && probe.hasAudioStream
                 )
             }
-            if (clips.isNotEmpty()) {
-                commit("Import ${clips.size} Video(s)") { SharedTimelineOps.importVideoClips(it, clips) }
+            if (assets.isNotEmpty()) {
+                commit("Import ${assets.size} Media to Bin") { SharedTimelineOps.addMediaBinAssets(it, assets) }
                 _uiState.update {
                     it.copy(
                         isImporting = false,
-                        selection = DesktopSelection.Video(clips.first().id),
-                        statusBanner = if (it.timeline.muteAllImportedVideos) {
-                            "Imported ${clips.size} clip(s) (auto-muted by Mute All Clips)"
-                        } else {
-                            "Imported ${clips.size} video clip(s)"
-                        }
+                        activeLibraryTab = DesktopLibraryTab.MEDIA,
+                        statusBanner = "Added ${assets.size} item(s) to Media Bin — click +V1 / +V2 to add to timeline"
                     )
                 }
-                refreshPreviewFrame()
+                generateThumbnailsForBinAssets(assets)
             } else {
                 _uiState.update { it.copy(isImporting = false, statusBanner = null) }
             }
         }
     }
 
+    /**
+     * Imports audio files into the project's Media Bin ONLY (never auto-drops onto timeline).
+     * Users then explicitly place any audio item onto A1, A2, A3… at the playhead.
+     */
     fun importAudioFiles(files: List<File>) {
         if (files.isEmpty()) return
-        if (_uiState.value.timeline.trackFlags.audioTrackLocked) {
-            _uiState.update { it.copy(statusBanner = "Unlock A1 Audio track to import music") }
-            return
-        }
         scope.launch {
-            _uiState.update { it.copy(isImporting = true, statusBanner = "Importing audio track...") }
-            val startMs = _uiState.value.playheadMs
-            val clips = files.filter { it.exists() && it.isFile }.map { file ->
+            _uiState.update { it.copy(isImporting = true, statusBanner = "Importing ${files.size} audio file(s) to Media Bin...") }
+            val assets = files.filter { it.exists() && it.isFile }.map { file ->
                 val probe = mediaEngine.probeMedia(file)
-                SharedAudioClip(
+                SharedMediaAsset(
                     filePath = file.absolutePath,
                     displayName = file.nameWithoutExtension,
-                    startTimeMs = startMs,
-                    sourceDurationMs = probe.durationMs,
-                    trimStartMs = 0L,
-                    trimEndMs = probe.durationMs
+                    kind = SharedMediaKind.AUDIO,
+                    durationMs = probe.durationMs,
+                    width = 0,
+                    height = 0,
+                    hasAudioStream = true
                 )
             }
-            if (clips.isNotEmpty()) {
-                commit("Import Audio") { SharedTimelineOps.importAudioClips(it, clips) }
+            if (assets.isNotEmpty()) {
+                commit("Import ${assets.size} Audio to Bin") { SharedTimelineOps.addMediaBinAssets(it, assets) }
                 _uiState.update {
                     it.copy(
                         isImporting = false,
-                        selection = DesktopSelection.Audio(clips.first().id),
-                        activeInspector = DesktopInspectorTab.AUDIO,
-                        isInspectorVisible = true,
-                        statusBanner = "Added ${clips.size} music/audio track(s)"
+                        activeLibraryTab = DesktopLibraryTab.MEDIA,
+                        statusBanner = "Added ${assets.size} audio file(s) to Media Bin — click +A1 / +A2 to add to timeline"
                     )
                 }
             } else {
                 _uiState.update { it.copy(isImporting = false, statusBanner = null) }
             }
+        }
+    }
+
+    private fun generateThumbnailsForBinAssets(assets: List<SharedMediaAsset>) {
+        val visualAssets = assets.filter { it.kind == SharedMediaKind.VIDEO || it.kind == SharedMediaKind.IMAGE }
+        if (visualAssets.isEmpty()) return
+        scope.launch {
+            for (asset in visualAssets) {
+                if (_uiState.value.mediaBinThumbnails.containsKey(asset.id)) continue
+                val result = thumbnailGenerator.generateAndCacheThumbnail(
+                    videoFile = File(asset.filePath),
+                    trimStartMs = 0L,
+                    sourceDurationMs = asset.durationMs
+                )
+                if (result != null) {
+                    _uiState.update { cur ->
+                        cur.copy(mediaBinThumbnails = cur.mediaBinThumbnails + (asset.id to result.second))
+                    }
+                }
+            }
+        }
+    }
+
+    fun removeMediaBinAsset(assetId: String) {
+        commit("Remove Bin Asset") { SharedTimelineOps.removeMediaBinAsset(it, assetId) }
+        _uiState.update { it.copy(mediaBinThumbnails = it.mediaBinThumbnails - assetId) }
+    }
+
+    fun addMediaAssetToVideoTrack(assetId: String, trackIndex: Int) {
+        val state = _uiState.value
+        if (state.timeline.trackFlags.videoTrackLocked) {
+            _uiState.update { it.copy(statusBanner = "Unlock Video track to place clips") }
+            return
+        }
+        val asset = state.timeline.mediaBin.firstOrNull { it.id == assetId } ?: return
+        if (asset.kind == SharedMediaKind.AUDIO) return
+
+        val safeTrack = trackIndex.coerceIn(0, 7)
+        val isOverlay = safeTrack > 0
+        val clip = SharedVideoClip(
+            filePath = asset.filePath,
+            displayName = asset.displayName,
+            sourceDurationMs = asset.durationMs.coerceAtLeast(500L),
+            trimStartMs = 0L,
+            trimEndMs = asset.durationMs.coerceAtLeast(500L),
+            hasAudioStream = asset.hasAudioStream,
+            width = asset.width.coerceAtLeast(320),
+            height = asset.height.coerceAtLeast(180),
+            isFreezeFrame = asset.kind == SharedMediaKind.IMAGE,
+            trackIndex = safeTrack,
+            timelineStartMs = if (isOverlay) state.playheadMs else 0L,
+            scale = if (isOverlay) 0.52f else 1f,
+            opacity = 1f
+        )
+        commit("Add '${asset.displayName}' to V${safeTrack + 1}") {
+            SharedTimelineOps.importVideoClips(it, listOf(clip))
+        }
+        _uiState.update {
+            it.copy(
+                selection = DesktopSelection.Video(clip.id),
+                activeInspector = DesktopInspectorTab.CLIP,
+                statusBanner = if (isOverlay) {
+                    "Placed '${asset.displayName}' on overlay layer V${safeTrack + 1}"
+                } else {
+                    "Appended '${asset.displayName}' to main track V1"
+                }
+            )
+        }
+        refreshPreviewFrame()
+    }
+
+    fun addMediaAssetToAudioTrack(assetId: String, trackIndex: Int) {
+        val state = _uiState.value
+        if (state.timeline.trackFlags.audioTrackLocked) {
+            _uiState.update { it.copy(statusBanner = "Unlock Audio track to place clips") }
+            return
+        }
+        val asset = state.timeline.mediaBin.firstOrNull { it.id == assetId } ?: return
+        val safeTrack = trackIndex.coerceIn(0, 7)
+        val clip = SharedAudioClip(
+            filePath = asset.filePath,
+            displayName = asset.displayName,
+            startTimeMs = state.playheadMs,
+            sourceDurationMs = asset.durationMs.coerceAtLeast(500L),
+            trimStartMs = 0L,
+            trimEndMs = asset.durationMs.coerceAtLeast(500L),
+            trackIndex = safeTrack
+        )
+        commit("Add '${asset.displayName}' to A${safeTrack + 1}") {
+            SharedTimelineOps.importAudioClips(it, listOf(clip))
+        }
+        _uiState.update {
+            it.copy(
+                selection = DesktopSelection.Audio(clip.id),
+                activeInspector = DesktopInspectorTab.AUDIO,
+                isInspectorVisible = true,
+                statusBanner = "Placed '${asset.displayName}' on audio track A${safeTrack + 1}"
+            )
+        }
+        restartAudioPreviewIfPlaying()
+    }
+
+    fun addVideoTrackLayer() {
+        commit("Add Video Layer") { SharedTimelineOps.addVideoTrackLayer(it) }
+        val count = _uiState.value.timeline.effectiveVideoTrackCount
+        _uiState.update { it.copy(statusBanner = "Added Video Layer V$count") }
+    }
+
+    fun addAudioTrackLayer() {
+        commit("Add Audio Track") { SharedTimelineOps.addAudioTrackLayer(it) }
+        val count = _uiState.value.timeline.effectiveAudioTrackCount
+        _uiState.update { it.copy(statusBanner = "Added Audio Track A$count") }
+    }
+
+    fun updateSelectedVideoLayerTransform(
+        trackIndex: Int? = null,
+        timelineStartMs: Long? = null,
+        scale: Float? = null,
+        offsetXNorm: Float? = null,
+        offsetYNorm: Float? = null,
+        opacity: Float? = null
+    ) {
+        val target = _uiState.value.selectedVideoClip
+            ?: _uiState.value.timeline.videoClipAt(_uiState.value.playheadMs)?.clip
+            ?: return
+        commit("Update Video Layer Transform") {
+            SharedTimelineOps.updateVideoLayerTransform(
+                state = it,
+                clipId = target.id,
+                trackIndex = trackIndex,
+                timelineStartMs = timelineStartMs,
+                scale = scale,
+                offsetXNorm = offsetXNorm,
+                offsetYNorm = offsetYNorm,
+                opacity = opacity
+            )
+        }
+        refreshPreviewFrame()
+    }
+
+    fun moveSelectedAudioToTrack(trackIndex: Int) {
+        val target = _uiState.value.selectedAudioClip ?: return
+        commit("Move Audio to A${trackIndex + 1}") {
+            SharedTimelineOps.updateAudioClipTrack(it, target.id, trackIndex)
         }
     }
 
@@ -1141,6 +1315,7 @@ class DesktopEditorController(
                     )
                 }
                 refreshPreviewFrame()
+                generateThumbnailsForBinAssets(loaded.mediaBin)
                 scope.launch {
                     val generated = thumbnailGenerator.generateForTimeline(loaded)
                     if (generated != null) {
@@ -1196,6 +1371,9 @@ class DesktopEditorController(
             rate < 0f && _uiState.value.playheadMs <= 50L -> total
             else -> _uiState.value.playheadMs
         }
+        playbackJob?.cancel()
+        overlayFrameJob?.cancel()
+        mediaEngine.stopPlaybackStream()
         _uiState.update { it.copy(isPlaying = true, shuttleRate = rate, playheadMs = startPos) }
 
         if (rate == 1f) {
@@ -1204,33 +1382,117 @@ class DesktopEditorController(
             mediaEngine.stopAudioPreview()
         }
 
-        playbackJob?.cancel()
         playbackJob = scope.launch {
-            var lastTick = System.currentTimeMillis()
-            var lastFrameDecode = 0L
-            while (isActive && _uiState.value.isPlaying) {
-                delay(33L)
-                val now = System.currentTimeMillis()
-                val deltaMs = ((now - lastTick).coerceIn(0L, 120L) * _uiState.value.shuttleRate).roundToLong()
-                lastTick = now
-                val maxDur = _uiState.value.timeline.totalDurationMs
-                val next = _uiState.value.playheadMs + deltaMs
-                if (next >= maxDur && deltaMs > 0L) {
-                    _uiState.update { it.copy(playheadMs = maxDur, isPlaying = false, shuttleRate = 1f) }
-                    mediaEngine.stopAudioPreview()
+            if (rate == 1f) {
+                streamForwardPlayback(startPos)
+            } else {
+                shuttleStepPlayback()
+            }
+        }
+    }
+
+    /**
+     * Streams continuous real-time frames using ONE persistent FFmpeg pipe per V1 clip
+     * (zero per-frame process spawning!), eliminating Windows laptop freezes and restarts.
+     */
+    private suspend fun streamForwardPlayback(initialPlayheadMs: Long) {
+        var cursorMs = initialPlayheadMs
+        var lastOverlayRefreshWall = 0L
+
+        while (coroutineContext.isActive && _uiState.value.isPlaying) {
+            val snap = _uiState.value
+            val maxDur = snap.timeline.totalDurationMs
+            if (cursorMs >= maxDur) {
+                _uiState.update { it.copy(playheadMs = maxDur, isPlaying = false, shuttleRate = 1f) }
+                mediaEngine.stopAudioPreview()
+                refreshPreviewFrame()
+                break
+            }
+
+            val baseRange = snap.timeline.videoClipAt(cursorMs)
+            if (baseRange == null) {
+                // No V1 clip at cursor (e.g. audio-only or V2 overlay beyond V1 end)
+                val stepMs = 50L
+                delay(stepMs)
+                cursorMs = (cursorMs + stepMs).coerceAtMost(maxDur)
+                _uiState.update { it.copy(playheadMs = cursorMs, previewFrame = null) }
+                val nowWall = System.currentTimeMillis()
+                if (nowWall - lastOverlayRefreshWall >= 220L) {
+                    lastOverlayRefreshWall = nowWall
+                    refreshActiveOverlayFrames(cursorMs)
+                }
+                continue
+            }
+
+            val clip = baseRange.clip
+            val localOffsetMs = (cursorMs - baseRange.startMs).coerceAtLeast(0L)
+            val startSourceMs = (clip.trimStartMs + (localOffsetMs * clip.safeSpeed).toLong())
+                .coerceIn(clip.trimStartMs, clip.trimEndMs)
+            val clipToDecode = if (snap.timeline.useProxiesForPreview && !clip.proxyFilePath.isNullOrBlank()) {
+                clip.copy(filePath = clip.proxyFilePath!!)
+            } else {
+                clip
+            }
+
+            var lastDeliveredMs = cursorMs
+            mediaEngine.streamClipPlaybackFrames(
+                clip = clipToDecode,
+                startSourceMs = startSourceMs,
+                endSourceMs = clip.trimEndMs,
+                mode = snap.previewPerformanceMode
+            ) { bitmap, elapsedTimelineMs ->
+                val nextPlayhead = (cursorMs + elapsedTimelineMs).coerceIn(baseRange.startMs, baseRange.endMs)
+                lastDeliveredMs = nextPlayhead
+                _uiState.update { cur ->
+                    if (!cur.isPlaying) cur
+                    else cur.copy(
+                        playheadMs = nextPlayhead,
+                        previewFrame = bitmap,
+                        softwareFallbackActive = false
+                    )
+                }
+                val nowWall = System.currentTimeMillis()
+                if (nowWall - lastOverlayRefreshWall >= 220L) {
+                    lastOverlayRefreshWall = nowWall
+                    refreshActiveOverlayFrames(nextPlayhead)
+                }
+            }
+
+            if (!coroutineContext.isActive || !_uiState.value.isPlaying) break
+            // Advance seamlessly to next clip boundary
+            cursorMs = maxOf(lastDeliveredMs + 20L, baseRange.endMs)
+            if (cursorMs >= maxDur) {
+                _uiState.update { it.copy(playheadMs = maxDur, isPlaying = false, shuttleRate = 1f) }
+                mediaEngine.stopAudioPreview()
+                refreshPreviewFrame()
+                break
+            }
+        }
+    }
+
+    private suspend fun shuttleStepPlayback() {
+        var lastTick = System.currentTimeMillis()
+        var lastFrameDecode = 0L
+        while (coroutineContext.isActive && _uiState.value.isPlaying) {
+            delay(40L)
+            val now = System.currentTimeMillis()
+            val deltaMs = ((now - lastTick).coerceIn(0L, 120L) * _uiState.value.shuttleRate).roundToLong()
+            lastTick = now
+            val maxDur = _uiState.value.timeline.totalDurationMs
+            val next = _uiState.value.playheadMs + deltaMs
+            if (next >= maxDur && deltaMs > 0L) {
+                _uiState.update { it.copy(playheadMs = maxDur, isPlaying = false, shuttleRate = 1f) }
+                refreshPreviewFrame()
+                break
+            } else if (next <= 0L && deltaMs < 0L) {
+                _uiState.update { it.copy(playheadMs = 0L, isPlaying = false, shuttleRate = 1f) }
+                refreshPreviewFrame()
+                break
+            } else {
+                _uiState.update { it.copy(playheadMs = next.coerceIn(0L, maxDur)) }
+                if (now - lastFrameDecode >= 200L) {
+                    lastFrameDecode = now
                     refreshPreviewFrame()
-                    break
-                } else if (next <= 0L && deltaMs < 0L) {
-                    _uiState.update { it.copy(playheadMs = 0L, isPlaying = false, shuttleRate = 1f) }
-                    mediaEngine.stopAudioPreview()
-                    refreshPreviewFrame()
-                    break
-                } else {
-                    _uiState.update { it.copy(playheadMs = next.coerceIn(0L, maxDur)) }
-                    if (now - lastFrameDecode >= 100L) {
-                        lastFrameDecode = now
-                        refreshPreviewFrame()
-                    }
                 }
             }
         }
@@ -1238,7 +1500,9 @@ class DesktopEditorController(
 
     fun pausePlayback() {
         playbackJob?.cancel()
+        overlayFrameJob?.cancel()
         audioPreviewJob?.cancel()
+        mediaEngine.stopPlaybackStream()
         mediaEngine.stopAudioPreview()
         _uiState.update { it.copy(isPlaying = false, shuttleRate = 1f) }
     }
@@ -1319,11 +1583,76 @@ class DesktopEditorController(
         _uiState.update {
             it.copy(
                 exportResolutionHeight = height ?: it.exportResolutionHeight,
+                exportWidthOverride = if (height != null) null else it.exportWidthOverride,
                 exportFps = fps ?: it.exportFps,
                 exportCrf = crf ?: it.exportCrf,
                 exportCodec = codec ?: it.exportCodec,
                 exportTenBit = tenBit ?: it.exportTenBit,
-                exportPreferHw = preferHw ?: it.exportPreferHw
+                exportPreferHw = preferHw ?: it.exportPreferHw,
+                activeExportPresetId = null
+            )
+        }
+    }
+
+    fun applyExportPreset(preset: SharedExportPreset) {
+        if (_uiState.value.timeline.aspectRatio != preset.aspectRatio) {
+            commit("Preset Aspect ${preset.aspectRatio.label}") {
+                it.copy(aspectRatio = preset.aspectRatio)
+            }
+        }
+        _uiState.update {
+            it.copy(
+                exportResolutionHeight = preset.height,
+                exportWidthOverride = preset.width,
+                exportFps = preset.fps,
+                exportCrf = preset.crf,
+                exportCodec = preset.codec,
+                exportTenBit = preset.tenBitColor,
+                activeExportPresetId = preset.id,
+                statusBanner = "Applied export preset '${preset.name}' (${preset.dimensionsLabel} · ${preset.fps}fps)"
+            )
+        }
+    }
+
+    fun saveCurrentAsExportPreset(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val snap = _uiState.value
+        val preset = SharedExportPreset(
+            name = cleanName,
+            aspectRatio = snap.timeline.aspectRatio,
+            width = snap.effectiveExportWidth,
+            height = snap.exportResolutionHeight,
+            fps = snap.exportFps,
+            codec = snap.exportCodec,
+            crf = snap.exportCrf,
+            bitrateMbps = when {
+                snap.exportResolutionHeight >= 2160 -> 35
+                snap.exportFps >= 60 -> 18
+                else -> 12
+            },
+            tenBitColor = snap.exportTenBit,
+            isBuiltIn = false
+        )
+        val updated = snap.customExportPresets + preset
+        DesktopWorkspaceStore.saveCustomExportPresets(updated)
+        _uiState.update {
+            it.copy(
+                customExportPresets = updated,
+                activeExportPresetId = preset.id,
+                statusBanner = "Saved custom preset '${preset.name}'"
+            )
+        }
+    }
+
+    fun deleteCustomExportPreset(presetId: String) {
+        val updated = _uiState.value.customExportPresets.filterNot { it.id == presetId }
+        DesktopWorkspaceStore.saveCustomExportPresets(updated)
+        _uiState.update {
+            it.copy(
+                customExportPresets = updated,
+                activeExportPresetId = if (it.activeExportPresetId == presetId) null else it.activeExportPresetId,
+                statusBanner = "Deleted custom export preset"
             )
         }
     }
@@ -1944,9 +2273,8 @@ class DesktopEditorController(
     fun startExport(outputFile: File) {
         pausePlayback()
         val snap = _uiState.value
-        val ar = snap.timeline.aspectRatio
         val height = snap.exportResolutionHeight
-        val width = (((height * ar.widthRatio.toDouble()) / ar.heightRatio.toDouble()).toInt() / 2) * 2
+        val width = snap.effectiveExportWidth
 
         val config = SharedExportConfig(
             outputPath = outputFile.absolutePath,
@@ -1995,33 +2323,92 @@ class DesktopEditorController(
         _uiState.update { it.copy(exportState = DesktopExportState.Idle, statusBanner = "Export cancelled") }
     }
 
+    private fun refreshActiveOverlayFrames(playheadMs: Long) {
+        val snap = _uiState.value
+        val overlays = snap.timeline.overlayVideoClipsAt(playheadMs)
+        if (overlays.isEmpty()) {
+            if (snap.overlayPreviewFrames.isNotEmpty()) {
+                _uiState.update { it.copy(overlayPreviewFrames = emptyMap()) }
+            }
+            return
+        }
+        if (overlayFrameJob?.isActive == true) return
+        val mode = snap.previewPerformanceMode
+        overlayFrameJob = scope.launch {
+            val decoded = mutableMapOf<String, ImageBitmap>()
+            for (placed in overlays) {
+                val clip = placed.clip
+                val localMs = (playheadMs - placed.startMs).coerceAtLeast(0L)
+                val sourceMs = (clip.trimStartMs + (localMs * clip.safeSpeed).toLong())
+                    .coerceIn(clip.trimStartMs, clip.trimEndMs)
+                val bmp = runCatching {
+                    mediaEngine.extractFrame(
+                        clip = clip,
+                        sourceTimeMs = sourceMs,
+                        mode = mode,
+                        maxHeightOverride = (mode.maxHeight / 2).coerceAtLeast(240)
+                    )
+                }.getOrNull()
+                if (bmp != null) decoded[clip.id] = bmp
+            }
+            _uiState.update { it.copy(overlayPreviewFrames = decoded) }
+        }
+    }
+
     private fun refreshPreviewFrame() {
         val snap = _uiState.value
         val range = snap.timeline.videoClipAt(snap.playheadMs)
-        if (range == null) {
-            _uiState.update { it.copy(previewFrame = null) }
+        val overlays = snap.timeline.overlayVideoClipsAt(snap.playheadMs)
+        val mode = snap.previewPerformanceMode
+
+        if (range == null && overlays.isEmpty()) {
+            _uiState.update { it.copy(previewFrame = null, overlayPreviewFrames = emptyMap()) }
             return
-        }
-        val localMs = (snap.playheadMs - range.startMs).coerceAtLeast(0L)
-        val rawSourceOffset = (localMs * range.clip.safeSpeed).toLong()
-        val sourceMs = if (range.clip.isReversed) {
-            (range.clip.trimEndMs - rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
-        } else {
-            (range.clip.trimStartMs + rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
-        }
-        val clipToDecode = if (snap.timeline.useProxiesForPreview && !range.clip.proxyFilePath.isNullOrBlank()) {
-            range.clip.copy(filePath = range.clip.proxyFilePath!!)
-        } else {
-            range.clip
         }
 
         frameJob?.cancel()
         frameJob = scope.launch {
-            val bitmap = runCatching { mediaEngine.extractFrame(clipToDecode, sourceMs) }.getOrNull()
-            if (bitmap != null) {
-                _uiState.update { it.copy(previewFrame = bitmap, softwareFallbackActive = false) }
+            val baseBitmap = if (range != null) {
+                val localMs = (snap.playheadMs - range.startMs).coerceAtLeast(0L)
+                val rawSourceOffset = (localMs * range.clip.safeSpeed).toLong()
+                val sourceMs = if (range.clip.isReversed) {
+                    (range.clip.trimEndMs - rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
+                } else {
+                    (range.clip.trimStartMs + rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
+                }
+                val clipToDecode = if (snap.timeline.useProxiesForPreview && !range.clip.proxyFilePath.isNullOrBlank()) {
+                    range.clip.copy(filePath = range.clip.proxyFilePath!!)
+                } else {
+                    range.clip
+                }
+                runCatching { mediaEngine.extractFrame(clipToDecode, sourceMs, mode) }.getOrNull()
             } else {
-                _uiState.update { it.copy(softwareFallbackActive = true) }
+                null
+            }
+
+            val overlayMap = mutableMapOf<String, ImageBitmap>()
+            for (placed in overlays) {
+                val clip = placed.clip
+                val localMs = (snap.playheadMs - placed.startMs).coerceAtLeast(0L)
+                val sourceMs = (clip.trimStartMs + (localMs * clip.safeSpeed).toLong())
+                    .coerceIn(clip.trimStartMs, clip.trimEndMs)
+                val bmp = runCatching {
+                    mediaEngine.extractFrame(
+                        clip = clip,
+                        sourceTimeMs = sourceMs,
+                        mode = mode,
+                        maxHeightOverride = (mode.maxHeight / 2).coerceAtLeast(240)
+                    )
+                }.getOrNull()
+                if (bmp != null) overlayMap[clip.id] = bmp
+            }
+
+            _uiState.update {
+                it.copy(
+                    previewFrame = baseBitmap,
+                    overlayPreviewFrames = overlayMap,
+                    softwareFallbackActive = (range != null && baseBitmap == null)
+                )
             }
         }
     }

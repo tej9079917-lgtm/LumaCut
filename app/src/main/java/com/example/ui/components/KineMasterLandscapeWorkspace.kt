@@ -92,6 +92,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import com.example.data.ExportPresetStore
 import com.example.model.FxType
 import com.example.model.formatTimecode
 import com.example.ui.theme.ActiveRail
@@ -192,7 +195,12 @@ fun KineMasterLandscapeWorkspace(
 ) {
     var wheelMode by remember { mutableStateOf(RadialWheelMode.MAIN) }
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    var showWheelOnboarding by remember {
+        mutableStateOf(!ExportPresetStore.hasSeenRadialWheelOnboarding(context))
+    }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -458,6 +466,31 @@ fun KineMasterLandscapeWorkspace(
                                 .fillMaxSize()
                                 .padding(10.dp)
                         ) {
+                            // Top-Left Radial Wheel Gesture Guide Help Button
+                            IconButton(
+                                onClick = { showWheelOnboarding = true },
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .size(48.dp)
+                                    .testTag("km_wheel_help_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(ActiveRail)
+                                        .border(1.dp, BorderHairline, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.HelpOutline,
+                                        contentDescription = "Radial wheel gesture guide",
+                                        tint = CoralBright,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
                             // Top-Right Circular Export Button
                             Box(
                                 modifier = Modifier
@@ -594,6 +627,16 @@ fun KineMasterLandscapeWorkspace(
                 .fillMaxWidth()
                 .weight(if (isTimelineExpanded) 0.66f else 0.42f)
         )
+    }
+
+        if (showWheelOnboarding) {
+            RadialWheelOnboardingOverlay(
+                onDismiss = {
+                    ExportPresetStore.markRadialWheelOnboardingSeen(context)
+                    showWheelOnboarding = false
+                }
+            )
+        }
     }
 }
 

@@ -1307,6 +1307,10 @@ fun EditorScreen(
             config = state.exportConfig,
             exportState = state.exportState,
             onUpdateConfig = { viewModel.updateExportConfig(it) },
+            onApplyPreset = { targetRatio, targetConfig ->
+                viewModel.updateAspectRatio(targetRatio)
+                viewModel.updateExportConfig(targetConfig)
+            },
             onStartExport = { viewModel.startMp4Export() },
             onQueueBackgroundExport = { viewModel.queueCurrentProjectForBackgroundExport() },
             onExportProjectBundle = {

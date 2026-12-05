@@ -1,13 +1,11 @@
 package com.lumacut.desktop.media
 
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.lumacut.desktop.state.RecentProjectEntry
 import com.lumacut.shared.SharedProjectJsonCodec
 import com.lumacut.shared.SharedTimelineState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.jetbrains.skia.Image
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -108,24 +106,36 @@ class DesktopThumbnailGenerator(
         outFile to bitmap
     }
 
-    private fun runFfmpegFrameCapture(videoFile: File, seekMs: Long, outFile: File): Boolean = runCatching {
-        val secStr = String.format(Locale.US, "%.3f", seekMs / 1000.0)
-        val cmd = listOf(
-            mediaEngine.availability.ffmpegPath,
-            "-y",
-            "-hide_banner",
-            "-loglevel", "error",
-            "-ss", secStr,
-            "-i", videoFile.absolutePath,
-            "-frames:v", "1",
-            "-vf", "scale=480:-2:flags=lanczos",
-            "-q:v", "4",
-            outFile.absolutePath
-        )
-        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-        proc.inputStream.bufferedReader().readText()
-        proc.waitFor() == 0 && outFile.exists() && outFile.length() > 128L
-    }.getOrDefault(false)
+    private fun runFfmpegFrameCapture(videoFile: File, seekMs: Long, outFile: File): Boolean {
+        var proc: Process? = null
+        return try {
+            val secStr = String.format(Locale.US, "%.3f", seekMs / 1000.0)
+            val cmd = listOf(
+                mediaEngine.availability.ffmpegPath,
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-threads", "2",
+                "-ss", secStr,
+                "-i", videoFile.absolutePath,
+                "-frames:v", "1",
+                "-vf", "scale=480:-2:flags=lanczos",
+                "-q:v", "4",
+                outFile.absolutePath
+            )
+            proc = ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            proc.waitFor(6, java.util.concurrent.TimeUnit.SECONDS) &&
+                proc.exitValue() == 0 &&
+                outFile.exists() &&
+                outFile.length() > 128L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            runCatching { if (proc?.isAlive == true) proc.destroyForcibly() }
+        }
+    }
 
     private fun resolveFirstVideoFromEntry(entry: RecentProjectEntry): Triple<File, Long, Long>? {
         if (entry.firstVideoPath.isNotBlank()) {
@@ -147,8 +157,7 @@ class DesktopThumbnailGenerator(
         val key = "${file.absolutePath}@${file.lastModified()}"
         memoryCache[key]?.let { return it }
         val decoded = runCatching {
-            val bytes = file.readBytes()
-            if (bytes.isEmpty()) null else Image.makeFromEncoded(bytes).toComposeImageBitmap()
+            SkiaBitmapUtil.decodeBitmap(file.readBytes())
         }.getOrNull()
         if (decoded != null) {
             if (memoryCache.size > 32) memoryCache.clear()

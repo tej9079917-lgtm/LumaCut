@@ -8,13 +8,15 @@ import java.util.Locale
  */
 object SharedProjectJsonCodec {
 
-    private const val SCHEMA_VERSION = 3
+    private const val SCHEMA_VERSION = 4
 
     fun encode(state: SharedTimelineState): String = buildString {
         appendLine("{")
         appendLine("  \"schemaVersion\": $SCHEMA_VERSION,")
         appendLine("  \"projectTitle\": ${q(state.projectTitle)},")
         appendLine("  \"aspectRatio\": ${q(state.aspectRatio.name)},")
+        appendLine("  \"videoTrackCount\": ${state.effectiveVideoTrackCount},")
+        appendLine("  \"audioTrackCount\": ${state.effectiveAudioTrackCount},")
         appendLine("  \"muteAllImportedVideos\": ${state.muteAllImportedVideos},")
         appendLine("  \"magneticSnapEnabled\": ${state.magneticSnapEnabled},")
         appendLine("  \"localOnlyMode\": ${state.localOnlyMode},")
@@ -56,6 +58,25 @@ object SharedProjectJsonCodec {
         appendLine("    \"accentHex\": ${q(outro.accentHex)},")
         appendLine("    \"durationMs\": ${outro.durationMs}")
         appendLine("  },")
+
+        // Media Bin
+        appendLine("  \"mediaBin\": [")
+        state.mediaBin.forEachIndexed { idx, asset ->
+            appendLine("    {")
+            appendLine("      \"id\": ${q(asset.id)},")
+            appendLine("      \"filePath\": ${q(asset.filePath)},")
+            appendLine("      \"displayName\": ${q(asset.displayName)},")
+            appendLine("      \"kind\": ${q(asset.kind.name)},")
+            appendLine("      \"durationMs\": ${asset.durationMs},")
+            appendLine("      \"width\": ${asset.width},")
+            appendLine("      \"height\": ${asset.height},")
+            appendLine("      \"hasAudioStream\": ${asset.hasAudioStream},")
+            appendLine("      \"importedAtMs\": ${asset.importedAtMs}")
+            append("    }")
+            if (idx < state.mediaBin.lastIndex) append(",")
+            appendLine()
+        }
+        appendLine("  ],")
 
         // Video clips
         appendLine("  \"videoClips\": [")
@@ -99,7 +120,13 @@ object SharedProjectJsonCodec {
             appendLine("      \"voiceLevel\": ${f(c.voiceIsolation.voiceLevel)},")
             appendLine("      \"bgLevel\": ${f(c.voiceIsolation.backgroundLevel)},")
             appendLine("      \"oneSwitchCleanup\": ${c.voiceIsolation.oneSwitchCleanup},")
-            appendLine("      \"voiceEffect\": ${q(c.voiceIsolation.voiceEffect.name)}")
+            appendLine("      \"voiceEffect\": ${q(c.voiceIsolation.voiceEffect.name)},")
+            appendLine("      \"trackIndex\": ${c.trackIndex},")
+            appendLine("      \"timelineStartMs\": ${c.timelineStartMs},")
+            appendLine("      \"scale\": ${f(c.scale)},")
+            appendLine("      \"opacity\": ${f(c.opacity)},")
+            appendLine("      \"offsetXNorm\": ${f(c.offsetXNorm)},")
+            appendLine("      \"offsetYNorm\": ${f(c.offsetYNorm)}")
             append("    }")
             if (idx < state.videoClips.lastIndex) append(",")
             appendLine()
@@ -120,7 +147,8 @@ object SharedProjectJsonCodec {
             appendLine("      \"volume\": ${f(a.volume)},")
             appendLine("      \"isMuted\": ${a.isMuted},")
             appendLine("      \"fadeInMs\": ${a.fadeInMs},")
-            appendLine("      \"fadeOutMs\": ${a.fadeOutMs}")
+            appendLine("      \"fadeOutMs\": ${a.fadeOutMs},")
+            appendLine("      \"trackIndex\": ${a.trackIndex}")
             append("    }")
             if (idx < state.audioClips.lastIndex) append(",")
             appendLine()
@@ -230,6 +258,23 @@ object SharedProjectJsonCodec {
             )
         } else SharedBrandOutroConfig()
 
+        val mediaBin = root.arr("mediaBin").map { item ->
+            val kind = item.str("kind")
+                ?.let { name -> SharedMediaKind.entries.firstOrNull { it.name == name } }
+                ?: SharedMediaKind.VIDEO
+            SharedMediaAsset(
+                id = item.str("id") ?: java.util.UUID.randomUUID().toString(),
+                filePath = item.str("filePath") ?: "",
+                displayName = item.str("displayName") ?: "Media",
+                kind = kind,
+                durationMs = item.long("durationMs") ?: 5_000L,
+                width = item.int("width") ?: 1920,
+                height = item.int("height") ?: 1080,
+                hasAudioStream = item.bool("hasAudioStream") ?: true,
+                importedAtMs = item.long("importedAtMs") ?: System.currentTimeMillis()
+            )
+        }
+
         val videoClips = root.arr("videoClips").map { item ->
             val preset = item.str("filterPreset")
                 ?.let { name -> SharedFilterPreset.entries.firstOrNull { it.name == name } }
@@ -287,7 +332,13 @@ object SharedProjectJsonCodec {
                     backgroundLevel = item.float("bgLevel") ?: 0.25f,
                     oneSwitchCleanup = item.bool("oneSwitchCleanup") ?: false,
                     voiceEffect = voiceFx
-                )
+                ),
+                scale = item.float("scale") ?: 1f,
+                opacity = item.float("opacity") ?: 1f,
+                trackIndex = item.int("trackIndex") ?: 0,
+                timelineStartMs = item.long("timelineStartMs") ?: 0L,
+                offsetXNorm = item.float("offsetXNorm") ?: 0.5f,
+                offsetYNorm = item.float("offsetYNorm") ?: 0.5f
             )
         }
 
@@ -303,7 +354,8 @@ object SharedProjectJsonCodec {
                 volume = item.float("volume") ?: 1f,
                 isMuted = item.bool("isMuted") ?: false,
                 fadeInMs = item.long("fadeInMs") ?: 0L,
-                fadeOutMs = item.long("fadeOutMs") ?: 0L
+                fadeOutMs = item.long("fadeOutMs") ?: 0L,
+                trackIndex = item.int("trackIndex") ?: 0
             )
         }
 
@@ -353,12 +405,15 @@ object SharedProjectJsonCodec {
         SharedTimelineState(
             projectTitle = root.str("projectTitle") ?: "Imported Project",
             aspectRatio = aspect,
+            mediaBin = mediaBin,
             videoClips = videoClips,
             audioClips = audioClips,
             textOverlays = textOverlays,
             shapeOverlays = shapeOverlays,
             chapterMarkers = markers,
             trackFlags = trackFlags,
+            videoTrackCount = (root.int("videoTrackCount") ?: 2).coerceIn(1, 6),
+            audioTrackCount = (root.int("audioTrackCount") ?: 2).coerceIn(1, 6),
             magneticSnapEnabled = root.bool("magneticSnapEnabled") ?: true,
             muteAllImportedVideos = root.bool("muteAllImportedVideos") ?: false,
             brandWatermark = brandWatermark,

@@ -223,13 +223,29 @@ fun DesktopTimelineCard(
 
             ToolbarDivider()
 
-            // Quick Add Text / Audio / Marker
+            // Quick Add Text / Audio / Marker + Multi-Layer Track Controls
             TimelineToolIcon(Icons.Default.TextFields, "Add Title at Playhead", TrackOverlayEmerald, { controller.addTextOverlay("New Title") })
-            TimelineToolIcon(Icons.Default.LibraryMusic, "Import Audio", TrackAudioRose, onPickAudioFiles)
+            TimelineToolIcon(Icons.Default.LibraryMusic, "Import Audio to Media Bin", TrackAudioRose, onPickAudioFiles)
             TimelineToolIcon(Icons.Default.Bookmark, "Add Chapter Marker (M)", ElectricLime, {
                 controller.addChapterMarker("Chapter ${state.timeline.chapterMarkers.size + 1}")
                 controller.selectInspector(DesktopInspectorTab.MARKERS)
             })
+            TimelineToggleChip(
+                label = "+V Layer",
+                icon = Icons.Default.Add,
+                active = false,
+                activeColor = TrackVideoBlue,
+                onClick = { controller.addVideoTrackLayer() },
+                testTag = "desktop_add_video_layer_button"
+            )
+            TimelineToggleChip(
+                label = "+A Track",
+                icon = Icons.Default.Add,
+                active = false,
+                activeColor = TrackAudioRose,
+                onClick = { controller.addAudioTrackLayer() },
+                testTag = "desktop_add_audio_track_button"
+            )
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -307,8 +323,14 @@ private fun DesktopMultiTrackCanvas(
     val coroutineScope = rememberCoroutineScope()
     val headerWidth = 112.dp
 
+    val videoTrackCount = state.timeline.effectiveVideoTrackCount
+    val audioTrackCount = state.timeline.effectiveAudioTrackCount
+    val videoTrackIndicesTopDown = (videoTrackCount - 1 downTo 0).toList()
+    val audioTrackIndices = (0 until audioTrackCount).toList()
+    val totalTracksHeightDp = (26 + (videoTrackCount * 65) + 39 + (audioTrackCount * 51) + 12).dp
+
     Row(modifier = modifier.background(ObsidianBg.copy(alpha = 0.35f))) {
-        // Compact Left Track Headers (matching uploaded Windows NLE track controls)
+        // Compact Left Track Headers (Dynamic Stacked Vn..V1, T1, A1..An)
         Column(
             modifier = Modifier
                 .width(headerWidth)
@@ -324,21 +346,24 @@ private fun DesktopMultiTrackCanvas(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text("TRACKS", style = MaterialTheme.typography.labelSmall, color = SlateDim, fontSize = 9.sp)
+                Text("TRACKS (${videoTrackCount}V·${audioTrackCount}A)", style = MaterialTheme.typography.labelSmall, color = SlateDim, fontSize = 9.sp)
             }
             HorizontalDivider(color = BorderHairline)
-            DesktopTrackHeaderCell(
-                code = "V1",
-                title = "Video",
-                accent = TrackVideoBlue,
-                locked = state.timeline.trackFlags.videoTrackLocked,
-                solo = state.timeline.trackFlags.videoTrackSolo,
-                muted = state.timeline.muteAllImportedVideos,
-                onToggleLock = { controller.toggleTrackLock(SharedTrackKind.VIDEO) },
-                onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.VIDEO) },
-                heightDp = 64
-            )
-            HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+            videoTrackIndicesTopDown.forEach { vIdx ->
+                val accent = videoTrackAccent(vIdx)
+                DesktopTrackHeaderCell(
+                    code = "V${vIdx + 1}",
+                    title = if (vIdx == 0) "Main Video" else "Overlay PiP",
+                    accent = accent,
+                    locked = state.timeline.trackFlags.videoTrackLocked,
+                    solo = state.timeline.trackFlags.videoTrackSolo,
+                    muted = state.timeline.muteAllImportedVideos,
+                    onToggleLock = { controller.toggleTrackLock(SharedTrackKind.VIDEO) },
+                    onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.VIDEO) },
+                    heightDp = 64
+                )
+                HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+            }
             DesktopTrackHeaderCell(
                 code = "T1",
                 title = "Titles",
@@ -351,17 +376,21 @@ private fun DesktopMultiTrackCanvas(
                 heightDp = 38
             )
             HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
-            DesktopTrackHeaderCell(
-                code = "A1",
-                title = "Audio",
-                accent = TrackAudioRose,
-                locked = state.timeline.trackFlags.audioTrackLocked,
-                solo = state.timeline.trackFlags.audioTrackSolo,
-                muted = false,
-                onToggleLock = { controller.toggleTrackLock(SharedTrackKind.AUDIO) },
-                onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.AUDIO) },
-                heightDp = 50
-            )
+            audioTrackIndices.forEach { aIdx ->
+                val accent = audioTrackAccent(aIdx)
+                DesktopTrackHeaderCell(
+                    code = "A${aIdx + 1}",
+                    title = if (aIdx == 0) "Audio Main" else "Audio Layer",
+                    accent = accent,
+                    locked = state.timeline.trackFlags.audioTrackLocked,
+                    solo = state.timeline.trackFlags.audioTrackSolo,
+                    muted = false,
+                    onToggleLock = { controller.toggleTrackLock(SharedTrackKind.AUDIO) },
+                    onToggleSolo = { controller.toggleTrackSolo(SharedTrackKind.AUDIO) },
+                    heightDp = 50
+                )
+                HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
+            }
         }
 
         Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(BorderHairline))
@@ -472,107 +501,117 @@ private fun DesktopMultiTrackCanvas(
 
                     HorizontalDivider(color = BorderHairline)
 
-                    // V1 Video Track — Blue-Capped Filmstrip Clips with Embedded Bottom Waveform
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(64.dp)
-                            .background(ObsidianBg.copy(alpha = 0.28f))
-                            .pointerInput(pxPerMs) {
-                                detectTapGestures { offset -> controller.scrubTo((offset.x / pxPerMs).toLong()) }
+                    // Stacked Video Tracks (Vn ... V2 Overlay PiP Layers above V1 Base Track)
+                    val allRanges = state.timeline.allVideoClipRanges()
+                    videoTrackIndicesTopDown.forEach { vIdx ->
+                        val laneAccent = videoTrackAccent(vIdx)
+                        val laneClips = allRanges.filter { it.clip.trackIndex == vIdx }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(64.dp)
+                                .background(ObsidianBg.copy(alpha = if (vIdx == 0) 0.28f else 0.18f))
+                                .pointerInput(pxPerMs) {
+                                    detectTapGestures { offset -> controller.scrubTo((offset.x / pxPerMs).toLong()) }
+                                }
+                        ) {
+                            if (laneClips.isEmpty() && vIdx > 0) {
+                                Text(
+                                    text = "Overlay Layer V${vIdx + 1} — click +V${vIdx + 1} on any Media Bin item for Video-on-Video",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SlateDim.copy(alpha = 0.65f),
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
+                                )
                             }
-                    ) {
-                        state.timeline.videoClipRanges().forEach { placed ->
-                            val clip = placed.clip
-                            val leftDp = ((placed.startMs / 1000f) * dpPerSec).dp
-                            val widthDp = (((placed.endMs - placed.startMs) / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
-                            val isSelected = state.selectedVideoClip?.id == clip.id
-                            val effectivelyMuted = state.timeline.muteAllImportedVideos || clip.isMuted
+                            laneClips.forEach { placed ->
+                                val clip = placed.clip
+                                val leftDp = ((placed.startMs / 1000f) * dpPerSec).dp
+                                val widthDp = (((placed.endMs - placed.startMs) / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
+                                val isSelected = state.selectedVideoClip?.id == clip.id
+                                val effectivelyMuted = state.timeline.muteAllImportedVideos || clip.isMuted
 
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = leftDp, y = 5.dp)
-                                    .width(widthDp)
-                                    .height(54.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Color(0xFF1A2538))
-                                    .border(
-                                        width = if (isSelected) 2.dp else 1.dp,
-                                        color = if (isSelected) ElectricLime else TrackVideoBlue.copy(alpha = 0.65f),
-                                        shape = RoundedCornerShape(7.dp)
-                                    )
-                                    .clickable { controller.selectVideoClip(clip.id) }
-                            ) {
-                                // Signature Blue Top Cap Bar (matching uploaded Windows NLE clip look)
                                 Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(4.dp)
-                                        .background(if (isSelected) ElectricLime else TrackVideoBlue)
-                                )
-
-                                // Filmstrip Divider Lines + Embedded Bottom Audio Waveform
-                                Canvas(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
-                                    val frameGap = 34.dp.toPx()
-                                    var fx = frameGap
-                                    while (fx < size.width) {
-                                        drawLine(
-                                            color = Color.White.copy(alpha = 0.08f),
-                                            start = Offset(fx, 0f),
-                                            end = Offset(fx, size.height * 0.68f),
-                                            strokeWidth = 1f
+                                        .offset(x = leftDp, y = 5.dp)
+                                        .width(widthDp)
+                                        .height(54.dp)
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (vIdx == 0) Color(0xFF1A2538) else Color(0xFF192830))
+                                        .border(
+                                            width = if (isSelected) 2.dp else 1.dp,
+                                            color = if (isSelected) ElectricLime else laneAccent.copy(alpha = 0.7f),
+                                            shape = RoundedCornerShape(7.dp)
                                         )
-                                        fx += frameGap
-                                    }
-                                    // Embedded bottom audio waveform band
-                                    val waveTop = size.height * 0.70f
-                                    val waveHeight = size.height * 0.28f
-                                    drawRect(
-                                        color = Color(0xFF101724),
-                                        topLeft = Offset(0f, waveTop),
-                                        size = androidx.compose.ui.geometry.Size(size.width, waveHeight)
+                                        .clickable { controller.selectVideoClip(clip.id) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .background(if (isSelected) ElectricLime else laneAccent)
                                     )
-                                    if (!effectivelyMuted) {
-                                        val bars = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(4)
-                                        val step = size.width / bars
-                                        val seed = clip.id.hashCode()
-                                        for (i in 0 until bars) {
-                                            val amp = (0.25f + 0.72f * abs(sin((i + seed) * 0.45f))) * clip.volume.coerceIn(0.15f, 1f)
-                                            val bh = waveHeight * amp
+
+                                    Canvas(modifier = Modifier.fillMaxSize().padding(top = 4.dp)) {
+                                        val frameGap = 34.dp.toPx()
+                                        var fx = frameGap
+                                        while (fx < size.width) {
                                             drawLine(
-                                                color = TrackVideoBlue.copy(alpha = 0.85f),
-                                                start = Offset(i * step + 1.5f, waveTop + waveHeight - bh),
-                                                end = Offset(i * step + 1.5f, waveTop + waveHeight),
-                                                strokeWidth = 2f
+                                                color = Color.White.copy(alpha = 0.08f),
+                                                start = Offset(fx, 0f),
+                                                end = Offset(fx, size.height * 0.68f),
+                                                strokeWidth = 1f
                                             )
+                                            fx += frameGap
+                                        }
+                                        val waveTop = size.height * 0.70f
+                                        val waveHeight = size.height * 0.28f
+                                        drawRect(
+                                            color = Color(0xFF101724),
+                                            topLeft = Offset(0f, waveTop),
+                                            size = androidx.compose.ui.geometry.Size(size.width, waveHeight)
+                                        )
+                                        if (!effectivelyMuted && clip.hasAudioStream) {
+                                            val bars = (size.width / 4.dp.toPx()).toInt().coerceAtLeast(4)
+                                            val step = size.width / bars
+                                            val seed = clip.id.hashCode()
+                                            for (i in 0 until bars) {
+                                                val amp = (0.25f + 0.72f * abs(sin((i + seed) * 0.45f))) * clip.volume.coerceIn(0.15f, 1f)
+                                                val bh = waveHeight * amp
+                                                drawLine(
+                                                    color = laneAccent.copy(alpha = 0.85f),
+                                                    start = Offset(i * step + 1.5f, waveTop + waveHeight - bh),
+                                                    end = Offset(i * step + 1.5f, waveTop + waveHeight),
+                                                    strokeWidth = 2f
+                                                )
+                                            }
                                         }
                                     }
-                                }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 7.dp, end = 6.dp, top = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = clip.displayName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = ChalkWhite,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (effectivelyMuted) {
-                                        Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = ErrorCrimson, modifier = Modifier.size(12.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 7.dp, end = 6.dp, top = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (vIdx > 0) "${clip.displayName} (${(clip.scale * 100).toInt()}%)" else clip.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ChalkWhite,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (effectivelyMuted) {
+                                            Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = ErrorCrimson, modifier = Modifier.size(12.dp))
+                                        }
                                     }
                                 }
                             }
                         }
+                        HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
                     }
-
-                    HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
 
                     // T1 Titles Track
                     Box(
@@ -610,46 +649,60 @@ private fun DesktopMultiTrackCanvas(
 
                     HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
 
-                    // A1 Audio Track
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .background(ObsidianBg.copy(alpha = 0.25f))
-                    ) {
-                        state.timeline.audioClips.forEach { audio ->
-                            val leftDp = ((audio.startTimeMs / 1000f) * dpPerSec).dp
-                            val widthDp = ((audio.durationMs / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
-                            val isSelected = state.selectedAudioClip?.id == audio.id
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = leftDp, y = 5.dp)
-                                    .width(widthDp)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(TrackAudioRose.copy(alpha = 0.22f))
-                                    .border(if (isSelected) 2.dp else 1.dp, if (isSelected) ElectricLime else TrackAudioRose, RoundedCornerShape(6.dp))
-                                    .clickable { controller.selectAudioClip(audio.id) }
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                            ) {
+                    // Dynamic Stacked Audio Tracks (A1, A2, A3…)
+                    audioTrackIndices.forEach { aIdx ->
+                        val laneAccent = audioTrackAccent(aIdx)
+                        val laneAudios = state.timeline.clipsOnAudioTrack(aIdx)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .background(ObsidianBg.copy(alpha = if (aIdx == 0) 0.25f else 0.17f))
+                        ) {
+                            if (laneAudios.isEmpty() && aIdx > 0) {
                                 Text(
-                                    text = "${audio.displayName} (${formatSharedTimecode(audio.durationMs)})",
+                                    text = "Audio Layer A${aIdx + 1} — click +A${aIdx + 1} on any audio item in Media Bin",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ChalkWhite,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = SlateDim.copy(alpha = 0.65f),
+                                    fontSize = 10.sp,
+                                    modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
                                 )
                             }
+                            laneAudios.forEach { audio ->
+                                val leftDp = ((audio.startTimeMs / 1000f) * dpPerSec).dp
+                                val widthDp = ((audio.durationMs / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
+                                val isSelected = state.selectedAudioClip?.id == audio.id
+                                Box(
+                                    modifier = Modifier
+                                        .offset(x = leftDp, y = 5.dp)
+                                        .width(widthDp)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(laneAccent.copy(alpha = 0.22f))
+                                        .border(if (isSelected) 2.dp else 1.dp, if (isSelected) ElectricLime else laneAccent, RoundedCornerShape(6.dp))
+                                        .clickable { controller.selectAudioClip(audio.id) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${audio.displayName} (${formatSharedTimecode(audio.durationMs)})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ChalkWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
+                        HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
                     }
                 }
 
-                // Signature Electric Lime Playhead Needle + Handle Cap
+                // Signature Electric Lime Playhead Needle + Handle Cap spanning all stacked tracks
                 Box(
                     modifier = Modifier
                         .offset(x = playheadXdp - 7.dp)
                         .width(14.dp)
-                        .height(180.dp)
+                        .height(totalTracksHeightDp)
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val cx = size.width / 2f
@@ -668,6 +721,20 @@ private fun DesktopMultiTrackCanvas(
             }
         }
     }
+}
+
+private fun videoTrackAccent(trackIndex: Int): Color = when (trackIndex % 4) {
+    0 -> TrackVideoBlue
+    1 -> Color(0xFF06B6D4) // Cyan for V2 PiP
+    2 -> Color(0xFFA855F7) // Violet for V3
+    else -> Color(0xFFF59E0B) // Amber for V4+
+}
+
+private fun audioTrackAccent(trackIndex: Int): Color = when (trackIndex % 4) {
+    0 -> TrackAudioRose
+    1 -> Color(0xFFF59E0B) // Amber for A2
+    2 -> Color(0xFF14B8A6) // Teal for A3
+    else -> Color(0xFF818CF8) // Indigo for A4+
 }
 
 @Composable

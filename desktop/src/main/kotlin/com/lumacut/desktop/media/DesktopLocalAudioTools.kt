@@ -166,9 +166,10 @@ object DesktopLocalAudioTools {
                     invTempo
                 )
                 val proc = ProcessBuilder(
-                    ffmpegExecutable, "-y", "-hide_banner", "-loglevel", "error",
+                    ffmpegExecutable, "-y", "-hide_banner", "-loglevel", "error", "-threads", "2",
                     "-i", rawOut.absolutePath, "-af", filter, pitchedOut.absolutePath
                 ).redirectErrorStream(true).start()
+                proc.inputStream.bufferedReader().readText()
                 proc.waitFor()
                 if (pitchedOut.exists() && pitchedOut.length() > 100L) {
                     finalFile = pitchedOut
@@ -190,7 +191,7 @@ object DesktopLocalAudioTools {
                 return@runCatching outFile
             }
             val proc = ProcessBuilder(
-                ffmpegExecutable, "-y", "-hide_banner", "-loglevel", "error",
+                ffmpegExecutable, "-y", "-hide_banner", "-loglevel", "error", "-threads", "2",
                 "-i", src.absolutePath,
                 "-vf", "scale=-2:720",
                 "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26",
@@ -198,6 +199,7 @@ object DesktopLocalAudioTools {
                 "-movflags", "+faststart",
                 outFile.absolutePath
             ).redirectErrorStream(true).start()
+            proc.inputStream.bufferedReader().readText()
             val exit = proc.waitFor()
             require(exit == 0 && outFile.exists()) { "FFmpeg proxy generation exited with code $exit" }
             outFile
@@ -216,7 +218,7 @@ object DesktopLocalAudioTools {
         if (!ffmpegExecutable.isNullOrBlank() && File(videoPath).exists()) {
             runCatching {
                 val proc = ProcessBuilder(
-                    ffmpegExecutable, "-hide_banner", "-i", videoPath,
+                    ffmpegExecutable, "-hide_banner", "-threads", "2", "-i", videoPath,
                     "-af", "silencedetect=noise=-32dB:d=0.45",
                     "-f", "null", "-"
                 ).redirectErrorStream(true).start()

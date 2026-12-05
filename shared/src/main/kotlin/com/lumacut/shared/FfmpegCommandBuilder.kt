@@ -21,19 +21,28 @@ object FfmpegCommandBuilder {
         timeline: SharedTimelineState,
         config: SharedExportConfig
     ): List<String> {
-        require(timeline.videoClips.isNotEmpty()) { "Cannot export an empty timeline." }
+        val baseClips = timeline.baseVideoClips()
+        val overlayClips = timeline.overlayVideoClips()
+        require(baseClips.isNotEmpty() || overlayClips.isNotEmpty()) { "Cannot export an empty timeline." }
+
+        // If user only placed clips on V2+ with empty V1, promote the earliest overlay clip or generate black base
+        val effectiveBaseClips = baseClips.ifEmpty { listOf(overlayClips.first()) }
+        val effectiveOverlayClips = if (baseClips.isEmpty()) overlayClips.drop(1) else overlayClips
+
+        val safeThreads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
 
         val args = mutableListOf(
             ffmpegExecutable,
             "-y",
             "-hide_banner",
             "-loglevel", "error",
+            "-threads", safeThreads.toString(),
             "-progress", "pipe:1",
             "-nostats"
         )
 
-        // 1. Add all video / freeze-frame clip inputs
-        timeline.videoClips.forEach { clip ->
+        // 1. Add V1 base video / freeze-frame clip inputs
+        effectiveBaseClips.forEach { clip ->
             if (clip.isFreezeFrame) {
                 args += listOf("-loop", "1", "-t", formatSec(clip.durationMs), "-i", clip.filePath)
             } else {
@@ -41,9 +50,19 @@ object FfmpegCommandBuilder {
             }
         }
 
-        // 2. Add audible music/voiceover inputs honoring Track Solo
+        // 1b. Add V2+ video-on-video overlay inputs
+        val overlayInputStartIndex = effectiveBaseClips.size
+        effectiveOverlayClips.forEach { clip ->
+            if (clip.isFreezeFrame) {
+                args += listOf("-loop", "1", "-t", formatSec(clip.durationMs), "-i", clip.filePath)
+            } else {
+                args += listOf("-i", clip.filePath)
+            }
+        }
+
+        // 2. Add audible music/voiceover inputs across A1..An honoring Track Solo
         val audibleAudioClips = timeline.audioClips.filter { it.effectiveAudible(timeline.trackFlags) }
-        val audioInputStartIndex = timeline.videoClips.size
+        val audioInputStartIndex = overlayInputStartIndex + effectiveOverlayClips.size
         audibleAudioClips.forEach { audio ->
             args += listOf("-i", audio.filePath)
         }
@@ -56,10 +75,13 @@ object FfmpegCommandBuilder {
             args += listOf("-i", logoPath)
         }
 
-        val hasAudibleVideoAudio = timeline.videoClips.any {
+        val hasAudibleBaseVideoAudio = effectiveBaseClips.any {
             !it.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)
         }
-        val hasFinalAudio = hasAudibleVideoAudio || audibleAudioClips.isNotEmpty()
+        val audibleOverlayAudioClips = effectiveOverlayClips.withIndex().filter { (_, clip) ->
+            !clip.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)
+        }
+        val hasFinalAudio = hasAudibleBaseVideoAudio || audibleOverlayAudioClips.isNotEmpty() || audibleAudioClips.isNotEmpty()
         val use10Bit = config.tenBitColor && config.codec.supports10Bit
         val targetPixFmt = if (use10Bit) "yuv420p10le" else "yuv420p"
 
@@ -67,8 +89,8 @@ object FfmpegCommandBuilder {
         val concatVideoLabels = mutableListOf<String>()
         val concatAudioLabels = mutableListOf<String>()
 
-        // 4. Per-video-clip filter chains
-        timeline.videoClips.forEachIndexed { idx, clip ->
+        // 4. Per-V1-clip filter chains
+        effectiveBaseClips.forEachIndexed { idx, clip ->
             val trimStartSec = formatSec(clip.trimStartMs)
             val trimEndSec = formatSec(clip.trimEndMs)
             val speed = clip.safeSpeed
@@ -137,10 +159,11 @@ object FfmpegCommandBuilder {
         }
 
         // 5. Concatenate V1 video clips
-        val nClips = timeline.videoClips.size
+        val nClips = effectiveBaseClips.size
+        val hasOverlays = effectiveOverlayClips.isNotEmpty()
         val hasTextOverlays = timeline.textOverlays.isNotEmpty()
         val hasWatermarkText = wm.enabled && wm.formattedBadgeText.isNotBlank()
-        val hasPostVideoOps = hasTextOverlays || hasWatermarkText || logoInputIndex >= 0
+        val hasPostVideoOps = hasOverlays || hasTextOverlays || hasWatermarkText || logoInputIndex >= 0
 
         var currentVideoLabel = if (hasPostVideoOps) "[vbase]" else "[vout]"
         if (hasFinalAudio) {
@@ -152,6 +175,56 @@ object FfmpegCommandBuilder {
             filterChains += "${interleaved}concat=n=$nClips:v=1:a=1${currentVideoLabel}[vbus]"
         } else {
             filterChains += "${concatVideoLabels.joinToString("")}concat=n=$nClips:v=1:a=0${currentVideoLabel}"
+        }
+
+        // 5b. Composite V2+ video-on-video layers (PiP / B-roll / Green Screen Overlays)
+        effectiveOverlayClips.forEachIndexed { oIdx, clip ->
+            val inputIdx = overlayInputStartIndex + oIdx
+            val ovLabel = "[ov$oIdx]"
+            val trimStartSec = formatSec(clip.trimStartMs)
+            val trimEndSec = formatSec(clip.trimEndMs)
+            val speed = clip.safeSpeed
+            val ptsFactor = formatFloat(1f / speed)
+            val startSec = formatSec(clip.timelineStartMs)
+            val endSec = formatSec(clip.timelineStartMs + clip.durationMs)
+            val targetW = (((config.width * clip.scale.coerceIn(0.15f, 1.5f)).toInt() / 2) * 2).coerceAtLeast(64)
+            val alpha = formatFloat(clip.opacity.coerceIn(0.05f, 1.0f))
+
+            filterChains += buildString {
+                append("[$inputIdx:v]")
+                if (clip.isFreezeFrame) {
+                    append("trim=duration=${formatSec(clip.durationMs)},setpts=PTS-STARTPTS+$startSec/TB,")
+                } else {
+                    append("trim=start=$trimStartSec:end=$trimEndSec,")
+                    append("setpts=(PTS-STARTPTS)*$ptsFactor+$startSec/TB,")
+                    if (clip.isReversed) append("reverse,")
+                }
+                append("fps=${config.fps},")
+                if (clip.flipHorizontal) append("hflip,")
+                if (clip.flipVertical) append("vflip,")
+                append("scale=$targetW:-2,")
+                val colorChain = buildColorFilterChain(clip.colorGrade)
+                if (colorChain.isNotEmpty()) append(colorChain).append(",")
+                append("format=rgba,")
+                if (clip.chromaKey.enabled) {
+                    val keyHex = sanitizeHexColor(clip.chromaKey.keyColorHex)
+                    val sim = formatFloat(clip.chromaKey.similarity.coerceIn(0.05f, 0.7f))
+                    val bld = formatFloat(clip.chromaKey.blend.coerceIn(0.01f, 0.5f))
+                    append("chromakey=$keyHex:$sim:$bld,")
+                }
+                if (clip.opacity < 0.995f) {
+                    append("colorchannelmixer=aa=$alpha,")
+                }
+                append("setsar=1")
+                append(ovLabel)
+            }
+
+            val isLastPostOp = oIdx == effectiveOverlayClips.lastIndex && !hasTextOverlays && !hasWatermarkText && logoInputIndex < 0
+            val nextLabel = if (isLastPostOp) "[vout]" else "[vcomp$oIdx]"
+            val cxExpr = "W*${formatFloat(clip.offsetXNorm.coerceIn(0.05f, 0.95f))}-w/2"
+            val cyExpr = "H*${formatFloat(clip.offsetYNorm.coerceIn(0.05f, 0.95f))}-h/2"
+            filterChains += "${currentVideoLabel}${ovLabel}overlay=x=$cxExpr:y=$cyExpr:enable='between(t,$startSec,$endSec)':eof_action=pass,format=$targetPixFmt$nextLabel"
+            currentVideoLabel = nextLabel
         }
 
         // 6. Burn timed Text Overlays + Brand Watermark Text
@@ -213,10 +286,33 @@ object FfmpegCommandBuilder {
             filterChains += "${currentVideoLabel}[wmlogo]overlay=x=$ox:y=$oy:format=auto,format=$targetPixFmt[vout]"
         }
 
-        // 8. Mix independent background music / voiceover tracks with video audio bus
+        // 8. Mix independent multi-track audio (A1..An) + V2+ video audio with V1 audio bus
         var finalAudioLabel = "[vbus]"
-        if (hasFinalAudio && audibleAudioClips.isNotEmpty()) {
+        if (hasFinalAudio && (audibleAudioClips.isNotEmpty() || audibleOverlayAudioClips.isNotEmpty())) {
             val mixInputs = mutableListOf("[vbus]")
+            audibleOverlayAudioClips.forEachIndexed { j, (oIdx, clip) ->
+                val inputIdx = overlayInputStartIndex + oIdx
+                val label = "[ova$j]"
+                val startSec = formatSec(clip.trimStartMs)
+                val endSec = formatSec(clip.trimEndMs)
+                val delayMs = clip.timelineStartMs.coerceAtLeast(0L)
+                val vol = formatFloat(clip.volume.coerceIn(0f, 2f))
+                val atempo = buildAtempoChain(clip.safeSpeed)
+                val fadeChain = buildAudioFadeChain(clip.durationMs, clip.fadeInMs, clip.fadeOutMs)
+                filterChains += buildString {
+                    append("[$inputIdx:a]")
+                    append("atrim=start=$startSec:end=$endSec,")
+                    append("asetpts=PTS-STARTPTS,")
+                    if (clip.isReversed) append("areverse,")
+                    if (atempo.isNotEmpty()) append(atempo).append(",")
+                    append("volume=$vol,")
+                    if (fadeChain.isNotEmpty()) append(fadeChain).append(",")
+                    append("aformat=sample_rates=48000:channel_layouts=stereo")
+                    if (delayMs > 0L) append(",adelay=${delayMs}|${delayMs}")
+                    append(label)
+                }
+                mixInputs += label
+            }
             audibleAudioClips.forEachIndexed { i, audio ->
                 val inputIdx = audioInputStartIndex + i
                 val label = "[m$i]"
@@ -239,7 +335,7 @@ object FfmpegCommandBuilder {
                 }
                 mixInputs += label
             }
-            filterChains += "${mixInputs.joinToString("")}amix=inputs=${mixInputs.size}:duration=first:dropout_transition=0:normalize=0[aout]"
+            filterChains += "${mixInputs.joinToString("")}amix=inputs=${mixInputs.size}:duration=longest:dropout_transition=0:normalize=0[aout]"
             finalAudioLabel = "[aout]"
         }
 

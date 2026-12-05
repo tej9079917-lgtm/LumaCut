@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,10 +55,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -65,10 +67,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lumacut.desktop.media.SkiaBitmapUtil
 import com.lumacut.desktop.state.DesktopEditorController
 import com.lumacut.desktop.state.DesktopEditorUiState
 import com.lumacut.desktop.state.DesktopInspectorTab
-import com.lumacut.desktop.state.DesktopPreviewQuality
 import com.lumacut.desktop.state.DesktopScreenMode
 import com.lumacut.desktop.state.DesktopSelection
 import com.lumacut.desktop.state.DesktopSettingsSection
@@ -547,7 +549,7 @@ private fun DesktopPreviewCard(
                 .padding(12.dp),
             contentAlignment = Alignment.Center
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxHeight()
                     .aspectRatio(ar.ratio, matchHeightConstraintsFirst = true)
@@ -556,7 +558,11 @@ private fun DesktopPreviewCard(
                     .border(1.dp, BorderHairline, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center
             ) {
+                val canvasW = maxWidth
+                val canvasH = maxHeight
                 val frame = state.previewFrame
+                val activeOverlays = state.timeline.overlayVideoClipsAt(state.playheadMs)
+
                 if (frame != null) {
                     Image(
                         bitmap = frame,
@@ -571,15 +577,51 @@ private fun DesktopPreviewCard(
                         modifier = Modifier.clickable { onPickVideoFiles() }.padding(18.dp)
                     ) {
                         Icon(Icons.Default.Movie, contentDescription = null, tint = SlateDim, modifier = Modifier.size(36.dp))
-                        Text("Import media to start editing", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-                        Text("Click Import in the Library card on the left", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Text(
+                            text = if (state.timeline.mediaBin.isEmpty()) "Import media to start editing" else "Place media from your Media Bin",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = ChalkWhite
+                        )
+                        Text(
+                            text = if (state.timeline.mediaBin.isEmpty()) "Click Import Media in the left panel" else "Click +V1 or +V2 on any Media Bin item on the left",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
                     }
-                } else {
+                } else if (activeOverlays.isEmpty()) {
                     Text(
                         text = activeClip?.displayName ?: "End of timeline",
                         style = MaterialTheme.typography.bodySmall,
                         color = SilverMuted
                     )
+                }
+
+                // Live Video-on-Video (V2, V3…) PiP / Overlay Compositing
+                activeOverlays.forEach { placed ->
+                    val ovClip = placed.clip
+                    val ovFrame = state.overlayPreviewFrames[ovClip.id]
+                    if (ovFrame != null) {
+                        val safeScale = ovClip.scale.coerceIn(0.15f, 1.5f)
+                        val ow = canvasW * safeScale
+                        val oh = canvasH * safeScale
+                        val dx = (canvasW * ovClip.offsetXNorm * 0.5f)
+                        val dy = (canvasH * ovClip.offsetYNorm * 0.5f)
+                        val isSelectedOv = state.selectedVideoClip?.id == ovClip.id
+                        Image(
+                            bitmap = ovFrame,
+                            contentDescription = "Overlay layer ${ovClip.displayName}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .size(ow, oh)
+                                .offset(x = dx, y = dy)
+                                .alpha(ovClip.opacity.coerceIn(0.05f, 1f))
+                                .then(
+                                    if (isSelectedOv) Modifier.border(1.5.dp, ElectricLime, RoundedCornerShape(4.dp))
+                                    else Modifier
+                                )
+                                .clickable { controller.selectVideoClip(ovClip.id) }
+                        )
+                    }
                 }
 
                 // Live Vector Shape Overlays Preview
@@ -646,10 +688,7 @@ private fun DesktopPreviewCard(
                     val accent = parseDesktopHex(wm.accentHex, ElectricLime)
                     val logoBitmap: ImageBitmap? = remember(wm.logoFilePath) {
                         wm.logoFilePath?.takeIf { it.isNotBlank() }?.let { path ->
-                            runCatching {
-                                val bytes = File(path).readBytes()
-                                org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
-                            }.getOrNull()
+                            runCatching { SkiaBitmapUtil.decodeBitmap(File(path).readBytes()) }.getOrNull()
                         }
                     }
                     Row(
@@ -773,22 +812,20 @@ private fun DesktopPreviewCard(
                 }
             }
 
-            // Right Preview Quality Toggle (Full / Half)
+            // Right Preview Performance Mode Toggle (720p Balanced / 540p Eco / 480p Light)
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
                     .background(ActiveRail)
                     .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
-                    .clickable {
-                        val next = if (state.previewQuality == DesktopPreviewQuality.FULL) DesktopPreviewQuality.HALF else DesktopPreviewQuality.FULL
-                        controller.setPreviewQuality(next)
-                    }
+                    .clickable { controller.cyclePreviewPerformanceMode() }
                     .padding(horizontal = 9.dp, vertical = 4.dp)
+                    .testTag("desktop_preview_mode_toggle")
             ) {
                 Text(
-                    text = state.previewQuality.label,
+                    text = state.previewPerformanceMode.label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = ChalkWhite
+                    color = ElectricLime
                 )
             }
         }

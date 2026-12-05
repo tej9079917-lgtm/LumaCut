@@ -272,6 +272,24 @@ data class SharedTrackFlags(
     val anySoloActive: Boolean get() = videoTrackSolo || audioTrackSolo
 }
 
+enum class SharedMediaKind(val label: String) {
+    VIDEO("Video"),
+    IMAGE("Image"),
+    AUDIO("Audio")
+}
+
+data class SharedMediaAsset(
+    val id: String = UUID.randomUUID().toString(),
+    val filePath: String,
+    val displayName: String,
+    val kind: SharedMediaKind = SharedMediaKind.VIDEO,
+    val durationMs: Long = 5_000L,
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val hasAudioStream: Boolean = true,
+    val importedAtMs: Long = System.currentTimeMillis()
+)
+
 data class SharedVideoClip(
     val id: String = UUID.randomUUID().toString(),
     val filePath: String,
@@ -306,8 +324,14 @@ data class SharedVideoClip(
     val flipVertical: Boolean = false,
     val rotationDeg: Float = 0f,
     val scale: Float = 1f,
-    val opacity: Float = 1f
+    val opacity: Float = 1f,
+    val trackIndex: Int = 0,
+    val timelineStartMs: Long = 0L,
+    val offsetXNorm: Float = 0.5f,
+    val offsetYNorm: Float = 0.5f
 ) {
+    val isOverlayLayer: Boolean get() = trackIndex > 0
+
     val safeSpeed: Float get() = speed.coerceIn(0.25f, 4f)
 
     val trimmedSourceDurationMs: Long
@@ -342,7 +366,8 @@ data class SharedAudioClip(
     val isMuted: Boolean = false,
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
-    val voiceIsolation: SharedVoiceIsolationConfig = SharedVoiceIsolationConfig()
+    val voiceIsolation: SharedVoiceIsolationConfig = SharedVoiceIsolationConfig(),
+    val trackIndex: Int = 0
 ) {
     val durationMs: Long
         get() = (trimEndMs.coerceAtMost(sourceDurationMs) - trimStartMs.coerceAtLeast(0L))
@@ -379,12 +404,15 @@ data class SharedTimelineSequence(
 data class SharedTimelineState(
     val projectTitle: String = "Untitled LumaCut Project",
     val aspectRatio: SharedAspectRatio = SharedAspectRatio.RATIO_16_9,
+    val mediaBin: List<SharedMediaAsset> = emptyList(),
     val videoClips: List<SharedVideoClip> = emptyList(),
     val audioClips: List<SharedAudioClip> = emptyList(),
     val textOverlays: List<SharedTextOverlay> = emptyList(),
     val shapeOverlays: List<SharedShapeOverlay> = emptyList(),
     val chapterMarkers: List<SharedChapterMarker> = emptyList(),
     val trackFlags: SharedTrackFlags = SharedTrackFlags(),
+    val videoTrackCount: Int = 2,
+    val audioTrackCount: Int = 2,
     val magneticSnapEnabled: Boolean = true,
     val muteAllImportedVideos: Boolean = false,
     val brandWatermark: SharedBrandWatermark = SharedBrandWatermark(),
@@ -394,9 +422,44 @@ data class SharedTimelineState(
     val localOnlyMode: Boolean = true,
     val useProxiesForPreview: Boolean = true
 ) {
-    fun videoClipRanges(): List<SharedClipRange> {
+    val effectiveVideoTrackCount: Int
+        get() = maxOf(
+            videoTrackCount.coerceIn(1, 6),
+            (videoClips.maxOfOrNull { it.trackIndex } ?: 0) + 1
+        ).coerceAtMost(6)
+
+    val effectiveAudioTrackCount: Int
+        get() = maxOf(
+            audioTrackCount.coerceIn(1, 6),
+            (audioClips.maxOfOrNull { it.trackIndex } ?: 0) + 1
+        ).coerceAtMost(6)
+
+    fun baseVideoClips(): List<SharedVideoClip> =
+        videoClips.filter { it.trackIndex <= 0 }
+
+    fun overlayVideoClips(): List<SharedVideoClip> =
+        videoClips.filter { it.trackIndex > 0 }.sortedWith(compareBy({ it.trackIndex }, { it.timelineStartMs }))
+
+    fun clipsOnVideoTrack(trackIndex: Int): List<SharedClipRange> {
+        return if (trackIndex <= 0) {
+            baseVideoClipRanges()
+        } else {
+            videoClips
+                .filter { it.trackIndex == trackIndex }
+                .sortedBy { it.timelineStartMs }
+                .map { clip ->
+                    val start = clip.timelineStartMs.coerceAtLeast(0L)
+                    SharedClipRange(clip, start, start + clip.durationMs)
+                }
+        }
+    }
+
+    fun clipsOnAudioTrack(trackIndex: Int): List<SharedAudioClip> =
+        audioClips.filter { it.trackIndex.coerceAtLeast(0) == trackIndex }.sortedBy { it.startTimeMs }
+
+    fun baseVideoClipRanges(): List<SharedClipRange> {
         var cursor = 0L
-        return videoClips.map { clip ->
+        return baseVideoClips().map { clip ->
             val start = cursor
             val end = start + clip.durationMs
             cursor = end
@@ -404,12 +467,32 @@ data class SharedTimelineState(
         }
     }
 
+    fun overlayVideoClipRanges(): List<SharedClipRange> =
+        overlayVideoClips().map { clip ->
+            val start = clip.timelineStartMs.coerceAtLeast(0L)
+            SharedClipRange(clip, start, start + clip.durationMs)
+        }
+
+    fun allVideoClipRanges(): List<SharedClipRange> =
+        baseVideoClipRanges() + overlayVideoClipRanges()
+
+    /**
+     * Contiguous primary V1 video clip ranges (preserved for backward compatibility).
+     */
+    fun videoClipRanges(): List<SharedClipRange> = baseVideoClipRanges()
+
     fun videoClipAt(timelineMs: Long): SharedClipRange? {
-        val ranges = videoClipRanges()
+        val ranges = baseVideoClipRanges()
         if (ranges.isEmpty()) return null
         val clamped = timelineMs.coerceIn(0L, totalDurationMs)
         return ranges.firstOrNull { clamped in it.startMs until it.endMs } ?: ranges.last()
     }
+
+    /**
+     * Returns all active V2+ video-on-video overlay clips at [timelineMs], ordered bottom-to-top.
+     */
+    fun overlayVideoClipsAt(timelineMs: Long): List<SharedClipRange> =
+        overlayVideoClipRanges().filter { timelineMs in it.startMs until it.endMs }
 
     fun activeTextOverlaysAt(timelineMs: Long): List<SharedTextOverlay> =
         textOverlays.filter { timelineMs in it.startTimeMs..it.endTimeMs }
@@ -418,7 +501,7 @@ data class SharedTimelineState(
         shapeOverlays.filter { timelineMs in it.startTimeMs..it.endTimeMs }
 
     fun allSnapBoundariesMs(): List<Long> = buildList {
-        videoClipRanges().forEach {
+        allVideoClipRanges().forEach {
             add(it.startMs)
             add(it.endMs)
         }
@@ -448,7 +531,10 @@ data class SharedTimelineState(
     }
 
     val videoDurationMs: Long
-        get() = videoClips.sumOf { it.durationMs }
+        get() = maxOf(
+            baseVideoClips().sumOf { it.durationMs },
+            overlayVideoClipRanges().maxOfOrNull { it.endMs } ?: 0L
+        )
 
     val totalDurationMs: Long
         get() = maxOf(

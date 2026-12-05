@@ -282,6 +282,103 @@ private fun ClipEditDesktopPanel(
 
     HorizontalDivider(color = BorderHairline)
 
+    // Multi-Layer Video Track Assignment & PiP Transform Controls (V1 / V2 / V3…)
+    Text("Video Track Layer (Video-on-Video)", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+        val vCount = state.timeline.effectiveVideoTrackCount.coerceIn(2, 6)
+        for (vIdx in 0 until vCount) {
+            val active = clip.trackIndex == vIdx
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (active) AmberContainer else ActiveRail)
+                    .border(1.dp, if (active) CinemaAmber else BorderHairline, RoundedCornerShape(6.dp))
+                    .clickable {
+                        val startForLayer = if (vIdx > 0 && clip.trackIndex == 0) state.playheadMs else null
+                        val defaultScale = if (vIdx > 0 && clip.trackIndex == 0 && clip.scale >= 0.99f) 0.52f else null
+                        controller.updateSelectedVideoLayerTransform(
+                            trackIndex = vIdx,
+                            timelineStartMs = startForLayer,
+                            scale = defaultScale
+                        )
+                    }
+                    .padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("V${vIdx + 1}", style = MaterialTheme.typography.labelSmall, color = if (active) CinemaAmber else ChalkWhite)
+            }
+        }
+    }
+
+    if (clip.isOverlayLayer) {
+        val maxStart = maxOf(state.timeline.totalDurationMs, 30_000L).toFloat()
+        Text("Overlay Start: ${formatSharedTimecode(clip.timelineStartMs)}", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Slider(
+            value = clip.timelineStartMs.toFloat().coerceIn(0f, maxStart),
+            onValueChange = { controller.updateSelectedVideoLayerTransform(timelineStartMs = it.toLong()) },
+            valueRange = 0f..maxStart,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+        Text("PiP Scale: ${(clip.scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Slider(
+            value = clip.scale,
+            onValueChange = { controller.updateSelectedVideoLayerTransform(scale = it) },
+            valueRange = 0.15f..1.5f,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+        Text("Horizontal Pos: ${(clip.offsetXNorm * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Slider(
+            value = clip.offsetXNorm,
+            onValueChange = { controller.updateSelectedVideoLayerTransform(offsetXNorm = it) },
+            valueRange = -1f..1f,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+        Text("Vertical Pos: ${(clip.offsetYNorm * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Slider(
+            value = clip.offsetYNorm,
+            onValueChange = { controller.updateSelectedVideoLayerTransform(offsetYNorm = it) },
+            valueRange = -1f..1f,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+        Text("Opacity: ${(clip.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+        Slider(
+            value = clip.opacity,
+            onValueChange = { controller.updateSelectedVideoLayerTransform(opacity = it) },
+            valueRange = 0.1f..1f,
+            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            listOf(
+                Triple("Full", 1f, 0f to 0f),
+                Triple("Top-R", 0.36f, 0.58f to -0.58f),
+                Triple("Bot-R", 0.36f, 0.58f to 0.58f),
+                Triple("Center", 0.55f, 0f to 0f)
+            ).forEach { (label, sc, pos) ->
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(ActiveRail)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                        .clickable {
+                            controller.updateSelectedVideoLayerTransform(
+                                scale = sc,
+                                offsetXNorm = pos.first,
+                                offsetYNorm = pos.second
+                            )
+                        }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = BorderHairline)
+
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         OutlinedButton(onClick = { controller.reorderSelectedVideo(moveLeft = true) }, modifier = Modifier.weight(1f)) {
             Text("Move Left", color = ChalkWhite, style = MaterialTheme.typography.labelSmall)
@@ -351,8 +448,27 @@ private fun AudioMixerDesktopPanel(
     val selectedVideo = state.selectedVideoClip ?: state.timeline.videoClipAt(state.playheadMs)?.clip
 
     if (selectedAudio != null) {
-        Text("Selected Music / Audio Track", style = MaterialTheme.typography.labelLarge, color = TrackAudioRose)
+        Text("Selected Music / Audio Track (A${selectedAudio.trackIndex + 1})", style = MaterialTheme.typography.labelLarge, color = TrackAudioRose)
         Text(selectedAudio.displayName, style = MaterialTheme.typography.bodyMedium, color = ChalkWhite)
+        Text("Audio Track Lane", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            val aCount = state.timeline.effectiveAudioTrackCount.coerceIn(2, 6)
+            for (aIdx in 0 until aCount) {
+                val active = selectedAudio.trackIndex == aIdx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (active) TrackAudioRose.copy(alpha = 0.25f) else ActiveRail)
+                        .border(1.dp, if (active) TrackAudioRose else BorderHairline, RoundedCornerShape(6.dp))
+                        .clickable { controller.moveSelectedAudioToTrack(aIdx) }
+                        .padding(vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("A${aIdx + 1}", style = MaterialTheme.typography.labelSmall, color = if (active) TrackAudioRose else ChalkWhite)
+                }
+            }
+        }
         Text("Volume: ${(selectedAudio.volume * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = SilverMuted)
         Slider(
             value = selectedAudio.volume,
@@ -1085,12 +1201,119 @@ private fun ExportDesktopPanel(
     onPickExportDestination: () -> Unit,
     onRevealInExplorer: (File) -> Unit
 ) {
+    var showSavePresetRow by remember { mutableStateOf(false) }
+    var customPresetName by remember { mutableStateOf("") }
+
     Text("Export Video (${state.exportCodec.label})", style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
     Text(
-        "Canvas ${state.timeline.aspectRatio.label}  •  Duration ${formatSharedTimecode(state.timeline.videoDurationMs)}",
+        "${state.effectiveExportWidth}×${state.exportResolutionHeight} · ${state.exportFps}fps · ${state.timeline.aspectRatio.label} · ${formatSharedTimecode(state.timeline.videoDurationMs)}",
         style = MaterialTheme.typography.bodySmall,
         color = SilverMuted
     )
+
+    // Saveable Export Presets (Instagram Reel, YouTube 4K, TikTok/Shorts + Custom Saved)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("Export Presets", style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(ActiveRail)
+                .border(1.dp, CinemaAmber.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                .clickable { showSavePresetRow = !showSavePresetRow }
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .testTag("desktop_save_export_preset_toggle")
+        ) {
+            Text(
+                text = if (showSavePresetRow) "Cancel" else "+ Save Preset",
+                style = MaterialTheme.typography.labelSmall,
+                color = CinemaAmber
+            )
+        }
+    }
+
+    if (showSavePresetRow) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            OutlinedTextField(
+                value = customPresetName,
+                onValueChange = { customPresetName = it },
+                placeholder = { Text("e.g. Client 4K Master", color = SlateDim, style = MaterialTheme.typography.labelSmall) },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = ChalkWhite,
+                    unfocusedTextColor = ChalkWhite,
+                    focusedBorderColor = CinemaAmber,
+                    unfocusedBorderColor = BorderHairline
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .onFocusChanged { controller.setTextInputFocused(it.isFocused) }
+                    .testTag("desktop_custom_preset_name_input")
+            )
+            Button(
+                onClick = {
+                    if (customPresetName.isNotBlank()) {
+                        controller.saveCurrentAsExportPreset(customPresetName)
+                        customPresetName = ""
+                        showSavePresetRow = false
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("desktop_save_export_preset_confirm")
+            ) {
+                Text("Save", style = MaterialTheme.typography.labelSmall, color = OnAmber)
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+        state.allExportPresets.forEach { preset ->
+            val selected = state.activeExportPresetId == preset.id
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (selected) AmberContainer else ObsidianBg)
+                    .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                    .clickable { controller.applyExportPreset(preset) }
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .testTag("desktop_export_preset_${preset.id}"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = preset.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selected) CinemaAmber else ChalkWhite
+                    )
+                    Text(
+                        text = "${preset.summaryLabel} · ${preset.aspectRatio.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
+                    )
+                }
+                if (!preset.isBuiltIn) {
+                    IconButton(
+                        onClick = { controller.deleteCustomExportPreset(preset.id) },
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Preset", tint = ErrorCrimson, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalDivider(color = BorderHairline)
 
     Text("Video Codec (H.264 / HEVC / AV1)", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {

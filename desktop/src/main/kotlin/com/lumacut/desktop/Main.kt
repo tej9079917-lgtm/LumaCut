@@ -3,16 +3,15 @@ package com.lumacut.desktop
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.painter.BitmapPainter
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import com.lumacut.desktop.input.DesktopKeyEventHandler
+import com.lumacut.desktop.media.SkiaBitmapUtil
 import com.lumacut.desktop.state.DesktopEditorController
 import com.lumacut.desktop.theme.LumaCutDesktopTheme
 import com.lumacut.desktop.ui.DesktopNleStudioScreen
-import org.jetbrains.skia.Image
 import java.awt.Desktop
 import java.awt.FileDialog
 import java.awt.Frame
@@ -28,7 +27,7 @@ fun main() = application {
             val stream = object {}.javaClass.getResourceAsStream("/lumacut.png")
             val bytes = stream?.use { it.readBytes() }
             if (bytes != null && bytes.isNotEmpty()) {
-                BitmapPainter(Image.makeFromEncoded(bytes).toComposeImageBitmap())
+                SkiaBitmapUtil.decodeBitmap(bytes)?.let { BitmapPainter(it) }
             } else {
                 null
             }
@@ -87,9 +86,9 @@ fun main() = application {
                 controller = controller,
                 onPickVideoFiles = {
                     val files = openNativeFileDialog(
-                        title = "Import Video Clips",
+                        title = "Import Video & Image Media to Bin",
                         multiple = true,
-                        extensions = setOf("mp4", "mov", "mkv", "webm", "avi", "m4v")
+                        extensions = setOf("mp4", "mov", "mkv", "webm", "avi", "m4v", "png", "jpg", "jpeg", "webp")
                     )
                     controller.importVideoFiles(files)
                 },

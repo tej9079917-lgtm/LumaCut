@@ -1,6 +1,8 @@
 package com.lumacut.desktop.state
 
 import com.lumacut.shared.SharedAiProvider
+import com.lumacut.shared.SharedExportPreset
+import com.lumacut.shared.SharedExportPresets
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -69,6 +71,22 @@ object DesktopWorkspaceStore {
     private fun recentFile(): File = File(configDir(), "recent_projects.tsv")
     private fun settingsFile(): File = File(configDir(), "desktop_settings.properties")
     private fun aiCredsFile(): File = File(configDir(), "ai_credentials.properties")
+    private fun exportPresetsFile(): File = File(configDir(), "export_presets.tsv")
+
+    fun loadCustomExportPresets(targetFile: File = exportPresetsFile()): List<SharedExportPreset> = runCatching {
+        if (!targetFile.exists()) return@runCatching emptyList()
+        SharedExportPresets.decodeCustomPresets(targetFile.readText())
+    }.getOrElse { emptyList() }
+
+    fun saveCustomExportPresets(
+        presets: List<SharedExportPreset>,
+        targetFile: File = exportPresetsFile()
+    ) {
+        runCatching {
+            targetFile.parentFile?.mkdirs()
+            targetFile.writeText(SharedExportPresets.encodeCustomPresets(presets))
+        }
+    }
 
     fun loadRecentProjects(): List<RecentProjectEntry> = runCatching {
         val f = recentFile()

@@ -52,11 +52,25 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.Bookmarks
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.HdrOn
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.VideoSettings
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.example.data.ExportPresetStore
+import com.example.data.toAndroidAspectRatio
+import com.example.data.toAndroidExportConfig
 import com.example.model.AspectRatio
 import com.example.model.ExportBitrateTier
 import com.example.model.ExportConfig
@@ -89,6 +103,7 @@ fun ExportBottomSheet(
     config: ExportConfig,
     exportState: ExportState,
     onUpdateConfig: (ExportConfig) -> Unit,
+    onApplyPreset: (AspectRatio, ExportConfig) -> Unit = { _, cfg -> onUpdateConfig(cfg) },
     onStartExport: () -> Unit,
     onQueueBackgroundExport: () -> Unit = {},
     onExportProjectBundle: () -> Unit = {},
@@ -101,6 +116,10 @@ fun ExportBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val (exportW, exportH) = aspectRatio.exportDimensions(config.resolution)
     val estimatedMb = config.estimateFileSizeMb(timeline.totalDurationMs)
+    var presets by remember { mutableStateOf(ExportPresetStore.loadAllPresets(context)) }
+    var activePresetId by remember { mutableStateOf<String?>(null) }
+    var showSavePresetRow by remember { mutableStateOf(false) }
+    var customPresetName by remember { mutableStateOf("") }
 
     ModalBottomSheet(
         onDismissRequest = {
@@ -174,6 +193,172 @@ fun ExportBottomSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = TrackOverlayEmerald
                         )
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // Saveable Export Presets (Instagram Reel 1080×1920, YouTube 4K 3840×2160, + Custom)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bookmarks,
+                                contentDescription = null,
+                                tint = CinemaAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Export Presets",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SilverMuted
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 36.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(ActiveRail)
+                                .border(1.dp, CinemaAmber.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                .clickable { showSavePresetRow = !showSavePresetRow }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("android_save_export_preset_toggle"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.BookmarkAdd,
+                                    contentDescription = "Save current settings as preset",
+                                    tint = CinemaAmber,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (showSavePresetRow) "Cancel" else "Save Preset",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CinemaAmber
+                                )
+                            }
+                        }
+                    }
+
+                    if (showSavePresetRow) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = customPresetName,
+                                onValueChange = { customPresetName = it },
+                                placeholder = { Text("e.g. YouTube 4K Vlog", color = SlateDim) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = ChalkWhite,
+                                    unfocusedTextColor = ChalkWhite,
+                                    focusedBorderColor = CinemaAmber,
+                                    unfocusedBorderColor = BorderHairline
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("android_custom_preset_name_input")
+                            )
+                            Button(
+                                onClick = {
+                                    if (customPresetName.isNotBlank()) {
+                                        presets = ExportPresetStore.saveCustomPreset(
+                                            context = context,
+                                            name = customPresetName,
+                                            aspectRatio = aspectRatio,
+                                            config = config
+                                        )
+                                        activePresetId = presets.lastOrNull()?.id
+                                        customPresetName = ""
+                                        showSavePresetRow = false
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = CinemaAmber,
+                                    contentColor = OnAmber
+                                ),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("android_save_export_preset_confirm")
+                            ) {
+                                Text("Save")
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        presets.forEach { preset ->
+                            val picked = activePresetId == preset.id
+                            Row(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 56.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(
+                                        width = if (picked) 2.dp else 1.dp,
+                                        color = if (picked) CinemaAmber else BorderHairline,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable {
+                                        activePresetId = preset.id
+                                        onApplyPreset(
+                                            preset.toAndroidAspectRatio(),
+                                            preset.toAndroidExportConfig(config)
+                                        )
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("android_export_preset_${preset.id}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column {
+                                    Text(
+                                        text = preset.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (picked) CinemaAmber else ChalkWhite
+                                    )
+                                    Text(
+                                        text = preset.summaryLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SilverMuted
+                                    )
+                                }
+                                if (!preset.isBuiltIn) {
+                                    IconButton(
+                                        onClick = {
+                                            presets = ExportPresetStore.deleteCustomPreset(context, preset.id)
+                                            if (activePresetId == preset.id) activePresetId = null
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete custom preset",
+                                            tint = ErrorCrimson,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
