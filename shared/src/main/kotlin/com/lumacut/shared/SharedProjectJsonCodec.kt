@@ -3,12 +3,12 @@ package com.lumacut.shared
 import java.util.Locale
 
 /**
- * Zero-dependency pure-Kotlin JSON serializer/deserializer for portable
- * `.lumacut.json` project files shared between Android and Windows Desktop.
+ * Zero-dependency pure-Kotlin JSON serializer/deserializer (schema v3, backward-compatible with v2)
+ * for portable `.lumacut.json` project files shared between Android and Windows Desktop.
  */
 object SharedProjectJsonCodec {
 
-    private const val SCHEMA_VERSION = 2
+    private const val SCHEMA_VERSION = 3
 
     fun encode(state: SharedTimelineState): String = buildString {
         appendLine("{")
@@ -17,12 +17,44 @@ object SharedProjectJsonCodec {
         appendLine("  \"aspectRatio\": ${q(state.aspectRatio.name)},")
         appendLine("  \"muteAllImportedVideos\": ${state.muteAllImportedVideos},")
         appendLine("  \"magneticSnapEnabled\": ${state.magneticSnapEnabled},")
+        appendLine("  \"localOnlyMode\": ${state.localOnlyMode},")
+        appendLine("  \"useProxiesForPreview\": ${state.useProxiesForPreview},")
+        appendLine("  \"activeSequenceId\": ${q(state.activeSequenceId)},")
         appendLine("  \"trackFlags\": {")
         appendLine("    \"videoTrackLocked\": ${state.trackFlags.videoTrackLocked},")
         appendLine("    \"audioTrackLocked\": ${state.trackFlags.audioTrackLocked},")
         appendLine("    \"textTrackLocked\": ${state.trackFlags.textTrackLocked},")
         appendLine("    \"videoTrackSolo\": ${state.trackFlags.videoTrackSolo},")
         appendLine("    \"audioTrackSolo\": ${state.trackFlags.audioTrackSolo}")
+        appendLine("  },")
+
+        // Brand Watermark
+        val wm = state.brandWatermark
+        appendLine("  \"brandWatermark\": {")
+        appendLine("    \"enabled\": ${wm.enabled},")
+        appendLine("    \"platform\": ${q(wm.platform.name)},")
+        appendLine("    \"customText\": ${q(wm.customText)},")
+        appendLine("    \"logoFilePath\": ${q(wm.logoFilePath.orEmpty())},")
+        appendLine("    \"showLogo\": ${wm.showLogo},")
+        appendLine("    \"position\": ${q(wm.position.name)},")
+        appendLine("    \"opacity\": ${f(wm.opacity)},")
+        appendLine("    \"scale\": ${f(wm.scale)},")
+        appendLine("    \"accentHex\": ${q(wm.accentHex)},")
+        appendLine("    \"showPillBackground\": ${wm.showPillBackground}")
+        appendLine("  },")
+
+        // Brand Outro
+        val outro = state.brandOutro
+        appendLine("  \"brandOutro\": {")
+        appendLine("    \"template\": ${q(outro.template.name)},")
+        appendLine("    \"channelName\": ${q(outro.channelName)},")
+        appendLine("    \"editorName\": ${q(outro.editorName)},")
+        appendLine("    \"instagramHandle\": ${q(outro.instagramHandle)},")
+        appendLine("    \"youtubeHandle\": ${q(outro.youtubeHandle)},")
+        appendLine("    \"ctaText\": ${q(outro.ctaText)},")
+        appendLine("    \"logoFilePath\": ${q(outro.logoFilePath.orEmpty())},")
+        appendLine("    \"accentHex\": ${q(outro.accentHex)},")
+        appendLine("    \"durationMs\": ${outro.durationMs}")
         appendLine("  },")
 
         // Video clips
@@ -48,7 +80,26 @@ object SharedProjectJsonCodec {
             appendLine("      \"filterPreset\": ${q(c.colorGrade.preset.name)},")
             appendLine("      \"brightness\": ${f(c.colorGrade.brightness)},")
             appendLine("      \"contrast\": ${f(c.colorGrade.contrast)},")
-            appendLine("      \"saturation\": ${f(c.colorGrade.saturation)}")
+            appendLine("      \"saturation\": ${f(c.colorGrade.saturation)},")
+            appendLine("      \"effectId\": ${q(c.effectId.orEmpty())},")
+            appendLine("      \"transitionInId\": ${q(c.transitionInId.orEmpty())},")
+            appendLine("      \"transitionDurationMs\": ${c.transitionDurationMs},")
+            appendLine("      \"inAnimationId\": ${q(c.inAnimationId.orEmpty())},")
+            appendLine("      \"outAnimationId\": ${q(c.outAnimationId.orEmpty())},")
+            appendLine("      \"loopAnimationId\": ${q(c.loopAnimationId.orEmpty())},")
+            appendLine("      \"speedCurve\": ${q(c.speedCurve.name)},")
+            appendLine("      \"flipHorizontal\": ${c.flipHorizontal},")
+            appendLine("      \"flipVertical\": ${c.flipVertical},")
+            appendLine("      \"enhance2K\": ${c.enhance.enhance2KEnabled},")
+            appendLine("      \"stabilize\": ${c.enhance.stabilizeEnabled},")
+            appendLine("      \"chromaEnabled\": ${c.chromaKey.enabled},")
+            appendLine("      \"chromaHex\": ${q(c.chromaKey.keyColorHex)},")
+            appendLine("      \"chromaSimilarity\": ${f(c.chromaKey.similarity)},")
+            appendLine("      \"voiceIsolationEnabled\": ${c.voiceIsolation.enabled},")
+            appendLine("      \"voiceLevel\": ${f(c.voiceIsolation.voiceLevel)},")
+            appendLine("      \"bgLevel\": ${f(c.voiceIsolation.backgroundLevel)},")
+            appendLine("      \"oneSwitchCleanup\": ${c.voiceIsolation.oneSwitchCleanup},")
+            appendLine("      \"voiceEffect\": ${q(c.voiceIsolation.voiceEffect.name)}")
             append("    }")
             if (idx < state.videoClips.lastIndex) append(",")
             appendLine()
@@ -86,9 +137,30 @@ object SharedProjectJsonCodec {
             appendLine("      \"durationMs\": ${t.durationMs},")
             appendLine("      \"fontSizeSp\": ${t.fontSizeSp},")
             appendLine("      \"colorHex\": ${q(t.colorHex)},")
+            appendLine("      \"plateColorHex\": ${q(t.plateColorHex)},")
+            appendLine("      \"strokeColorHex\": ${q(t.strokeColorHex)},")
             appendLine("      \"position\": ${q(t.position.name)}")
             append("    }")
             if (idx < state.textOverlays.lastIndex) append(",")
+            appendLine()
+        }
+        appendLine("  ],")
+
+        // Shape overlays
+        appendLine("  \"shapeOverlays\": [")
+        state.shapeOverlays.forEachIndexed { idx, s ->
+            appendLine("    {")
+            appendLine("      \"id\": ${q(s.id)},")
+            appendLine("      \"kind\": ${q(s.kind.name)},")
+            appendLine("      \"label\": ${q(s.label)},")
+            appendLine("      \"startTimeMs\": ${s.startTimeMs},")
+            appendLine("      \"durationMs\": ${s.durationMs},")
+            appendLine("      \"fillStartHex\": ${q(s.fillStartHex)},")
+            appendLine("      \"fillEndHex\": ${q(s.fillEndHex)},")
+            appendLine("      \"strokeColorHex\": ${q(s.strokeColorHex)},")
+            appendLine("      \"opacity\": ${f(s.opacity)}")
+            append("    }")
+            if (idx < state.shapeOverlays.lastIndex) append(",")
             appendLine()
         }
         appendLine("  ],")
@@ -124,10 +196,50 @@ object SharedProjectJsonCodec {
             audioTrackSolo = flagsObj?.bool("audioTrackSolo") ?: false
         )
 
+        val wmObj = root.obj("brandWatermark")
+        val brandWatermark = if (wmObj != null) {
+            SharedBrandWatermark(
+                enabled = wmObj.bool("enabled") ?: false,
+                platform = wmObj.str("platform")?.let { p -> SharedWatermarkPlatform.entries.firstOrNull { it.name == p } }
+                    ?: SharedWatermarkPlatform.YOUTUBE,
+                customText = wmObj.str("customText").orEmpty(),
+                logoFilePath = wmObj.str("logoFilePath")?.takeIf { it.isNotBlank() },
+                showLogo = wmObj.bool("showLogo") ?: true,
+                position = wmObj.str("position")?.let { pos -> SharedWatermarkPosition.entries.firstOrNull { it.name == pos } }
+                    ?: SharedWatermarkPosition.BOTTOM_RIGHT,
+                opacity = wmObj.float("opacity") ?: 0.80f,
+                scale = wmObj.float("scale") ?: 1.0f,
+                accentHex = wmObj.str("accentHex") ?: "#FF0033",
+                showPillBackground = wmObj.bool("showPillBackground") ?: true
+            )
+        } else SharedBrandWatermark()
+
+        val outroObj = root.obj("brandOutro")
+        val brandOutro = if (outroObj != null) {
+            SharedBrandOutroConfig(
+                template = outroObj.str("template")?.let { t -> SharedOutroTemplate.entries.firstOrNull { it.name == t } }
+                    ?: SharedOutroTemplate.YOUTUBE_SUBSCRIBE,
+                channelName = outroObj.str("channelName") ?: "My Studio",
+                editorName = outroObj.str("editorName") ?: "Edited by Creator",
+                instagramHandle = outroObj.str("instagramHandle") ?: "@mystudio.reels",
+                youtubeHandle = outroObj.str("youtubeHandle") ?: "@MyStudio",
+                ctaText = outroObj.str("ctaText") ?: "SUBSCRIBE & WATCH NEXT",
+                logoFilePath = outroObj.str("logoFilePath")?.takeIf { it.isNotBlank() },
+                accentHex = outroObj.str("accentHex") ?: "#FF0033",
+                durationMs = outroObj.long("durationMs") ?: 4_000L
+            )
+        } else SharedBrandOutroConfig()
+
         val videoClips = root.arr("videoClips").map { item ->
             val preset = item.str("filterPreset")
                 ?.let { name -> SharedFilterPreset.entries.firstOrNull { it.name == name } }
                 ?: SharedFilterPreset.ORIGINAL
+            val curve = item.str("speedCurve")
+                ?.let { name -> SharedSpeedCurvePreset.entries.firstOrNull { it.name == name } }
+                ?: SharedSpeedCurvePreset.CONSTANT
+            val voiceFx = item.str("voiceEffect")
+                ?.let { name -> SharedVoiceEffectPreset.entries.firstOrNull { it.name == name } }
+                ?: SharedVoiceEffectPreset.NONE
             SharedVideoClip(
                 id = item.str("id") ?: java.util.UUID.randomUUID().toString(),
                 filePath = item.str("filePath") ?: "",
@@ -150,6 +262,31 @@ object SharedProjectJsonCodec {
                     brightness = item.float("brightness") ?: 0f,
                     contrast = item.float("contrast") ?: 1f,
                     saturation = item.float("saturation") ?: 1f
+                ),
+                effectId = item.str("effectId")?.takeIf { it.isNotBlank() },
+                transitionInId = item.str("transitionInId")?.takeIf { it.isNotBlank() },
+                transitionDurationMs = item.long("transitionDurationMs") ?: 500L,
+                inAnimationId = item.str("inAnimationId")?.takeIf { it.isNotBlank() },
+                outAnimationId = item.str("outAnimationId")?.takeIf { it.isNotBlank() },
+                loopAnimationId = item.str("loopAnimationId")?.takeIf { it.isNotBlank() },
+                speedCurve = curve,
+                flipHorizontal = item.bool("flipHorizontal") ?: false,
+                flipVertical = item.bool("flipVertical") ?: false,
+                enhance = SharedVideoEnhanceConfig(
+                    enhance2KEnabled = item.bool("enhance2K") ?: false,
+                    stabilizeEnabled = item.bool("stabilize") ?: false
+                ),
+                chromaKey = SharedChromaKeyConfig(
+                    enabled = item.bool("chromaEnabled") ?: false,
+                    keyColorHex = item.str("chromaHex") ?: "#00FF00",
+                    similarity = item.float("chromaSimilarity") ?: 0.24f
+                ),
+                voiceIsolation = SharedVoiceIsolationConfig(
+                    enabled = item.bool("voiceIsolationEnabled") ?: false,
+                    voiceLevel = item.float("voiceLevel") ?: 1.25f,
+                    backgroundLevel = item.float("bgLevel") ?: 0.25f,
+                    oneSwitchCleanup = item.bool("oneSwitchCleanup") ?: false,
+                    voiceEffect = voiceFx
                 )
             )
         }
@@ -181,7 +318,26 @@ object SharedProjectJsonCodec {
                 durationMs = item.long("durationMs") ?: 3_000L,
                 fontSizeSp = item.int("fontSizeSp") ?: 42,
                 colorHex = item.str("colorHex") ?: "#FFFFFF",
-                position = pos
+                position = pos,
+                plateColorHex = item.str("plateColorHex") ?: "#000000",
+                strokeColorHex = item.str("strokeColorHex") ?: "#000000"
+            )
+        }
+
+        val shapeOverlays = root.arr("shapeOverlays").map { item ->
+            val kind = item.str("kind")
+                ?.let { name -> SharedShapeKind.entries.firstOrNull { it.name == name } }
+                ?: SharedShapeKind.PILL_BADGE
+            SharedShapeOverlay(
+                id = item.str("id") ?: java.util.UUID.randomUUID().toString(),
+                kind = kind,
+                label = item.str("label").orEmpty(),
+                startTimeMs = item.long("startTimeMs") ?: 0L,
+                durationMs = item.long("durationMs") ?: 3_500L,
+                fillStartHex = item.str("fillStartHex") ?: "#FF3B30",
+                fillEndHex = item.str("fillEndHex") ?: "#FF9500",
+                strokeColorHex = item.str("strokeColorHex") ?: "#FFFFFF",
+                opacity = item.float("opacity") ?: 0.92f
             )
         }
 
@@ -200,10 +356,16 @@ object SharedProjectJsonCodec {
             videoClips = videoClips,
             audioClips = audioClips,
             textOverlays = textOverlays,
+            shapeOverlays = shapeOverlays,
             chapterMarkers = markers,
             trackFlags = trackFlags,
             magneticSnapEnabled = root.bool("magneticSnapEnabled") ?: true,
-            muteAllImportedVideos = root.bool("muteAllImportedVideos") ?: false
+            muteAllImportedVideos = root.bool("muteAllImportedVideos") ?: false,
+            brandWatermark = brandWatermark,
+            brandOutro = brandOutro,
+            activeSequenceId = root.str("activeSequenceId") ?: "seq_main_1",
+            localOnlyMode = root.bool("localOnlyMode") ?: true,
+            useProxiesForPreview = root.bool("useProxiesForPreview") ?: true
         )
     }
 

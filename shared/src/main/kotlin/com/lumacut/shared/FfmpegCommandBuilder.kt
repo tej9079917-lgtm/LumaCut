@@ -1,18 +1,18 @@
 package com.lumacut.shared
 
+import java.io.File
 import java.util.Locale
 
 /**
  * Generates real FFmpeg command-line arguments for exporting a [SharedTimelineState]
- * to a standards-compliant H.264/AAC MP4 file on Windows / Desktop JVM.
+ * to a standards-compliant H.264, HEVC (H.265), or AV1 (up to 4K 60fps 10-bit) MP4 file.
  *
- * Supports all 10 Creator Pro features:
- * - Trim, Speed, Scale/Pad, Clip Reverse (reverse / areverse)
- * - Freeze Frame PNG still clips (-loop 1 -t dur)
- * - Audio Fade In / Fade Out (afade) on video & music tracks
- * - Color Grading & Filter Presets (eq + colorbalance)
- * - Timed Text & Title Overlays (drawtext with enable='between(t,...)')
- * - Mute All Imported Videos & Track Solo / Track Mute rules
+ * Supports:
+ * - Trim, Speed, Scale/Pad, Clip Reverse, Flips (hflip / vflip), Freeze Frames
+ * - Enhance 2K (hqdn3d + unsharp), Stabilize (deshake), Chroma Key (chromakey)
+ * - 100+ Visual Effects & Color Grading (eq + colorbalance + filter chains)
+ * - Voice Isolation (voice vs background band-shaping), One-Switch Cleanup (afftdn + loudnorm), Voice FX
+ * - Timed Text Overlays, Custom Brand Watermark Badge (corners / center / tiled), and PNG Logo Overlay
  */
 object FfmpegCommandBuilder {
 
@@ -48,16 +48,26 @@ object FfmpegCommandBuilder {
             args += listOf("-i", audio.filePath)
         }
 
+        // 3. Optional Brand Watermark Logo PNG/JPG input
+        val wm = timeline.brandWatermark
+        val logoPath = wm.logoFilePath?.takeIf { wm.enabled && wm.showLogo && it.isNotBlank() && File(it).exists() }
+        val logoInputIndex = if (logoPath != null) audioInputStartIndex + audibleAudioClips.size else -1
+        if (logoPath != null) {
+            args += listOf("-i", logoPath)
+        }
+
         val hasAudibleVideoAudio = timeline.videoClips.any {
             !it.effectiveMuted(timeline.muteAllImportedVideos, timeline.trackFlags)
         }
         val hasFinalAudio = hasAudibleVideoAudio || audibleAudioClips.isNotEmpty()
+        val use10Bit = config.tenBitColor && config.codec.supports10Bit
+        val targetPixFmt = if (use10Bit) "yuv420p10le" else "yuv420p"
 
         val filterChains = mutableListOf<String>()
         val concatVideoLabels = mutableListOf<String>()
         val concatAudioLabels = mutableListOf<String>()
 
-        // 3. Per-video-clip filters
+        // 4. Per-video-clip filter chains
         timeline.videoClips.forEachIndexed { idx, clip ->
             val trimStartSec = formatSec(clip.trimStartMs)
             val trimEndSec = formatSec(clip.trimEndMs)
@@ -72,18 +82,28 @@ object FfmpegCommandBuilder {
                 } else {
                     append("trim=start=$trimStartSec:end=$trimEndSec,")
                     append("setpts=(PTS-STARTPTS)*$ptsFactor,")
-                    if (clip.isReversed) {
-                        append("reverse,")
-                    }
+                    if (clip.isReversed) append("reverse,")
                 }
                 append("fps=${config.fps},")
+                if (clip.flipHorizontal) append("hflip,")
+                if (clip.flipVertical) append("vflip,")
+                if (clip.enhance.stabilizeEnabled) append("deshake,")
+                if (clip.chromaKey.enabled) {
+                    val keyHex = sanitizeHexColor(clip.chromaKey.keyColorHex)
+                    val sim = formatFloat(clip.chromaKey.similarity.coerceIn(0.05f, 0.7f))
+                    val bld = formatFloat(clip.chromaKey.blend.coerceIn(0.01f, 0.5f))
+                    append("chromakey=$keyHex:$sim:$bld,")
+                }
                 append("scale=${config.width}:${config.height}:force_original_aspect_ratio=decrease,")
                 append("pad=${config.width}:${config.height}:(ow-iw)/2:(oh-ih)/2:black,")
                 val colorChain = buildColorFilterChain(clip.colorGrade)
-                if (colorChain.isNotEmpty()) {
-                    append(colorChain).append(",")
+                if (colorChain.isNotEmpty()) append(colorChain).append(",")
+                val fxFilter = SharedCreativeCatalog.findEffectById(clip.effectId)?.ffmpegFilter.orEmpty()
+                if (fxFilter.isNotBlank()) append(fxFilter).append(",")
+                if (clip.enhance.enhance2KEnabled) {
+                    append("hqdn3d=3:2:4:3,unsharp=5:5:0.85:5:5:0.0,")
                 }
-                append("setsar=1,format=yuv420p")
+                append("setsar=1,format=$targetPixFmt")
                 append(vLabel)
             }
             concatVideoLabels += vLabel
@@ -98,20 +118,16 @@ object FfmpegCommandBuilder {
                     val atempoChain = buildAtempoChain(speed)
                     val vol = formatFloat(clip.volume.coerceIn(0f, 2f))
                     val fadeChain = buildAudioFadeChain(clip.durationMs, clip.fadeInMs, clip.fadeOutMs)
+                    val voiceChain = buildVoiceProcessingChain(clip.voiceIsolation)
                     filterChains += buildString {
                         append("[$idx:a]")
                         append("atrim=start=$trimStartSec:end=$trimEndSec,")
                         append("asetpts=PTS-STARTPTS,")
-                        if (clip.isReversed) {
-                            append("areverse,")
-                        }
-                        if (atempoChain.isNotEmpty()) {
-                            append(atempoChain).append(",")
-                        }
+                        if (clip.isReversed) append("areverse,")
+                        if (atempoChain.isNotEmpty()) append(atempoChain).append(",")
+                        if (voiceChain.isNotEmpty()) append(voiceChain).append(",")
                         append("volume=$vol,")
-                        if (fadeChain.isNotEmpty()) {
-                            append(fadeChain).append(",")
-                        }
+                        if (fadeChain.isNotEmpty()) append(fadeChain).append(",")
                         append("aformat=sample_rates=48000:channel_layouts=stereo")
                         append(aLabel)
                     }
@@ -120,39 +136,84 @@ object FfmpegCommandBuilder {
             }
         }
 
-        // 4. Concatenate V1 video clips
+        // 5. Concatenate V1 video clips
         val nClips = timeline.videoClips.size
-        val baseVideoLabel = if (timeline.textOverlays.isNotEmpty()) "[vbase]" else "[vout]"
+        val hasTextOverlays = timeline.textOverlays.isNotEmpty()
+        val hasWatermarkText = wm.enabled && wm.formattedBadgeText.isNotBlank()
+        val hasPostVideoOps = hasTextOverlays || hasWatermarkText || logoInputIndex >= 0
+
+        var currentVideoLabel = if (hasPostVideoOps) "[vbase]" else "[vout]"
         if (hasFinalAudio) {
             val interleaved = buildString {
                 for (i in 0 until nClips) {
                     append(concatVideoLabels[i]).append(concatAudioLabels[i])
                 }
             }
-            filterChains += "${interleaved}concat=n=$nClips:v=1:a=1${baseVideoLabel}[vbus]"
+            filterChains += "${interleaved}concat=n=$nClips:v=1:a=1${currentVideoLabel}[vbus]"
         } else {
-            filterChains += "${concatVideoLabels.joinToString("")}concat=n=$nClips:v=1:a=0${baseVideoLabel}"
+            filterChains += "${concatVideoLabels.joinToString("")}concat=n=$nClips:v=1:a=0${currentVideoLabel}"
         }
 
-        // 5. Burn timed Text & Title Overlays onto video bus
-        if (timeline.textOverlays.isNotEmpty()) {
-            val drawTextChain = timeline.textOverlays.joinToString(",") { overlay ->
-                val escaped = escapeDrawText(overlay.text)
-                val startSec = formatSec(overlay.startTimeMs)
-                val endSec = formatSec(overlay.endTimeMs)
-                val yExpr = when (overlay.position) {
-                    SharedTextPosition.TOP -> "h*0.10"
-                    SharedTextPosition.CENTER -> "(h-text_h)/2"
-                    SharedTextPosition.LOWER_THIRD -> "h*0.80"
-                }
-                val color = sanitizeHexColor(overlay.colorHex)
-                val scaledFont = ((overlay.fontSizeSp * config.height) / 720).coerceIn(22, 160)
-                "drawtext=text='$escaped':fontsize=$scaledFont:fontcolor=$color:x=(w-text_w)/2:y=$yExpr:box=1:boxcolor=black@0.48:boxborderw=12:enable='between(t,$startSec,$endSec)'"
+        // 6. Burn timed Text Overlays + Brand Watermark Text
+        val drawTextFilters = mutableListOf<String>()
+        timeline.textOverlays.forEach { overlay ->
+            val escaped = escapeDrawText(overlay.text)
+            val startSec = formatSec(overlay.startTimeMs)
+            val endSec = formatSec(overlay.endTimeMs)
+            val yExpr = when (overlay.position) {
+                SharedTextPosition.TOP -> "h*0.10"
+                SharedTextPosition.CENTER -> "(h-text_h)/2"
+                SharedTextPosition.LOWER_THIRD -> "h*0.80"
             }
-            filterChains += "${baseVideoLabel}${drawTextChain}[vout]"
+            val color = sanitizeHexColor(overlay.colorHex)
+            val plateColor = sanitizeHexColor(overlay.plateColorHex)
+            val scaledFont = ((overlay.fontSizeSp * config.height) / 720).coerceIn(22, 160)
+            drawTextFilters += "drawtext=text='$escaped':fontsize=$scaledFont:fontcolor=$color:x=(w-text_w)/2:y=$yExpr:box=1:boxcolor=$plateColor@0.52:boxborderw=12:enable='between(t,$startSec,$endSec)'"
         }
 
-        // 6. Mix independent background music / voiceover tracks with video audio bus
+        if (hasWatermarkText) {
+            val escapedWm = escapeDrawText(wm.formattedBadgeText)
+            val wmSize = ((28 * wm.scale * config.height) / 1080f).toInt().coerceIn(18, 96)
+            val wmAlpha = formatFloat(wm.opacity.coerceIn(0.2f, 1.0f))
+            val boxFlag = if (wm.showPillBackground) ":box=1:boxcolor=black@0.50:boxborderw=10" else ""
+            if (wm.position == SharedWatermarkPosition.TILED) {
+                listOf("w*0.15" to "h*0.20", "w*0.58" to "h*0.48", "w*0.22" to "h*0.76").forEach { (wx, wy) ->
+                    drawTextFilters += "drawtext=text='$escapedWm':fontsize=$wmSize:fontcolor=white@$wmAlpha:x=$wx:y=$wy$boxFlag"
+                }
+            } else {
+                val (wx, wy) = when (wm.position) {
+                    SharedWatermarkPosition.TOP_LEFT -> "w*0.04" to "h*0.05"
+                    SharedWatermarkPosition.TOP_RIGHT -> "w-text_w-w*0.04" to "h*0.05"
+                    SharedWatermarkPosition.BOTTOM_LEFT -> "w*0.04" to "h-text_h-h*0.06"
+                    SharedWatermarkPosition.BOTTOM_RIGHT -> "w-text_w-w*0.04" to "h-text_h-h*0.06"
+                    SharedWatermarkPosition.CENTER, SharedWatermarkPosition.TILED -> "(w-text_w)/2" to "(h-text_h)/2"
+                }
+                drawTextFilters += "drawtext=text='$escapedWm':fontsize=$wmSize:fontcolor=white@$wmAlpha:x=$wx:y=$wy$boxFlag"
+            }
+        }
+
+        if (drawTextFilters.isNotEmpty()) {
+            val nextLabel = if (logoInputIndex >= 0) "[vtxt]" else "[vout]"
+            filterChains += "${currentVideoLabel}${drawTextFilters.joinToString(",")}$nextLabel"
+            currentVideoLabel = nextLabel
+        }
+
+        // 7. Composite Brand Watermark Logo PNG/JPG
+        if (logoInputIndex >= 0) {
+            val logoPx = ((config.height * 0.09f) * wm.scale).toInt().coerceIn(48, 280)
+            val logoAlpha = formatFloat(wm.opacity.coerceIn(0.2f, 1.0f))
+            filterChains += "[$logoInputIndex:v]scale=$logoPx:-1,format=rgba,colorchannelmixer=aa=$logoAlpha[wmlogo]"
+            val (ox, oy) = when (wm.position) {
+                SharedWatermarkPosition.TOP_LEFT -> "W*0.04" to "H*0.12"
+                SharedWatermarkPosition.TOP_RIGHT -> "W-w-W*0.04" to "H*0.12"
+                SharedWatermarkPosition.BOTTOM_LEFT -> "W*0.04" to "H-h-H*0.13"
+                SharedWatermarkPosition.BOTTOM_RIGHT -> "W-w-W*0.04" to "H-h-H*0.13"
+                SharedWatermarkPosition.CENTER, SharedWatermarkPosition.TILED -> "(W-w)/2" to "(H-h)/2-H*0.08"
+            }
+            filterChains += "${currentVideoLabel}[wmlogo]overlay=x=$ox:y=$oy:format=auto,format=$targetPixFmt[vout]"
+        }
+
+        // 8. Mix independent background music / voiceover tracks with video audio bus
         var finalAudioLabel = "[vbus]"
         if (hasFinalAudio && audibleAudioClips.isNotEmpty()) {
             val mixInputs = mutableListOf("[vbus]")
@@ -164,18 +225,16 @@ object FfmpegCommandBuilder {
                 val delayMs = audio.startTimeMs.coerceAtLeast(0L)
                 val vol = formatFloat(audio.volume.coerceIn(0f, 2f))
                 val fadeChain = buildAudioFadeChain(audio.durationMs, audio.fadeInMs, audio.fadeOutMs)
+                val voiceChain = buildVoiceProcessingChain(audio.voiceIsolation)
                 filterChains += buildString {
                     append("[$inputIdx:a]")
                     append("atrim=start=$startSec:end=$endSec,")
                     append("asetpts=PTS-STARTPTS,")
+                    if (voiceChain.isNotEmpty()) append(voiceChain).append(",")
                     append("volume=$vol,")
-                    if (fadeChain.isNotEmpty()) {
-                        append(fadeChain).append(",")
-                    }
+                    if (fadeChain.isNotEmpty()) append(fadeChain).append(",")
                     append("aformat=sample_rates=48000:channel_layouts=stereo")
-                    if (delayMs > 0L) {
-                        append(",adelay=${delayMs}|${delayMs}")
-                    }
+                    if (delayMs > 0L) append(",adelay=${delayMs}|${delayMs}")
                     append(label)
                 }
                 mixInputs += label
@@ -200,16 +259,43 @@ object FfmpegCommandBuilder {
             args += "-an"
         }
 
+        val vCodec = if (config.preferHardwareEncoder) config.codec.ffmpegHwEncoder else config.codec.ffmpegSwEncoder
+        args += listOf("-c:v", vCodec)
+        if (!config.preferHardwareEncoder) {
+            when (config.codec) {
+                SharedExportCodec.H264, SharedExportCodec.HEVC -> {
+                    args += listOf("-preset", "veryfast", "-crf", config.crf.coerceIn(14, 32).toString())
+                }
+                SharedExportCodec.AV1 -> {
+                    args += listOf("-preset", "8", "-crf", config.crf.coerceIn(18, 38).toString())
+                }
+            }
+        }
         args += listOf(
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", config.crf.coerceIn(14, 32).toString(),
-            "-pix_fmt", "yuv420p",
+            "-pix_fmt", targetPixFmt,
             "-movflags", "+faststart",
             config.outputPath
         )
 
         return args
+    }
+
+    fun buildVoiceProcessingChain(voice: SharedVoiceIsolationConfig): String {
+        val parts = mutableListOf<String>()
+        if (voice.oneSwitchCleanup) {
+            parts += "highpass=f=85,afftdn=nf=-24,equalizer=f=3000:width_type=o:width=1.5:g=2.5,loudnorm=I=-16:TP=-1.5:LRA=11"
+        }
+        if (voice.enabled) {
+            val voiceGain = ((voice.voiceLevel - 1f) * 8f).coerceIn(-12f, 10f)
+            val bgCut = ((voice.backgroundLevel - 1f) * 10f).coerceIn(-18f, 6f)
+            parts += "equalizer=f=1800:width_type=o:width=2.0:g=${formatFloat(voiceGain)}"
+            parts += "equalizer=f=120:width_type=o:width=1.5:g=${formatFloat(bgCut)}"
+            parts += "equalizer=f=9000:width_type=o:width=1.5:g=${formatFloat(bgCut)}"
+        }
+        if (voice.voiceEffect.ffmpegFilter.isNotBlank()) {
+            parts += voice.voiceEffect.ffmpegFilter
+        }
+        return parts.joinToString(",")
     }
 
     fun buildColorFilterChain(grade: SharedColorGrade): String {

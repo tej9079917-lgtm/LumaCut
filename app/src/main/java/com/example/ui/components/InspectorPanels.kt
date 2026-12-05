@@ -78,6 +78,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -1155,9 +1156,15 @@ fun AudioMixerInspector(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Offline Cinema SFX Library (Tap play to audition, tap + to drop at playhead)
+            // 25 Offline Cinema & Creator SFX Library (Tap play to audition, tap + to drop at playhead)
+            var selectedSfxCat by remember { mutableStateOf("All") }
+            val sfxCategories = remember { listOf("All", "Transition", "Impact", "UI & Pop", "Cinema", "Comedy") }
+            val filteredSfx = remember(selectedSfxCat) {
+                if (selectedSfxCat == "All") CinemaSfxPreset.entries
+                else CinemaSfxPreset.entries.filter { it.category == selectedSfxCat }
+            }
             Text(
-                text = "Built-in Cinema SFX (Offline)",
+                text = "25 Built-in Offline SFX (100% Local)",
                 style = MaterialTheme.typography.labelSmall,
                 color = CinemaAmber,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
@@ -1166,10 +1173,35 @@ fun AudioMixerInspector(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                sfxCategories.forEach { cat ->
+                    val picked = selectedSfxCat == cat
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (picked) AmberContainer else ActiveRail)
+                            .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(6.dp))
+                            .clickable { selectedSfxCat = cat }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (cat == "All") "All (${CinemaSfxPreset.entries.size})" else cat,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (picked) CinemaAmber else SilverMuted
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CinemaSfxPreset.entries.forEach { sfx ->
+                filteredSfx.forEach { sfx ->
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(9.dp))
@@ -1198,7 +1230,7 @@ fun AudioMixerInspector(
                         }
                         Column {
                             Text(sfx.displayName, style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
-                            Text(sfx.category, style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                            Text("${sfx.category} · ${sfx.durationMs}ms", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
                         }
                         Box(
                             modifier = Modifier
@@ -1359,6 +1391,61 @@ fun TextStyleInspector(
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))
+
+                // 13-Language Multilingual Styled Title Presets (Arabic, Chinese, Hindi, Telugu, Thai + Emoji)
+                Text(
+                    text = "Multilingual Title Presets (13 Languages + Emoji)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    com.lumacut.shared.SharedCreativeCatalog.multilingualTitlePresets.forEach { preset ->
+                        val textArgb = preset.colorHex.removePrefix("#").toLongOrNull(16)?.or(0xFF000000L) ?: 0xFFFFFFFFL
+                        val plateArgb = preset.plateColorHex.removePrefix("#").toLongOrNull(16)?.or(0xDD000000L) ?: 0xDD0F172AL
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(plateArgb).copy(alpha = 0.72f))
+                                .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onUpdate {
+                                        it.copy(
+                                            text = preset.sampleText,
+                                            textColorArgb = textArgb,
+                                            hasBackground = true,
+                                            backgroundColorArgb = plateArgb,
+                                            hasStroke = true
+                                        )
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .testTag("multilingual_title_${preset.languageCode}")
+                        ) {
+                            Text(
+                                text = "${preset.emojiBadge} ${preset.languageName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(textArgb),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = preset.sampleText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ChalkWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
 
                 // One-Tap Text Style Presets + Add-On Packs
                 Row(

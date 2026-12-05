@@ -50,6 +50,7 @@ compose.desktop {
         "java.net.http",
         "java.prefs",
         "jdk.crypto.ec",
+        "jdk.httpserver",
         "jdk.unsupported"
       )
 

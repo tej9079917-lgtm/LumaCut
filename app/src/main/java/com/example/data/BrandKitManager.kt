@@ -12,6 +12,9 @@ enum class WatermarkCorner(val label: String, val offsetX: Float, val offsetY: F
     TOP_RIGHT("Top Right", 0.32f, -0.36f),
     BOTTOM_LEFT("Bottom Left", -0.32f, 0.36f),
     BOTTOM_RIGHT("Bottom Right", 0.32f, 0.36f),
+    YOUTUBE_SAFE("YT 16:9 Safe", 0.34f, 0.34f),
+    IG_REELS_SAFE_TOP("IG 9:16 Top", 0f, -0.30f),
+    IG_REELS_SAFE_LOWER("IG 9:16 Safe", -0.20f, 0.24f),
     CENTER("Center", 0f, 0f)
 }
 

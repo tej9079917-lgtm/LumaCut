@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -408,7 +409,7 @@ fun BrandKitSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 com.lumacut.shared.SharedWatermarkPlatform.entries.forEach { platform ->
@@ -511,7 +512,7 @@ fun BrandKitSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 WatermarkCorner.entries.forEach { corner ->
@@ -555,7 +556,7 @@ fun BrandKitSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .androidx.compose.foundation.horizontalScroll(rememberScrollState()),
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 com.lumacut.shared.SharedOutroTemplate.entries.forEach { tpl ->

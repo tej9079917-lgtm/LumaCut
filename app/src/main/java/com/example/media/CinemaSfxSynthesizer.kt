@@ -10,20 +10,40 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.tanh
 
+import com.lumacut.shared.SharedSfxSynthesizer
+
 enum class CinemaSfxPreset(
     val displayName: String,
     val category: String,
     val durationMs: Long,
-    val accentHex: Long
+    val accentHex: Long,
+    val sharedBacking: SharedSfxSynthesizer.SfxPreset? = null
 ) {
     WHOOSH("Air Whoosh", "Transition", 850L, 0xFF38BDF8),
-    RISER("Cinema Riser", "Tension", 2200L, 0xFFF59E0B),
+    RISER("Cinema Riser", "Cinema", 2200L, 0xFFF59E0B),
     BASS_DROP("Sub Impact", "Impact", 1200L, 0xFFF43F5E),
-    SHUTTER("Camera Snap", "Foley", 320L, 0xFFA855F7),
-    GLITCH_ZAP("Glitch Zap", "FX", 620L, 0xFF22D3EE),
-    UI_POP("Crisp Pop", "UI", 260L, 0xFF10B981),
-    TAPE_STOP("Tape Stop", "FX", 1100L, 0xFFFB923C),
-    CINEMA_HIT("Trailer Hit", "Impact", 1500L, 0xFFEF4444)
+    SHUTTER("Camera Snap", "UI & Pop", 320L, 0xFFA855F7),
+    GLITCH_ZAP("Glitch Zap", "Transition", 620L, 0xFF22D3EE),
+    UI_POP("Crisp Pop", "UI & Pop", 260L, 0xFF10B981),
+    TAPE_STOP("Tape Stop", "Transition", 1100L, 0xFFFB923C),
+    CINEMA_HIT("Trailer Hit", "Impact", 1500L, 0xFFEF4444),
+    WHIP_PAN("Whip Pan Swish", "Transition", 380L, 0xFF38BDF8, SharedSfxSynthesizer.SfxPreset.WHIP_PAN),
+    TAPE_REWIND("Tape Rewind", "Transition", 700L, 0xFFFB923C, SharedSfxSynthesizer.SfxPreset.TAPE_REWIND),
+    AIR_SWEEP("Airy Sweep", "Transition", 800L, 0xFF22D3EE, SharedSfxSynthesizer.SfxPreset.AIR_SWEEP),
+    PUNCH_HIT("Action Punch", "Impact", 320L, 0xFFEF4444, SharedSfxSynthesizer.SfxPreset.PUNCH_HIT),
+    METAL_CLANG("Metal Impact", "Impact", 750L, 0xFF94A3B8, SharedSfxSynthesizer.SfxPreset.METAL_CLANG),
+    SLAM_THUD("Heavy Slam", "Impact", 500L, 0xFFF43F5E, SharedSfxSynthesizer.SfxPreset.SLAM_THUD),
+    SUBSCRIBE_DING("Subscribe Ding", "UI & Pop", 900L, 0xFFFF0033, SharedSfxSynthesizer.SfxPreset.SUBSCRIBE_DING),
+    MOUSE_CLICK("Crisp Click", "UI & Pop", 140L, 0xFF10B981, SharedSfxSynthesizer.SfxPreset.MOUSE_CLICK),
+    SPARKLE_CHIME("Sparkle Chime", "UI & Pop", 650L, 0xFFFBBF24, SharedSfxSynthesizer.SfxPreset.NOTIFICATION_CHIME),
+    BRAAM_HORN("Trailer Braam", "Cinema", 1600L, 0xFFF59E0B, SharedSfxSynthesizer.SfxPreset.BRAAM_HORN),
+    HEARTBEAT("Double Heartbeat", "Cinema", 1100L, 0xFFEF4444, SharedSfxSynthesizer.SfxPreset.HEARTBEAT_PULSE),
+    LASER_BEAM("Sci-Fi Laser", "Cinema", 500L, 0xFF22D3EE, SharedSfxSynthesizer.SfxPreset.LASER_BEAM),
+    DREAM_SHIMMER("Dream Shimmer", "Cinema", 1300L, 0xFFA855F7, SharedSfxSynthesizer.SfxPreset.DREAM_SHIMMER),
+    CARTOON_BOING("Cartoon Boing", "Comedy", 650L, 0xFFF472B6, SharedSfxSynthesizer.SfxPreset.CARTOON_BOING),
+    SLIDE_WHISTLE("Slide Whistle", "Comedy", 600L, 0xFF34D399, SharedSfxSynthesizer.SfxPreset.SLIDE_WHISTLE_UP),
+    VINYL_SCRATCH("Record Scratch", "Comedy", 480L, 0xFFFB923C, SharedSfxSynthesizer.SfxPreset.RECORD_SCRATCH),
+    LEVEL_UP_BLING("Level-Up Bling", "Comedy", 850L, 0xFFC8FF00, SharedSfxSynthesizer.SfxPreset.SUCCESS_FANFARE)
 }
 
 /**
@@ -36,6 +56,9 @@ object CinemaSfxSynthesizer {
     const val BITS_PER_SAMPLE = 16
 
     fun generateWavBytes(preset: CinemaSfxPreset): ByteArray {
+        preset.sharedBacking?.let { backing ->
+            return SharedSfxSynthesizer.synthesizeWavBytes(backing, SAMPLE_RATE)
+        }
         val numFrames = ((SAMPLE_RATE.toLong() * preset.durationMs) / 1000L).toInt().coerceAtLeast(1000)
         val samplesL = FloatArray(numFrames)
         val samplesR = FloatArray(numFrames)
@@ -139,6 +162,10 @@ object CinemaSfxSynthesizer {
                     val sig = tanh((sub + metallic + tail).toDouble() * 1.2).toFloat() * env * 0.92f
                     outL = sig
                     outR = sig * 0.97f
+                }
+                else -> {
+                    outL = 0f
+                    outR = 0f
                 }
             }
 

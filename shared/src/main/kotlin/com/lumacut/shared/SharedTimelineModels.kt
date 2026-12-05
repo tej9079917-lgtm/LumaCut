@@ -59,9 +59,194 @@ data class SharedTextOverlay(
     val durationMs: Long = 3_000L,
     val fontSizeSp: Int = 42,
     val colorHex: String = "#FFFFFF",
-    val position: SharedTextPosition = SharedTextPosition.LOWER_THIRD
+    val position: SharedTextPosition = SharedTextPosition.LOWER_THIRD,
+    val plateColorHex: String = "#000000",
+    val strokeColorHex: String = "#000000",
+    val inAnimationId: String? = null,
+    val outAnimationId: String? = null,
+    val loopAnimationId: String? = null
 ) {
     val endTimeMs: Long get() = startTimeMs.coerceAtLeast(0L) + durationMs.coerceAtLeast(250L)
+}
+
+enum class SharedShapeKind(val label: String) {
+    RECTANGLE("Rectangle"),
+    CIRCLE("Circle"),
+    STAR("Star"),
+    ARROW("Arrow"),
+    PILL_BADGE("Pill Badge"),
+    CALLOUT("Callout")
+}
+
+data class SharedShapeOverlay(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: SharedShapeKind = SharedShapeKind.PILL_BADGE,
+    val label: String = "",
+    val startTimeMs: Long = 0L,
+    val durationMs: Long = 3_500L,
+    val fillStartHex: String = "#FF3B30",
+    val fillEndHex: String = "#FF9500",
+    val strokeColorHex: String = "#FFFFFF",
+    val opacity: Float = 0.92f,
+    val centerXNorm: Float = 0.5f,
+    val centerYNorm: Float = 0.5f,
+    val scale: Float = 1.0f
+) {
+    val endTimeMs: Long get() = startTimeMs.coerceAtLeast(0L) + durationMs.coerceAtLeast(250L)
+}
+
+enum class SharedWatermarkPlatform(
+    val label: String,
+    val badgePrefix: String,
+    val placeholderText: String,
+    val defaultAccentHex: String
+) {
+    YOUTUBE("YouTube", "YT", "@MyChannel", "#FF0033"),
+    INSTAGRAM("Instagram", "IG", "@my.insta", "#E1306C"),
+    CHANNEL("Channel", "CH", "My Channel", "#38BDF8"),
+    PAGE("Page", "PG", "My Page", "#A855F7"),
+    CUSTOM("Custom", "WM", "Custom Watermark", "#C8FF00")
+}
+
+enum class SharedWatermarkPosition(val label: String) {
+    TOP_LEFT("Top Left"),
+    TOP_RIGHT("Top Right"),
+    BOTTOM_LEFT("Bottom Left"),
+    BOTTOM_RIGHT("Bottom Right"),
+    CENTER("Center"),
+    TILED("Tiled")
+}
+
+data class SharedBrandWatermark(
+    val enabled: Boolean = false,
+    val platform: SharedWatermarkPlatform = SharedWatermarkPlatform.YOUTUBE,
+    val customText: String = "",
+    val logoFilePath: String? = null,
+    val showLogo: Boolean = true,
+    val position: SharedWatermarkPosition = SharedWatermarkPosition.BOTTOM_RIGHT,
+    val opacity: Float = 0.80f,
+    val scale: Float = 1.0f,
+    val accentHex: String = "#FF0033",
+    val showPillBackground: Boolean = true
+) {
+    val formattedBadgeText: String
+        get() {
+            val clean = customText.trim()
+            if (clean.isEmpty()) return ""
+            return when (platform) {
+                SharedWatermarkPlatform.INSTAGRAM -> if (clean.startsWith("@")) "IG  $clean" else "IG  @$clean"
+                SharedWatermarkPlatform.YOUTUBE -> "YT  $clean"
+                SharedWatermarkPlatform.CHANNEL -> clean
+                SharedWatermarkPlatform.PAGE -> clean
+                SharedWatermarkPlatform.CUSTOM -> clean
+            }
+        }
+}
+
+enum class SharedOutroTemplate(
+    val label: String,
+    val subtitle: String,
+    val defaultCta: String,
+    val defaultAccentHex: String
+) {
+    YOUTUBE_SUBSCRIBE("YouTube Subscribe", "Logo + Channel + Bell CTA + End Cards", "SUBSCRIBE & HIT THE BELL", "#FF0033"),
+    INSTAGRAM_REELS("Instagram Reels", "Creator Handle + Follow CTA + Vertical Glow", "FOLLOW FOR MORE REELS", "#E1306C"),
+    CINEMA_CREDITS("Cinema Credits", "Director & Editor Credit Roll + Studio Mark", "THANKS FOR WATCHING", "#F59E0B"),
+    CREATOR_MINIMAL("Creator Minimal", "Clean Studio Logo + Social Handles", "LIKE • COMMENT • SHARE", "#C8FF00"),
+    NEON_GAMING("Neon Gaming", "High-Energy RGB Frame + Subscribe Callout", "DROP A SUB & GG!", "#38BDF8")
+}
+
+data class SharedBrandOutroConfig(
+    val template: SharedOutroTemplate = SharedOutroTemplate.YOUTUBE_SUBSCRIBE,
+    val channelName: String = "My Studio",
+    val editorName: String = "Edited by Creator",
+    val instagramHandle: String = "@mystudio.reels",
+    val youtubeHandle: String = "@MyStudio",
+    val ctaText: String = "SUBSCRIBE & WATCH NEXT",
+    val logoFilePath: String? = null,
+    val accentHex: String = "#FF0033",
+    val durationMs: Long = 4_000L
+)
+
+enum class SharedExportCodec(
+    val label: String,
+    val ffmpegSwEncoder: String,
+    val ffmpegHwEncoder: String,
+    val supports10Bit: Boolean
+) {
+    H264("H.264 / AVC", "libx264", "h264_nvenc", false),
+    HEVC("H.265 / HEVC", "libx265", "hevc_nvenc", true),
+    AV1("AV1 (10-bit)", "libsvtav1", "av1_nvenc", true)
+}
+
+data class SharedChromaKeyConfig(
+    val enabled: Boolean = false,
+    val keyColorHex: String = "#00FF00",
+    val similarity: Float = 0.24f,
+    val blend: Float = 0.08f,
+    val autoPersonCutout: Boolean = false
+)
+
+enum class SharedMaskKind(val label: String) {
+    RECTANGLE("Rectangle"),
+    ELLIPSE("Circle/Oval"),
+    LINEAR_SPLIT("Split"),
+    HEART("Heart"),
+    STAR("Star")
+}
+
+data class SharedMaskLayer(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: SharedMaskKind = SharedMaskKind.ELLIPSE,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val widthNorm: Float = 0.6f,
+    val heightNorm: Float = 0.6f,
+    val feather: Float = 0.10f,
+    val inverted: Boolean = false
+)
+
+data class SharedVideoEnhanceConfig(
+    val enhance2KEnabled: Boolean = false,
+    val denoiseStrength: Float = 0.35f,
+    val sharpenStrength: Float = 0.45f,
+    val stabilizeEnabled: Boolean = false
+)
+
+enum class SharedVoiceEffectPreset(
+    val label: String,
+    val ffmpegFilter: String
+) {
+    NONE("Natural", ""),
+    CHIPMUNK("Chipmunk", "asetrate=48000*1.45,aresample=48000,atempo=0.69"),
+    ROBOT("Robot", "afftfilt=real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75"),
+    TELEPHONE("Telephone", "highpass=f=300,lowpass=f=3200,acompressor"),
+    DEEP_BASS("Deep Bass", "asetrate=48000*0.76,aresample=48000,atempo=1.31"),
+    ECHO_HALL("Echo Hall", "aecho=0.8:0.88:60:0.4"),
+    RADIO("Vintage Radio", "highpass=f=450,lowpass=f=2600,acrusher=bits=8:mode=log:aa=1"),
+    STUDIO("Studio Warm", "equalizer=f=120:width_type=o:width=1.5:g=3,equalizer=f=3200:width_type=o:width=1.5:g=2.5,acompressor")
+}
+
+data class SharedVoiceIsolationConfig(
+    val enabled: Boolean = false,
+    val voiceLevel: Float = 1.25f,
+    val backgroundLevel: Float = 0.25f,
+    val oneSwitchCleanup: Boolean = false,
+    val voiceEffect: SharedVoiceEffectPreset = SharedVoiceEffectPreset.NONE
+)
+
+enum class SharedSpeedCurvePreset(
+    val label: String,
+    val effectiveMultiplier: Float,
+    val controlPoints: List<Float>
+) {
+    CONSTANT("Constant", 1.0f, listOf(1f, 1f, 1f, 1f, 1f)),
+    MONTAGE("Montage", 1.35f, listOf(2.4f, 0.7f, 0.7f, 1.8f, 2.2f)),
+    HERO_TIME("Hero Time", 0.85f, listOf(2.0f, 1.4f, 0.4f, 1.5f, 2.2f)),
+    BULLET("Bullet", 1.15f, listOf(2.5f, 2.2f, 0.5f, 0.5f, 1.6f)),
+    JUMP_CUT("Jump Cut", 1.50f, listOf(1.0f, 2.6f, 0.6f, 2.6f, 1.0f)),
+    FLASH_IN("Flash In", 1.25f, listOf(2.8f, 1.8f, 1.1f, 1.0f, 1.0f)),
+    FLASH_OUT("Flash Out", 1.25f, listOf(1.0f, 1.0f, 1.1f, 1.8f, 2.8f))
 }
 
 data class SharedChapterMarker(
@@ -104,7 +289,24 @@ data class SharedVideoClip(
     val isFreezeFrame: Boolean = false,
     val fadeInMs: Long = 0L,
     val fadeOutMs: Long = 0L,
-    val colorGrade: SharedColorGrade = SharedColorGrade()
+    val colorGrade: SharedColorGrade = SharedColorGrade(),
+    val effectId: String? = null,
+    val transitionInId: String? = null,
+    val transitionDurationMs: Long = 500L,
+    val inAnimationId: String? = null,
+    val outAnimationId: String? = null,
+    val loopAnimationId: String? = null,
+    val speedCurve: SharedSpeedCurvePreset = SharedSpeedCurvePreset.CONSTANT,
+    val chromaKey: SharedChromaKeyConfig = SharedChromaKeyConfig(),
+    val masks: List<SharedMaskLayer> = emptyList(),
+    val enhance: SharedVideoEnhanceConfig = SharedVideoEnhanceConfig(),
+    val voiceIsolation: SharedVoiceIsolationConfig = SharedVoiceIsolationConfig(),
+    val proxyFilePath: String? = null,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val rotationDeg: Float = 0f,
+    val scale: Float = 1f,
+    val opacity: Float = 1f
 ) {
     val safeSpeed: Float get() = speed.coerceIn(0.25f, 4f)
 
@@ -139,7 +341,8 @@ data class SharedAudioClip(
     val volume: Float = 1f,
     val isMuted: Boolean = false,
     val fadeInMs: Long = 0L,
-    val fadeOutMs: Long = 0L
+    val fadeOutMs: Long = 0L,
+    val voiceIsolation: SharedVoiceIsolationConfig = SharedVoiceIsolationConfig()
 ) {
     val durationMs: Long
         get() = (trimEndMs.coerceAtMost(sourceDurationMs) - trimStartMs.coerceAtLeast(0L))
@@ -163,16 +366,33 @@ data class SharedClipRange(
     val endMs: Long
 )
 
+data class SharedTimelineSequence(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String = "Timeline 1",
+    val videoClips: List<SharedVideoClip> = emptyList(),
+    val audioClips: List<SharedAudioClip> = emptyList(),
+    val textOverlays: List<SharedTextOverlay> = emptyList(),
+    val shapeOverlays: List<SharedShapeOverlay> = emptyList(),
+    val chapterMarkers: List<SharedChapterMarker> = emptyList()
+)
+
 data class SharedTimelineState(
     val projectTitle: String = "Untitled LumaCut Project",
     val aspectRatio: SharedAspectRatio = SharedAspectRatio.RATIO_16_9,
     val videoClips: List<SharedVideoClip> = emptyList(),
     val audioClips: List<SharedAudioClip> = emptyList(),
     val textOverlays: List<SharedTextOverlay> = emptyList(),
+    val shapeOverlays: List<SharedShapeOverlay> = emptyList(),
     val chapterMarkers: List<SharedChapterMarker> = emptyList(),
     val trackFlags: SharedTrackFlags = SharedTrackFlags(),
     val magneticSnapEnabled: Boolean = true,
-    val muteAllImportedVideos: Boolean = false
+    val muteAllImportedVideos: Boolean = false,
+    val brandWatermark: SharedBrandWatermark = SharedBrandWatermark(),
+    val brandOutro: SharedBrandOutroConfig = SharedBrandOutroConfig(),
+    val sequences: List<SharedTimelineSequence> = emptyList(),
+    val activeSequenceId: String = "seq_main_1",
+    val localOnlyMode: Boolean = true,
+    val useProxiesForPreview: Boolean = true
 ) {
     fun videoClipRanges(): List<SharedClipRange> {
         var cursor = 0L
@@ -194,6 +414,9 @@ data class SharedTimelineState(
     fun activeTextOverlaysAt(timelineMs: Long): List<SharedTextOverlay> =
         textOverlays.filter { timelineMs in it.startTimeMs..it.endTimeMs }
 
+    fun activeShapeOverlaysAt(timelineMs: Long): List<SharedShapeOverlay> =
+        shapeOverlays.filter { timelineMs in it.startTimeMs..it.endTimeMs }
+
     fun allSnapBoundariesMs(): List<Long> = buildList {
         videoClipRanges().forEach {
             add(it.startMs)
@@ -204,6 +427,10 @@ data class SharedTimelineState(
             add(it.endTimeMs)
         }
         textOverlays.forEach {
+            add(it.startTimeMs)
+            add(it.endTimeMs)
+        }
+        shapeOverlays.forEach {
             add(it.startTimeMs)
             add(it.endTimeMs)
         }
@@ -227,7 +454,8 @@ data class SharedTimelineState(
         get() = maxOf(
             videoDurationMs,
             audioClips.maxOfOrNull { it.endTimeMs } ?: 0L,
-            textOverlays.maxOfOrNull { it.endTimeMs } ?: 0L
+            textOverlays.maxOfOrNull { it.endTimeMs } ?: 0L,
+            shapeOverlays.maxOfOrNull { it.endTimeMs } ?: 0L
         )
 }
 
@@ -237,7 +465,10 @@ data class SharedExportConfig(
     val height: Int = 1080,
     val fps: Int = 30,
     val crf: Int = 20,
-    val audioBitrateKbps: Int = 192
+    val audioBitrateKbps: Int = 192,
+    val codec: SharedExportCodec = SharedExportCodec.H264,
+    val tenBitColor: Boolean = false,
+    val preferHardwareEncoder: Boolean = false
 )
 
 fun formatSharedTimecode(ms: Long): String {

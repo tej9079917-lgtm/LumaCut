@@ -18,9 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.MovieCreation
 import androidx.compose.material3.Button
@@ -94,7 +94,7 @@ fun BrandAndOutroDesktopPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Icon(Icons.Default.BrandingWatermark, contentDescription = null, tint = ElectricLime, modifier = Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Filled.BrandingWatermark, contentDescription = null, tint = ElectricLime, modifier = Modifier.size(16.dp))
                     Text("Custom Watermark & Logo", style = MaterialTheme.typography.titleSmall, color = ChalkWhite, fontWeight = FontWeight.Bold)
                 }
                 Switch(

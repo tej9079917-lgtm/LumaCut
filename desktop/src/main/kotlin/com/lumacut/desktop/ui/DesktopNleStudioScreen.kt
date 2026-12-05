@@ -55,6 +55,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -642,13 +644,11 @@ private fun DesktopPreviewCard(
                         com.lumacut.shared.SharedWatermarkPosition.TILED -> Alignment.Center
                     }
                     val accent = parseDesktopHex(wm.accentHex, ElectricLime)
-                    val logoBitmap = remember(wm.logoFilePath) {
+                    val logoBitmap: ImageBitmap? = remember(wm.logoFilePath) {
                         wm.logoFilePath?.takeIf { it.isNotBlank() }?.let { path ->
                             runCatching {
                                 val bytes = File(path).readBytes()
-                                org.jetbrains.skia.Image.makeFromEncoded(bytes).let {
-                                    androidx.compose.ui.graphics.toComposeImageBitmap(it)
-                                }
+                                org.jetbrains.skia.Image.makeFromEncoded(bytes).toComposeImageBitmap()
                             }.getOrNull()
                         }
                     }
