@@ -18,6 +18,9 @@ import com.lumacut.shared.SharedExportConfig
 import com.lumacut.shared.SharedExportPreset
 import com.lumacut.shared.SharedExportPresets
 import com.lumacut.shared.SharedHistoryEntry
+import com.lumacut.shared.SharedEasingCurve
+import com.lumacut.shared.SharedKeyframeEvaluator
+import com.lumacut.shared.SharedKeyframeProperty
 import com.lumacut.shared.SharedMediaAsset
 import com.lumacut.shared.SharedMediaKind
 import com.lumacut.shared.SharedProjectJsonCodec
@@ -26,6 +29,7 @@ import com.lumacut.shared.SharedTextPosition
 import com.lumacut.shared.SharedTimelineOps
 import com.lumacut.shared.SharedTimelineState
 import com.lumacut.shared.SharedTrackKind
+import com.lumacut.shared.SharedTransformKeyframe
 import com.lumacut.shared.SharedVideoClip
 import com.lumacut.shared.TimelineZoomState
 import kotlinx.coroutines.CoroutineScope
@@ -151,6 +155,10 @@ data class DesktopEditorUiState(
     val isImporting: Boolean = false,
     val isRecordingMic: Boolean = false,
     val isGeneratingProxy: Boolean = false,
+    val proxyGeneratingPaths: Set<String> = emptySet(),
+    val showKeyframeDrawer: Boolean = false,
+    val selectedKeyframeProperty: SharedKeyframeProperty = SharedKeyframeProperty.SCALE,
+    val selectedKeyframeId: String? = null,
     val softwareFallbackActive: Boolean = false,
     val mcpServerRunning: Boolean = false,
     val mcpServerPort: Int = 47890,
@@ -795,8 +803,57 @@ class DesktopEditorController(
                     )
                 }
                 generateThumbnailsForBinAssets(assets)
+                autoGenerateProxiesForHighResAssets(assets)
             } else {
                 _uiState.update { it.copy(isImporting = false, statusBanner = null) }
+            }
+        }
+    }
+
+    /**
+     * Automatically builds lightweight 720p H.264 proxies in the background whenever 4K / high-res
+     * videos (>= 2560x1440) are imported so playback and scrubbing stay smooth without laptop lag.
+     */
+    private fun autoGenerateProxiesForHighResAssets(assets: List<SharedMediaAsset>) {
+        val highRes = assets.filter { it.isHighRes4K && it.proxyFilePath.isNullOrBlank() }
+        if (highRes.isEmpty()) return
+        scope.launch {
+            for (asset in highRes) {
+                val srcFile = File(asset.filePath)
+                if (!srcFile.exists()) continue
+                _uiState.update { cur ->
+                    cur.copy(
+                        isGeneratingProxy = true,
+                        proxyGeneratingPaths = cur.proxyGeneratingPaths + asset.filePath,
+                        statusBanner = "Auto-generating 720p proxy for 4K '${asset.displayName}'..."
+                    )
+                }
+                val proxyFile = mediaEngine.generateProxy720p(srcFile)
+                if (proxyFile != null) {
+                    val updated = SharedTimelineOps.assignProxyForSourcePath(
+                        state = commandStack.currentState,
+                        sourceFilePath = asset.filePath,
+                        proxyFilePath = proxyFile.absolutePath
+                    )
+                    commandStack.reset(updated)
+                    _uiState.update { cur ->
+                        cur.copy(
+                            timeline = updated,
+                            proxyGeneratingPaths = cur.proxyGeneratingPaths - asset.filePath,
+                            isGeneratingProxy = (cur.proxyGeneratingPaths - asset.filePath).isNotEmpty(),
+                            statusBanner = "720p proxy ready for '${asset.displayName}' (4K preserved for export)"
+                        )
+                    }
+                    refreshPreviewFrame()
+                } else {
+                    _uiState.update { cur ->
+                        val nextPaths = cur.proxyGeneratingPaths - asset.filePath
+                        cur.copy(
+                            proxyGeneratingPaths = nextPaths,
+                            isGeneratingProxy = nextPaths.isNotEmpty()
+                        )
+                    }
+                }
             }
         }
     }
@@ -872,6 +929,7 @@ class DesktopEditorController(
 
         val safeTrack = trackIndex.coerceIn(0, 7)
         val isOverlay = safeTrack > 0
+        val defaultScale = if (isOverlay && state.timeline.baseVideoClips().isNotEmpty()) 0.52f else 1.0f
         val clip = SharedVideoClip(
             filePath = asset.filePath,
             displayName = asset.displayName,
@@ -882,9 +940,12 @@ class DesktopEditorController(
             width = asset.width.coerceAtLeast(320),
             height = asset.height.coerceAtLeast(180),
             isFreezeFrame = asset.kind == SharedMediaKind.IMAGE,
+            proxyFilePath = asset.proxyFilePath,
             trackIndex = safeTrack,
             timelineStartMs = if (isOverlay) state.playheadMs else 0L,
-            scale = if (isOverlay) 0.52f else 1f,
+            scale = defaultScale,
+            offsetXNorm = 0.5f,
+            offsetYNorm = 0.5f,
             opacity = 1f
         )
         commit("Add '${asset.displayName}' to V${safeTrack + 1}") {
@@ -895,7 +956,7 @@ class DesktopEditorController(
                 selection = DesktopSelection.Video(clip.id),
                 activeInspector = DesktopInspectorTab.CLIP,
                 statusBanner = if (isOverlay) {
-                    "Placed '${asset.displayName}' on overlay layer V${safeTrack + 1}"
+                    "Placed '${asset.displayName}' centered on layer V${safeTrack + 1}"
                 } else {
                     "Appended '${asset.displayName}' to main track V1"
                 }
@@ -953,13 +1014,16 @@ class DesktopEditorController(
         scale: Float? = null,
         offsetXNorm: Float? = null,
         offsetYNorm: Float? = null,
-        opacity: Float? = null
+        opacity: Float? = null,
+        rotationDeg: Float? = null
     ) {
-        val target = _uiState.value.selectedVideoClip
-            ?: _uiState.value.timeline.videoClipAt(_uiState.value.playheadMs)?.clip
+        val snap = _uiState.value
+        val target = snap.selectedVideoClip
+            ?: snap.timeline.videoClipAt(snap.playheadMs)?.clip
+            ?: snap.timeline.overlayVideoClipsAt(snap.playheadMs).lastOrNull()?.clip
             ?: return
         commit("Update Video Layer Transform") {
-            SharedTimelineOps.updateVideoLayerTransform(
+            val nextState = SharedTimelineOps.updateVideoLayerTransform(
                 state = it,
                 clipId = target.id,
                 trackIndex = trackIndex,
@@ -967,10 +1031,99 @@ class DesktopEditorController(
                 scale = scale,
                 offsetXNorm = offsetXNorm,
                 offsetYNorm = offsetYNorm,
-                opacity = opacity
+                opacity = opacity,
+                rotationDeg = rotationDeg
             )
+            // If clip already has keyframes, auto-update keyframe at playhead so animation reflects the edit immediately
+            val updatedClip = nextState.videoClips.firstOrNull { c -> c.id == target.id }
+            if (updatedClip != null && updatedClip.keyframes.isNotEmpty()) {
+                val range = nextState.allVideoClipRanges().firstOrNull { r -> r.clip.id == target.id }
+                val localMs = if (range != null) (snap.playheadMs - range.startMs).coerceIn(0L, updatedClip.durationMs) else 0L
+                val eval = SharedKeyframeEvaluator.evaluate(updatedClip, localMs)
+                val existingAtTime = updatedClip.keyframes.firstOrNull { k -> kotlin.math.abs(k.timeOffsetMs - localMs) <= 60L }
+                val kf = SharedTransformKeyframe(
+                    id = existingAtTime?.id ?: java.util.UUID.randomUUID().toString(),
+                    timeOffsetMs = localMs,
+                    scale = scale ?: eval.scale,
+                    opacity = opacity ?: eval.opacity,
+                    rotationDeg = rotationDeg ?: eval.rotationDeg,
+                    offsetXNorm = offsetXNorm ?: eval.offsetXNorm,
+                    offsetYNorm = offsetYNorm ?: eval.offsetYNorm,
+                    easing = existingAtTime?.easing ?: SharedEasingCurve.EASE_IN_OUT
+                )
+                SharedTimelineOps.upsertVideoKeyframe(nextState, target.id, kf)
+            } else {
+                nextState
+            }
         }
         refreshPreviewFrame()
+    }
+
+    fun toggleKeyframeDrawer() {
+        _uiState.update { it.copy(showKeyframeDrawer = !it.showKeyframeDrawer) }
+    }
+
+    fun selectKeyframeProperty(property: SharedKeyframeProperty) {
+        _uiState.update { it.copy(selectedKeyframeProperty = property) }
+    }
+
+    fun selectKeyframe(keyframeId: String?) {
+        _uiState.update { it.copy(selectedKeyframeId = keyframeId) }
+    }
+
+    fun addOrUpdateKeyframeAtPlayhead(easing: SharedEasingCurve = SharedEasingCurve.EASE_IN_OUT) {
+        val snap = _uiState.value
+        val targetRange = snap.selectedVideoClip?.let { sel ->
+            snap.timeline.allVideoClipRanges().firstOrNull { it.clip.id == sel.id }
+        } ?: snap.timeline.videoClipAt(snap.playheadMs)
+            ?: snap.timeline.overlayVideoClipsAt(snap.playheadMs).lastOrNull()
+            ?: return
+        val clip = targetRange.clip
+        val localMs = (snap.playheadMs - targetRange.startMs).coerceIn(0L, clip.durationMs)
+        val eval = SharedKeyframeEvaluator.evaluate(clip, localMs)
+        val kf = SharedTransformKeyframe(
+            timeOffsetMs = localMs,
+            scale = eval.scale,
+            opacity = eval.opacity,
+            rotationDeg = eval.rotationDeg,
+            offsetXNorm = eval.offsetXNorm,
+            offsetYNorm = eval.offsetYNorm,
+            easing = easing
+        )
+        commit("Add Keyframe at ${com.lumacut.shared.formatSharedTimecode(localMs)}") {
+            SharedTimelineOps.upsertVideoKeyframe(it, clip.id, kf)
+        }
+        val persisted = _uiState.value.timeline.videoClips.firstOrNull { it.id == clip.id }
+            ?.keyframes?.minByOrNull { kotlin.math.abs(it.timeOffsetMs - localMs) }
+        _uiState.update {
+            it.copy(
+                selection = DesktopSelection.Video(clip.id),
+                selectedKeyframeId = persisted?.id ?: kf.id,
+                showKeyframeDrawer = true,
+                statusBanner = "Keyframe added at ${com.lumacut.shared.formatSharedTimecode(localMs)} (${easing.label})"
+            )
+        }
+    }
+
+    fun deleteKeyframe(clipId: String, keyframeId: String) {
+        commit("Delete Keyframe") { SharedTimelineOps.deleteVideoKeyframe(it, clipId, keyframeId) }
+        _uiState.update {
+            it.copy(
+                selectedKeyframeId = if (it.selectedKeyframeId == keyframeId) null else it.selectedKeyframeId,
+                statusBanner = "Deleted keyframe"
+            )
+        }
+    }
+
+    fun moveKeyframe(clipId: String, keyframeId: String, newLocalMs: Long) {
+        commit("Move Keyframe") { SharedTimelineOps.moveVideoKeyframe(it, clipId, keyframeId, newLocalMs) }
+    }
+
+    fun setKeyframeEasing(clipId: String, keyframeId: String, easing: SharedEasingCurve) {
+        commit("Keyframe Curve: ${easing.label}") {
+            SharedTimelineOps.updateVideoKeyframeEasing(it, clipId, keyframeId, easing)
+        }
+        _uiState.update { it.copy(statusBanner = "Easing curve set to ${easing.label}") }
     }
 
     fun moveSelectedAudioToTrack(trackIndex: Int) {
@@ -1392,8 +1545,8 @@ class DesktopEditorController(
     }
 
     /**
-     * Streams continuous real-time frames using ONE persistent FFmpeg pipe per V1 clip
-     * (zero per-frame process spawning!), eliminating Windows laptop freezes and restarts.
+     * Streams continuous real-time frames using ONE persistent FFmpeg pipe per active clip
+     * (supports V1 base clips AND V2+ overlay-only clips seamlessly, using 720p proxies when ready).
      */
     private suspend fun streamForwardPlayback(initialPlayheadMs: Long) {
         var cursorMs = initialPlayheadMs
@@ -1410,57 +1563,75 @@ class DesktopEditorController(
             }
 
             val baseRange = snap.timeline.videoClipAt(cursorMs)
-            if (baseRange == null) {
-                // No V1 clip at cursor (e.g. audio-only or V2 overlay beyond V1 end)
-                val stepMs = 50L
+            val activeOverlays = snap.timeline.overlayVideoClipsAt(cursorMs)
+            val primaryOverlay = if (baseRange == null) activeOverlays.lastOrNull() else null
+            val activeStreamRange = baseRange ?: primaryOverlay
+
+            if (activeStreamRange == null) {
+                // Gap / audio-only segment
+                val stepMs = 40L
                 delay(stepMs)
                 cursorMs = (cursorMs + stepMs).coerceAtMost(maxDur)
-                _uiState.update { it.copy(playheadMs = cursorMs, previewFrame = null) }
-                val nowWall = System.currentTimeMillis()
-                if (nowWall - lastOverlayRefreshWall >= 220L) {
-                    lastOverlayRefreshWall = nowWall
-                    refreshActiveOverlayFrames(cursorMs)
-                }
+                _uiState.update { it.copy(playheadMs = cursorMs, previewFrame = null, overlayPreviewFrames = emptyMap()) }
                 continue
             }
 
-            val clip = baseRange.clip
-            val localOffsetMs = (cursorMs - baseRange.startMs).coerceAtLeast(0L)
+            val clip = activeStreamRange.clip
+            val isOverlayPrimary = baseRange == null
+            val localOffsetMs = (cursorMs - activeStreamRange.startMs).coerceAtLeast(0L)
             val startSourceMs = (clip.trimStartMs + (localOffsetMs * clip.safeSpeed).toLong())
                 .coerceIn(clip.trimStartMs, clip.trimEndMs)
-            val clipToDecode = if (snap.timeline.useProxiesForPreview && !clip.proxyFilePath.isNullOrBlank()) {
-                clip.copy(filePath = clip.proxyFilePath!!)
-            } else {
-                clip
-            }
+            val clipToDecode = resolvePlayableClip(clip, snap.timeline.useProxiesForPreview)
 
             var lastDeliveredMs = cursorMs
+            var deliveredAnyFrame = false
             mediaEngine.streamClipPlaybackFrames(
                 clip = clipToDecode,
                 startSourceMs = startSourceMs,
                 endSourceMs = clip.trimEndMs,
                 mode = snap.previewPerformanceMode
             ) { bitmap, elapsedTimelineMs ->
-                val nextPlayhead = (cursorMs + elapsedTimelineMs).coerceIn(baseRange.startMs, baseRange.endMs)
+                deliveredAnyFrame = true
+                val nextPlayhead = (cursorMs + elapsedTimelineMs).coerceIn(activeStreamRange.startMs, activeStreamRange.endMs)
                 lastDeliveredMs = nextPlayhead
                 _uiState.update { cur ->
                     if (!cur.isPlaying) cur
-                    else cur.copy(
-                        playheadMs = nextPlayhead,
-                        previewFrame = bitmap,
-                        softwareFallbackActive = false
-                    )
+                    else if (isOverlayPrimary) {
+                        cur.copy(
+                            playheadMs = nextPlayhead,
+                            previewFrame = null,
+                            overlayPreviewFrames = cur.overlayPreviewFrames + (clip.id to bitmap),
+                            softwareFallbackActive = false
+                        )
+                    } else {
+                        cur.copy(
+                            playheadMs = nextPlayhead,
+                            previewFrame = bitmap,
+                            softwareFallbackActive = false
+                        )
+                    }
                 }
-                val nowWall = System.currentTimeMillis()
-                if (nowWall - lastOverlayRefreshWall >= 220L) {
-                    lastOverlayRefreshWall = nowWall
-                    refreshActiveOverlayFrames(nextPlayhead)
+                if (!isOverlayPrimary) {
+                    val nowWall = System.currentTimeMillis()
+                    if (nowWall - lastOverlayRefreshWall >= 200L) {
+                        lastOverlayRefreshWall = nowWall
+                        refreshActiveOverlayFrames(nextPlayhead)
+                    }
                 }
             }
 
             if (!coroutineContext.isActive || !_uiState.value.isPlaying) break
-            // Advance seamlessly to next clip boundary
-            cursorMs = maxOf(lastDeliveredMs + 20L, baseRange.endMs)
+            if (!deliveredAnyFrame) {
+                // Fallback wall-clock advance if decoder returned early so timeline never stalls or snaps back to 0
+                val step = 100L
+                delay(step)
+                cursorMs = (cursorMs + step).coerceAtMost(maxDur)
+                _uiState.update { it.copy(playheadMs = cursorMs) }
+                refreshPreviewFrame()
+                continue
+            }
+            // Advance seamlessly to next clip boundary without jumping back to 0
+            cursorMs = maxOf(lastDeliveredMs + 20L, activeStreamRange.endMs)
             if (cursorMs >= maxDur) {
                 _uiState.update { it.copy(playheadMs = maxDur, isPlaying = false, shuttleRate = 1f) }
                 mediaEngine.stopAudioPreview()
@@ -1468,6 +1639,12 @@ class DesktopEditorController(
                 break
             }
         }
+    }
+
+    private fun resolvePlayableClip(clip: SharedVideoClip, useProxies: Boolean): SharedVideoClip {
+        if (!useProxies) return clip
+        val proxy = clip.proxyFilePath?.takeIf { it.isNotBlank() && File(it).exists() } ?: return clip
+        return clip.copy(filePath = proxy)
     }
 
     private suspend fun shuttleStepPlayback() {
@@ -2337,7 +2514,7 @@ class DesktopEditorController(
         overlayFrameJob = scope.launch {
             val decoded = mutableMapOf<String, ImageBitmap>()
             for (placed in overlays) {
-                val clip = placed.clip
+                val clip = resolvePlayableClip(placed.clip, snap.timeline.useProxiesForPreview)
                 val localMs = (playheadMs - placed.startMs).coerceAtLeast(0L)
                 val sourceMs = (clip.trimStartMs + (localMs * clip.safeSpeed).toLong())
                     .coerceIn(clip.trimStartMs, clip.trimEndMs)
@@ -2349,7 +2526,7 @@ class DesktopEditorController(
                         maxHeightOverride = (mode.maxHeight / 2).coerceAtLeast(240)
                     )
                 }.getOrNull()
-                if (bmp != null) decoded[clip.id] = bmp
+                if (bmp != null) decoded[placed.clip.id] = bmp
             }
             _uiState.update { it.copy(overlayPreviewFrames = decoded) }
         }
@@ -2376,19 +2553,16 @@ class DesktopEditorController(
                 } else {
                     (range.clip.trimStartMs + rawSourceOffset).coerceIn(range.clip.trimStartMs, range.clip.trimEndMs)
                 }
-                val clipToDecode = if (snap.timeline.useProxiesForPreview && !range.clip.proxyFilePath.isNullOrBlank()) {
-                    range.clip.copy(filePath = range.clip.proxyFilePath!!)
-                } else {
-                    range.clip
-                }
+                val clipToDecode = resolvePlayableClip(range.clip, snap.timeline.useProxiesForPreview)
                 runCatching { mediaEngine.extractFrame(clipToDecode, sourceMs, mode) }.getOrNull()
             } else {
                 null
             }
 
             val overlayMap = mutableMapOf<String, ImageBitmap>()
+            val ovHeight = if (range == null) mode.maxHeight else (mode.maxHeight / 2).coerceAtLeast(320)
             for (placed in overlays) {
-                val clip = placed.clip
+                val clip = resolvePlayableClip(placed.clip, snap.timeline.useProxiesForPreview)
                 val localMs = (snap.playheadMs - placed.startMs).coerceAtLeast(0L)
                 val sourceMs = (clip.trimStartMs + (localMs * clip.safeSpeed).toLong())
                     .coerceIn(clip.trimStartMs, clip.trimEndMs)
@@ -2397,10 +2571,10 @@ class DesktopEditorController(
                         clip = clip,
                         sourceTimeMs = sourceMs,
                         mode = mode,
-                        maxHeightOverride = (mode.maxHeight / 2).coerceAtLeast(240)
+                        maxHeightOverride = ovHeight
                     )
                 }.getOrNull()
-                if (bmp != null) overlayMap[clip.id] = bmp
+                if (bmp != null) overlayMap[placed.clip.id] = bmp
             }
 
             _uiState.update {

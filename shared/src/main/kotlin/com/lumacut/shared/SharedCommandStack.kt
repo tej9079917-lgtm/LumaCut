@@ -154,7 +154,8 @@ object SharedTimelineOps {
         scale: Float? = null,
         offsetXNorm: Float? = null,
         offsetYNorm: Float? = null,
-        opacity: Float? = null
+        opacity: Float? = null,
+        rotationDeg: Float? = null
     ): SharedTimelineState {
         if (state.trackFlags.videoTrackLocked) return state
         var maxTrack = state.videoTrackCount - 1
@@ -165,16 +166,111 @@ object SharedTimelineOps {
                 clip.copy(
                     trackIndex = nextTrack,
                     timelineStartMs = (timelineStartMs ?: clip.timelineStartMs).coerceAtLeast(0L),
-                    scale = (scale ?: clip.scale).coerceIn(0.15f, 2.0f),
-                    offsetXNorm = (offsetXNorm ?: clip.offsetXNorm).coerceIn(0.05f, 0.95f),
-                    offsetYNorm = (offsetYNorm ?: clip.offsetYNorm).coerceIn(0.05f, 0.95f),
-                    opacity = (opacity ?: clip.opacity).coerceIn(0.05f, 1.0f)
+                    scale = (scale ?: clip.scale).coerceIn(0.15f, 3.0f),
+                    offsetXNorm = (offsetXNorm ?: clip.offsetXNorm).coerceIn(0.0f, 1.0f),
+                    offsetYNorm = (offsetYNorm ?: clip.offsetYNorm).coerceIn(0.0f, 1.0f),
+                    opacity = (opacity ?: clip.opacity).coerceIn(0.0f, 1.0f),
+                    rotationDeg = (rotationDeg ?: clip.rotationDeg).coerceIn(-360f, 360f)
                 )
             }
         }
         return state.copy(
             videoClips = updated,
             videoTrackCount = maxOf(state.videoTrackCount, maxTrack + 1).coerceAtMost(6)
+        )
+    }
+
+    fun upsertVideoKeyframe(
+        state: SharedTimelineState,
+        clipId: String,
+        keyframe: SharedTransformKeyframe
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(
+            videoClips = state.videoClips.map { clip ->
+                if (clip.id != clipId) clip else {
+                    val clampedTime = keyframe.timeOffsetMs.coerceIn(0L, clip.durationMs)
+                    val normalized = keyframe.copy(timeOffsetMs = clampedTime)
+                    val existingIdx = clip.keyframes.indexOfFirst {
+                        it.id == normalized.id || kotlin.math.abs(it.timeOffsetMs - clampedTime) <= 60L
+                    }
+                    val nextList = if (existingIdx >= 0) {
+                        clip.keyframes.toMutableList().apply { this[existingIdx] = normalized.copy(id = this[existingIdx].id) }
+                    } else {
+                        clip.keyframes + normalized
+                    }.sortedBy { it.timeOffsetMs }
+                    clip.copy(keyframes = nextList)
+                }
+            }
+        )
+    }
+
+    fun deleteVideoKeyframe(
+        state: SharedTimelineState,
+        clipId: String,
+        keyframeId: String
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(
+            videoClips = state.videoClips.map { clip ->
+                if (clip.id != clipId) clip else clip.copy(keyframes = clip.keyframes.filterNot { it.id == keyframeId })
+            }
+        )
+    }
+
+    fun moveVideoKeyframe(
+        state: SharedTimelineState,
+        clipId: String,
+        keyframeId: String,
+        newTimeOffsetMs: Long
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(
+            videoClips = state.videoClips.map { clip ->
+                if (clip.id != clipId) clip else {
+                    val clamped = newTimeOffsetMs.coerceIn(0L, clip.durationMs)
+                    clip.copy(
+                        keyframes = clip.keyframes.map { kf ->
+                            if (kf.id == keyframeId) kf.copy(timeOffsetMs = clamped) else kf
+                        }.sortedBy { it.timeOffsetMs }
+                    )
+                }
+            }
+        )
+    }
+
+    fun updateVideoKeyframeEasing(
+        state: SharedTimelineState,
+        clipId: String,
+        keyframeId: String,
+        easing: SharedEasingCurve
+    ): SharedTimelineState {
+        if (state.trackFlags.videoTrackLocked) return state
+        return state.copy(
+            videoClips = state.videoClips.map { clip ->
+                if (clip.id != clipId) clip else {
+                    clip.copy(
+                        keyframes = clip.keyframes.map { kf ->
+                            if (kf.id == keyframeId) kf.copy(easing = easing) else kf
+                        }
+                    )
+                }
+            }
+        )
+    }
+
+    fun assignProxyForSourcePath(
+        state: SharedTimelineState,
+        sourceFilePath: String,
+        proxyFilePath: String
+    ): SharedTimelineState {
+        return state.copy(
+            mediaBin = state.mediaBin.map { asset ->
+                if (asset.filePath == sourceFilePath) asset.copy(proxyFilePath = proxyFilePath) else asset
+            },
+            videoClips = state.videoClips.map { clip ->
+                if (clip.filePath == sourceFilePath) clip.copy(proxyFilePath = proxyFilePath) else clip
+            }
         )
     }
 

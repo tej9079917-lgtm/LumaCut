@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import com.lumacut.shared.SharedKeyframeEvaluator
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -515,7 +517,32 @@ private fun DesktopPreviewCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text("Preview", style = MaterialTheme.typography.titleSmall, color = ChalkWhite, fontWeight = FontWeight.SemiBold)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Preview", style = MaterialTheme.typography.titleSmall, color = ChalkWhite, fontWeight = FontWeight.SemiBold)
+                val isBuildingProxy = state.proxyGeneratingPaths.isNotEmpty()
+                val usingActiveProxy = state.timeline.useProxiesForPreview &&
+                    (activeClip?.proxyFilePath != null || state.timeline.overlayVideoClipsAt(state.playheadMs).any { it.clip.proxyFilePath != null })
+                if (isBuildingProxy || usingActiveProxy) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (usingActiveProxy) ElectricLime.copy(alpha = 0.16f) else ActiveRail)
+                            .border(1.dp, if (usingActiveProxy) ElectricLime.copy(alpha = 0.55f) else BorderHairline, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = if (isBuildingProxy) "Building 720p Proxy…" else "4K → 720p Proxy",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            color = if (usingActiveProxy) ElectricLime else SilverMuted,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
             Text(
                 text = "$width × $height · ${state.exportFps} fps",
                 style = MaterialTheme.typography.labelSmall,
@@ -561,14 +588,30 @@ private fun DesktopPreviewCard(
                 val canvasW = maxWidth
                 val canvasH = maxHeight
                 val frame = state.previewFrame
+                val activeBaseRange = state.timeline.videoClipAt(state.playheadMs)
                 val activeOverlays = state.timeline.overlayVideoClipsAt(state.playheadMs)
 
                 if (frame != null) {
+                    val baseEval = if (activeBaseRange != null) {
+                        val localMs = (state.playheadMs - activeBaseRange.startMs).coerceAtLeast(0L)
+                        SharedKeyframeEvaluator.evaluate(activeBaseRange.clip, localMs)
+                    } else {
+                        com.lumacut.shared.SharedEvaluatedTransform()
+                    }
                     Image(
                         bitmap = frame,
                         contentDescription = "Video preview frame",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = baseEval.scale.coerceIn(0.15f, 3.0f)
+                                scaleY = baseEval.scale.coerceIn(0.15f, 3.0f)
+                                rotationZ = baseEval.rotationDeg
+                                alpha = baseEval.opacity.coerceIn(0f, 1f)
+                                translationX = size.width * (baseEval.offsetXNorm - 0.5f)
+                                translationY = size.height * (baseEval.offsetYNorm - 0.5f)
+                            }
                     )
                 } else if (state.timeline.videoClips.isEmpty()) {
                     Column(
@@ -596,16 +639,19 @@ private fun DesktopPreviewCard(
                     )
                 }
 
-                // Live Video-on-Video (V2, V3…) PiP / Overlay Compositing
+                // Live Video-on-Video (V2, V3…) PiP / Overlay Compositing — Centered at (50%, 50%) with Keyframe Animation
                 activeOverlays.forEach { placed ->
                     val ovClip = placed.clip
                     val ovFrame = state.overlayPreviewFrames[ovClip.id]
                     if (ovFrame != null) {
-                        val safeScale = ovClip.scale.coerceIn(0.15f, 1.5f)
+                        val localMs = (state.playheadMs - placed.startMs).coerceAtLeast(0L)
+                        val eval = SharedKeyframeEvaluator.evaluate(ovClip, localMs)
+                        val safeScale = eval.scale.coerceIn(0.15f, 2.5f)
                         val ow = canvasW * safeScale
                         val oh = canvasH * safeScale
-                        val dx = (canvasW * ovClip.offsetXNorm * 0.5f)
-                        val dy = (canvasH * ovClip.offsetYNorm * 0.5f)
+                        // BoxWithConstraints uses Alignment.Center, so (0.5, 0.5) MUST yield (0.dp, 0.dp) = DEAD CENTER!
+                        val dx = canvasW * (eval.offsetXNorm - 0.5f)
+                        val dy = canvasH * (eval.offsetYNorm - 0.5f)
                         val isSelectedOv = state.selectedVideoClip?.id == ovClip.id
                         Image(
                             bitmap = ovFrame,
@@ -614,7 +660,10 @@ private fun DesktopPreviewCard(
                             modifier = Modifier
                                 .size(ow, oh)
                                 .offset(x = dx, y = dy)
-                                .alpha(ovClip.opacity.coerceIn(0.05f, 1f))
+                                .graphicsLayer {
+                                    rotationZ = eval.rotationDeg
+                                    alpha = eval.opacity.coerceIn(0f, 1f)
+                                }
                                 .then(
                                     if (isSelectedOv) Modifier.border(1.5.dp, ElectricLime, RoundedCornerShape(4.dp))
                                     else Modifier

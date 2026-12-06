@@ -320,59 +320,92 @@ private fun ClipEditDesktopPanel(
             valueRange = 0f..maxStart,
             colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
         )
-        Text("PiP Scale: ${(clip.scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
-        Slider(
-            value = clip.scale,
-            onValueChange = { controller.updateSelectedVideoLayerTransform(scale = it) },
-            valueRange = 0.15f..1.5f,
-            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-        )
-        Text("Horizontal Pos: ${(clip.offsetXNorm * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
-        Slider(
-            value = clip.offsetXNorm,
-            onValueChange = { controller.updateSelectedVideoLayerTransform(offsetXNorm = it) },
-            valueRange = -1f..1f,
-            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-        )
-        Text("Vertical Pos: ${(clip.offsetYNorm * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
-        Slider(
-            value = clip.offsetYNorm,
-            onValueChange = { controller.updateSelectedVideoLayerTransform(offsetYNorm = it) },
-            valueRange = -1f..1f,
-            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-        )
-        Text("Opacity: ${(clip.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
-        Slider(
-            value = clip.opacity,
-            onValueChange = { controller.updateSelectedVideoLayerTransform(opacity = it) },
-            valueRange = 0.1f..1f,
-            colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-            listOf(
-                Triple("Full", 1f, 0f to 0f),
-                Triple("Top-R", 0.36f, 0.58f to -0.58f),
-                Triple("Bot-R", 0.36f, 0.58f to 0.58f),
-                Triple("Center", 0.55f, 0f to 0f)
-            ).forEach { (label, sc, pos) ->
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(ActiveRail)
-                        .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
-                        .clickable {
-                            controller.updateSelectedVideoLayerTransform(
-                                scale = sc,
-                                offsetXNorm = pos.first,
-                                offsetYNorm = pos.second
-                            )
-                        }
-                        .padding(vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
-                }
+    }
+
+    // Transform & Keyframe Animation Controls (V1 Base Video AND V2+ Overlay Layers — Centered at 50%/50%)
+    val clipRange = state.timeline.allVideoClipRanges().firstOrNull { it.clip.id == clip.id }
+    val localMs = if (clipRange != null) (state.playheadMs - clipRange.startMs).coerceIn(0L, clip.durationMs) else 0L
+    val liveTransform = com.lumacut.shared.SharedKeyframeEvaluator.evaluate(clip, localMs)
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("Transform & Keyframes (${clip.keyframes.size} ◆)", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(AmberContainer)
+                .border(1.dp, CinemaAmber, RoundedCornerShape(6.dp))
+                .clickable { controller.addOrUpdateKeyframeAtPlayhead() }
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .testTag("desktop_inspector_add_keyframe")
+        ) {
+            Text("+ ◆ Keyframe", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+        }
+    }
+
+    Text("Scale: ${(liveTransform.scale * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+    Slider(
+        value = liveTransform.scale.coerceIn(0.15f, 2.5f),
+        onValueChange = { controller.updateSelectedVideoLayerTransform(scale = it) },
+        valueRange = 0.15f..2.5f,
+        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+    )
+    Text("Rotation: ${liveTransform.rotationDeg.toInt()}°", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+    Slider(
+        value = liveTransform.rotationDeg.coerceIn(-180f, 180f),
+        onValueChange = { controller.updateSelectedVideoLayerTransform(rotationDeg = it) },
+        valueRange = -180f..180f,
+        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+    )
+    Text("Horizontal Pos: ${(liveTransform.offsetXNorm * 100).toInt()}% (50% = Center)", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+    Slider(
+        value = liveTransform.offsetXNorm.coerceIn(0f, 1f),
+        onValueChange = { controller.updateSelectedVideoLayerTransform(offsetXNorm = it) },
+        valueRange = 0f..1f,
+        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+    )
+    Text("Vertical Pos: ${(liveTransform.offsetYNorm * 100).toInt()}% (50% = Center)", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+    Slider(
+        value = liveTransform.offsetYNorm.coerceIn(0f, 1f),
+        onValueChange = { controller.updateSelectedVideoLayerTransform(offsetYNorm = it) },
+        valueRange = 0f..1f,
+        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+    )
+    Text("Opacity: ${(liveTransform.opacity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+    Slider(
+        value = liveTransform.opacity.coerceIn(0f, 1f),
+        onValueChange = { controller.updateSelectedVideoLayerTransform(opacity = it) },
+        valueRange = 0f..1f,
+        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber)
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+        listOf(
+            Triple("Full", 1f, 0.5f to 0.5f),
+            Triple("Top-R", 0.36f, 0.78f to 0.24f),
+            Triple("Bot-R", 0.36f, 0.78f to 0.76f),
+            Triple("Center", 0.55f, 0.5f to 0.5f)
+        ).forEach { (label, sc, pos) ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(ActiveRail)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(6.dp))
+                    .clickable {
+                        controller.updateSelectedVideoLayerTransform(
+                            scale = sc,
+                            offsetXNorm = pos.first,
+                            offsetYNorm = pos.second,
+                            rotationDeg = 0f
+                        )
+                    }
+                    .padding(vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
             }
         }
     }

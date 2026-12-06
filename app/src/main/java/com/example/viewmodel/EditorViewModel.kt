@@ -78,6 +78,7 @@ import com.example.media.OfflineSpeechCaptionEngine
 import com.example.media.OfflineSpeechModelManager
 import com.example.media.OnlineVoiceCloneTtsEngine
 import com.example.media.PhoneticTransliterator
+import com.example.media.ProxyMediaGenerator
 import com.example.media.RenderQueueManager
 import com.example.media.SharedProjectBridge
 import com.example.media.SpeedRampPreset
@@ -239,7 +240,9 @@ data class EditorUiState(
     val localTtsError: String? = null,
     val compareBeforeAfter: Boolean = false,
     val smartToolProcessing: Boolean = false,
-    val smartToolStatus: String? = null
+    val smartToolStatus: String? = null,
+    val useProxiesForPreview: Boolean = true,
+    val proxyGeneratingIds: Set<String> = emptySet()
 ) {
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
@@ -290,6 +293,7 @@ class EditorViewModel(
 
     private val appContext: Context = appContext.applicationContext
     private val exportEngine = Media3ExportEngine(this.appContext)
+    private val proxyGenerator = ProxyMediaGenerator(this.appContext)
     private val voiceoverRecorder = VoiceoverRecorder(this.appContext)
     private val offlineSpeechEngine = OfflineSpeechCaptionEngine(this.appContext)
     private val commandManager = GlobalCommandManager.getInstance(this.appContext)
@@ -1208,7 +1212,9 @@ class EditorViewModel(
                             sourceDurationMs = meta.durationMs,
                             trimStartMs = 0L,
                             trimEndMs = meta.durationMs,
-                            thumbnailPath = meta.thumbnailPath
+                            thumbnailPath = meta.thumbnailPath,
+                            sourceWidth = meta.width,
+                            sourceHeight = meta.height
                         )
                     )
                 }
@@ -1227,10 +1233,82 @@ class EditorViewModel(
                     command = AddMainClipsCommand(imported, label),
                     newSelection = SelectedItem.MainClipItem(imported.last().id)
                 )
-                val muteNote = if (autoMute) " (auto-muted)" else ""
-                _feedback.tryEmit("Added ${imported.size} video clip${if (imported.size > 1) "s" else ""}$muteNote")
+                val highResClips = imported.filter { it.isHighRes4K }
+                if (highResClips.isNotEmpty()) {
+                    highResClips.forEach { scheduleAutoProxyForMainClip(it) }
+                    _feedback.tryEmit("Imported 4K footage • Generating smooth 720p editing proxy in background")
+                } else {
+                    val muteNote = if (autoMute) " (auto-muted)" else ""
+                    _feedback.tryEmit("Added ${imported.size} video clip${if (imported.size > 1) "s" else ""}$muteNote")
+                }
             } else {
                 _feedback.tryEmit("Could not import selected video")
+            }
+        }
+    }
+
+    fun toggleProxyPreview() {
+        val next = !_uiState.value.useProxiesForPreview
+        _uiState.update { it.copy(useProxiesForPreview = next) }
+        _feedback.tryEmit(
+            if (next) "720p Proxy preview active (Exports stay full 4K)"
+            else "Switched preview to original source resolution"
+        )
+    }
+
+    private fun scheduleAutoProxyForMainClip(clip: MainClip) {
+        if (!clip.isHighRes4K || !clip.proxyUri.isNullOrBlank()) return
+        if (clip.id in _uiState.value.proxyGeneratingIds) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(proxyGeneratingIds = it.proxyGeneratingIds + clip.id) }
+            val result = proxyGenerator.generateOrReuse720pProxy(clip.uri)
+            _uiState.update { state ->
+                val cleared = state.proxyGeneratingIds - clip.id
+                val proxyUri = result.getOrNull()
+                if (proxyUri != null) {
+                    val updatedClips = state.timeline.mainClips.map { c ->
+                        if (c.uri == clip.uri) c.copy(proxyUri = proxyUri) else c
+                    }
+                    state.copy(
+                        proxyGeneratingIds = cleared,
+                        timeline = state.timeline.copy(mainClips = updatedClips)
+                    )
+                } else {
+                    state.copy(proxyGeneratingIds = cleared)
+                }
+            }
+            if (result.isSuccess) {
+                scheduleAutosave()
+                _feedback.tryEmit("720p Proxy ready for ${clip.displayName} • 4K export preserved")
+            }
+        }
+    }
+
+    private fun scheduleAutoProxyForOverlay(layer: OverlayLayer) {
+        val srcUri = layer.videoUri ?: return
+        if (!layer.isHighRes4K || !layer.proxyVideoUri.isNullOrBlank()) return
+        if (layer.id in _uiState.value.proxyGeneratingIds) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(proxyGeneratingIds = it.proxyGeneratingIds + layer.id) }
+            val result = proxyGenerator.generateOrReuse720pProxy(srcUri)
+            _uiState.update { state ->
+                val cleared = state.proxyGeneratingIds - layer.id
+                val proxyUri = result.getOrNull()
+                if (proxyUri != null) {
+                    val updatedOverlays = state.timeline.overlays.map { ov ->
+                        if (ov.videoUri == srcUri) ov.copy(proxyVideoUri = proxyUri) else ov
+                    }
+                    state.copy(
+                        proxyGeneratingIds = cleared,
+                        timeline = state.timeline.copy(overlays = updatedOverlays)
+                    )
+                } else {
+                    state.copy(proxyGeneratingIds = cleared)
+                }
+            }
+            if (result.isSuccess) {
+                scheduleAutosave()
+                _feedback.tryEmit("720p Overlay proxy ready for ${layer.displayName}")
             }
         }
     }
@@ -1319,15 +1397,22 @@ class EditorViewModel(
                     sourceDurationMs = meta.durationMs,
                     trimStartMs = 0L,
                     scale = 1.0f,
-                    isVideoMuted = state.timeline.muteAllImportedVideos
+                    isVideoMuted = state.timeline.muteAllImportedVideos,
+                    sourceWidth = meta.width,
+                    sourceHeight = meta.height
                 )
                 dispatchCommand(
                     command = AddOverlayCommand(layer, "Add Video Overlay"),
                     newSelection = SelectedItem.OverlayItem(layer.id),
                     newInspector = InspectorTab.VIDEO_OVERLAY
                 )
-                val muteNote = if (state.timeline.muteAllImportedVideos) " (auto-muted)" else ""
-                _feedback.tryEmit("Added video overlay$muteNote • Toggle Chroma Key to remove background")
+                if (layer.isHighRes4K) {
+                    scheduleAutoProxyForOverlay(layer)
+                    _feedback.tryEmit("Added 4K video overlay • Building 720p proxy for smooth playback")
+                } else {
+                    val muteNote = if (state.timeline.muteAllImportedVideos) " (auto-muted)" else ""
+                    _feedback.tryEmit("Added video overlay$muteNote • Toggle Chroma Key to remove background")
+                }
             }.onFailure {
                 _feedback.tryEmit("Could not import overlay video")
             }

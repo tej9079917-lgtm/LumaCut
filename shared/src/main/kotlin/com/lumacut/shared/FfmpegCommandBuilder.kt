@@ -187,8 +187,15 @@ object FfmpegCommandBuilder {
             val ptsFactor = formatFloat(1f / speed)
             val startSec = formatSec(clip.timelineStartMs)
             val endSec = formatSec(clip.timelineStartMs + clip.durationMs)
-            val targetW = (((config.width * clip.scale.coerceIn(0.15f, 1.5f)).toInt() / 2) * 2).coerceAtLeast(64)
-            val alpha = formatFloat(clip.opacity.coerceIn(0.05f, 1.0f))
+            val startTransform = SharedKeyframeEvaluator.evaluate(clip, 0L)
+            val endTransform = SharedKeyframeEvaluator.evaluate(clip, clip.durationMs)
+            val effectiveScale = if (clip.keyframes.size >= 2) {
+                ((startTransform.scale + endTransform.scale) * 0.5f).coerceIn(0.15f, 2.0f)
+            } else {
+                startTransform.scale.coerceIn(0.15f, 2.0f)
+            }
+            val targetW = (((config.width * effectiveScale).toInt() / 2) * 2).coerceAtLeast(64)
+            val alpha = formatFloat(startTransform.opacity.coerceIn(0.05f, 1.0f))
 
             filterChains += buildString {
                 append("[$inputIdx:v]")
@@ -206,13 +213,24 @@ object FfmpegCommandBuilder {
                 val colorChain = buildColorFilterChain(clip.colorGrade)
                 if (colorChain.isNotEmpty()) append(colorChain).append(",")
                 append("format=rgba,")
+                if (kotlin.math.abs(startTransform.rotationDeg) > 0.5f || kotlin.math.abs(endTransform.rotationDeg) > 0.5f) {
+                    val durSecExpr = formatFloat((clip.durationMs / 1000f).coerceAtLeast(0.1f))
+                    val r0 = formatFloat((startTransform.rotationDeg * kotlin.math.PI / 180.0).toFloat())
+                    val rDelta = formatFloat(((endTransform.rotationDeg - startTransform.rotationDeg) * kotlin.math.PI / 180.0).toFloat())
+                    val angleExpr = if (clip.keyframes.size >= 2) {
+                        "$r0+$rDelta*clip((t-$startSec)/$durSecExpr,0,1)"
+                    } else {
+                        r0
+                    }
+                    append("rotate='$angleExpr':c=none:ow=rotw($r0):oh=roth($r0),")
+                }
                 if (clip.chromaKey.enabled) {
                     val keyHex = sanitizeHexColor(clip.chromaKey.keyColorHex)
                     val sim = formatFloat(clip.chromaKey.similarity.coerceIn(0.05f, 0.7f))
                     val bld = formatFloat(clip.chromaKey.blend.coerceIn(0.01f, 0.5f))
                     append("chromakey=$keyHex:$sim:$bld,")
                 }
-                if (clip.opacity < 0.995f) {
+                if (startTransform.opacity < 0.995f) {
                     append("colorchannelmixer=aa=$alpha,")
                 }
                 append("setsar=1")
@@ -221,9 +239,22 @@ object FfmpegCommandBuilder {
 
             val isLastPostOp = oIdx == effectiveOverlayClips.lastIndex && !hasTextOverlays && !hasWatermarkText && logoInputIndex < 0
             val nextLabel = if (isLastPostOp) "[vout]" else "[vcomp$oIdx]"
-            val cxExpr = "W*${formatFloat(clip.offsetXNorm.coerceIn(0.05f, 0.95f))}-w/2"
-            val cyExpr = "H*${formatFloat(clip.offsetYNorm.coerceIn(0.05f, 0.95f))}-h/2"
-            filterChains += "${currentVideoLabel}${ovLabel}overlay=x=$cxExpr:y=$cyExpr:enable='between(t,$startSec,$endSec)':eof_action=pass,format=$targetPixFmt$nextLabel"
+            val durSecExpr = formatFloat((clip.durationMs / 1000f).coerceAtLeast(0.1f))
+            val cxExpr = if (clip.keyframes.size >= 2 && kotlin.math.abs(endTransform.offsetXNorm - startTransform.offsetXNorm) > 0.005f) {
+                val x0 = formatFloat(startTransform.offsetXNorm.coerceIn(0.0f, 1.0f))
+                val dx = formatFloat(endTransform.offsetXNorm - startTransform.offsetXNorm)
+                "W*($x0+$dx*clip((t-$startSec)/$durSecExpr,0,1))-w/2"
+            } else {
+                "W*${formatFloat(startTransform.offsetXNorm.coerceIn(0.0f, 1.0f))}-w/2"
+            }
+            val cyExpr = if (clip.keyframes.size >= 2 && kotlin.math.abs(endTransform.offsetYNorm - startTransform.offsetYNorm) > 0.005f) {
+                val y0 = formatFloat(startTransform.offsetYNorm.coerceIn(0.0f, 1.0f))
+                val dy = formatFloat(endTransform.offsetYNorm - startTransform.offsetYNorm)
+                "H*($y0+$dy*clip((t-$startSec)/$durSecExpr,0,1))-h/2"
+            } else {
+                "H*${formatFloat(startTransform.offsetYNorm.coerceIn(0.0f, 1.0f))}-h/2"
+            }
+            filterChains += "${currentVideoLabel}${ovLabel}overlay=x='$cxExpr':y='$cyExpr':enable='between(t,$startSec,$endSec)':eof_action=pass,format=$targetPixFmt$nextLabel"
             currentVideoLabel = nextLabel
         }
 

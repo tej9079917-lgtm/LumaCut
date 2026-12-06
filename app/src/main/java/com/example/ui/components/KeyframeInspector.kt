@@ -258,7 +258,10 @@ fun KeyframeInspector(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // 1b. Interactive Multi-Lane Keyframe Animation Timeline (Position, Scale, Opacity, Rotation)
+            // 1b. Interactive Multi-Lane Keyframe Animation Timeline (Position, Scale, Opacity, Rotation + Visual Easing Curves)
+            val timelineActiveEasing = activeKeyframe?.easing
+                ?: sortedKeyframes.lastOrNull { it.timeOffsetMs <= localMs }?.easing
+                ?: KeyframeEasing.EASE_IN_OUT
             KeyframeAnimationTimeline(
                 durationMs = targetDurationMs,
                 localPlayheadMs = localMs,
@@ -275,7 +278,9 @@ fun KeyframeInspector(
                     onPlaceKeyframeAtLocalMs(tappedLocal)
                 },
                 onMoveKeyframe = onMoveKeyframe,
-                onFinishDragKeyframe = onFinishMoveKeyframe
+                onFinishDragKeyframe = onFinishMoveKeyframe,
+                activeEasing = timelineActiveEasing,
+                onSelectEasing = onUpdateActiveEasing
             )
 
             Spacer(modifier = Modifier.height(8.dp))

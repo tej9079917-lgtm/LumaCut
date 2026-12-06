@@ -191,6 +191,9 @@ fun PreviewStage(
     isDoodleMode: Boolean = false,
     doodleBrush: DoodleBrushState = DoodleBrushState(),
     compareBeforeAfter: Boolean = false,
+    useProxiesForPreview: Boolean = true,
+    isGeneratingProxy: Boolean = false,
+    onToggleProxyPreview: () -> Unit = {},
     onCommitDoodleStroke: (com.example.model.DoodleStroke) -> Unit = {},
     onSampledChromaColor: (Long) -> Unit = {},
     onSelectOverlay: (String) -> Unit,
@@ -327,11 +330,13 @@ fun PreviewStage(
         }
     }
 
-    // 1. Load media item & jump to clip entry when active video clip changes
-    LaunchedEffect(activeClip?.id, activeClip?.uri, activeClip?.mediaType) {
+    // 1. Load media item & jump to clip entry when active video clip or proxy URI changes
+    val activePreviewUri = activeClip?.previewUri(useProxiesForPreview)
+    LaunchedEffect(activeClip?.id, activePreviewUri, activeClip?.mediaType) {
         val range = latestActiveRange
         if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
             val clip = range.clip
+            val resolvedUri = clip.previewUri(useProxiesForPreview)
             val effectiveMuted = isVideoClipEffectivelyMuted(clip)
             val localMs = (latestPlayheadMs - range.startMs).coerceIn(0L, clip.durationMs)
             val initialGain = computeLiveEnvelopeGain(
@@ -346,10 +351,10 @@ fun PreviewStage(
             syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = initialGain)
 
             val targetPos = computeSourcePosMs(range, latestPlayheadMs)
-            if (loadedVideoUri != clip.uri) {
-                loadedVideoUri = clip.uri
+            if (loadedVideoUri != resolvedUri) {
+                loadedVideoUri = resolvedUri
                 loadedClipId = clip.id
-                videoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(clip.uri)))
+                videoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(resolvedUri)))
                 videoPlayer.prepare()
                 videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
                 videoPlayer.seekTo(targetPos)
@@ -899,6 +904,7 @@ fun PreviewStage(
                         seekNonce = seekNonce,
                         isPlaying = isPlaying,
                         globalMuteAllVideos = timeline.muteAllImportedVideos,
+                        useProxiesForPreview = useProxiesForPreview,
                         textMotionReplayNonce = if (isSelected) textMotionReplayNonce else 0,
                         stageWidthPx = stageWPx,
                         stageHeightPx = stageHPx,
@@ -1096,6 +1102,37 @@ fun PreviewStage(
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
                     )
+                }
+
+                // 6B. Automatic 4K -> 720p Proxy status indicator pill (tap to toggle proxy vs original preview)
+                val activeHasProxy = !activeClip?.proxyUri.isNullOrBlank() ||
+                    activeOverlays.any { !it.proxyVideoUri.isNullOrBlank() }
+                if (isGeneratingProxy || activeHasProxy) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(ObsidianBg.copy(alpha = 0.80f))
+                            .border(
+                                1.dp,
+                                if (isGeneratingProxy || useProxiesForPreview) CinemaAmber.copy(alpha = 0.7f) else BorderHairline,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onToggleProxyPreview() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("android_proxy_status_pill")
+                    ) {
+                        Text(
+                            text = when {
+                                isGeneratingProxy -> "Building 720p Proxy…"
+                                useProxiesForPreview -> "4K → 720p Proxy"
+                                else -> "4K Original"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isGeneratingProxy || useProxiesForPreview) CinemaAmber else SilverMuted
+                        )
+                    }
                 }
 
                 // 7. Real-time Chroma Key Eyedropper tap-to-sample overlay
@@ -2126,6 +2163,7 @@ private fun InteractiveOverlayNode(
     seekNonce: Long,
     isPlaying: Boolean,
     globalMuteAllVideos: Boolean = false,
+    useProxiesForPreview: Boolean = true,
     textMotionReplayNonce: Int,
     stageWidthPx: Float,
     stageHeightPx: Float,
@@ -2365,6 +2403,7 @@ private fun InteractiveOverlayNode(
                     seekNonce = seekNonce,
                     isPlaying = isPlaying,
                     globalMuteAllVideos = globalMuteAllVideos,
+                    useProxiesForPreview = useProxiesForPreview,
                     stageWidthPx = stageWidthPx,
                     stageHeightPx = stageHeightPx,
                     onRegisterTexture = onRegisterVideoTexture
@@ -2546,13 +2585,14 @@ private fun ChromaKeyVideoOverlayView(
     seekNonce: Long,
     isPlaying: Boolean,
     globalMuteAllVideos: Boolean = false,
+    useProxiesForPreview: Boolean = true,
     stageWidthPx: Float,
     stageHeightPx: Float,
     onRegisterTexture: (TextureView?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val uriStr = overlay.videoUri ?: return
+    val uriStr = overlay.previewVideoUri(useProxiesForPreview) ?: return
 
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestIsPlaying by rememberUpdatedState(isPlaying)

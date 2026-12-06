@@ -52,13 +52,21 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isCtrlPressed
@@ -79,7 +87,6 @@ import com.lumacut.desktop.theme.BorderHairline
 import com.lumacut.desktop.theme.ChalkWhite
 import com.lumacut.desktop.theme.ElectricLime
 import com.lumacut.desktop.theme.ErrorCrimson
-import com.lumacut.desktop.theme.LimeContainer
 import com.lumacut.desktop.theme.ObsidianBg
 import com.lumacut.desktop.theme.OnLime
 import com.lumacut.desktop.theme.SilverMuted
@@ -91,18 +98,19 @@ import com.lumacut.desktop.theme.TrackVideoBlue
 import com.lumacut.shared.SharedTrackKind
 import com.lumacut.shared.formatFrameAccurateTimecode
 import com.lumacut.shared.formatSharedTimecode
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sin
 
 /**
- * Full-Width Modular Bottom Card ("Timeline 1") modeled on the uploaded Windows Desktop screenshots:
- * - Tab header ("Timeline 1" + zoom readout + snap guide pill)
- * - Dedicated single-row Timeline Toolbar (+, Undo/Redo, Split, Trim, Duplicate, Delete, Hand tool,
- *   Electric Lime Snap & Mute toggles, Text/Audio/Marker buttons, Fit-to-View, Zoom slider, dB Meter toggle)
- * - Multi-track timeline canvas with compact left headers, blue-capped filmstrip video clips with
- *   embedded bottom waveform, Electric Lime playhead needle + handle cap, and docked Stereo dB Meter.
+ * Full-Width Modular Bottom Card ("Timeline 1"):
+ * - Multi-timeline tabs, dedicated toolbar with Keyframe Curve Editor toggle & multi-layer track controls
+ * - Optional collapsible Visual Keyframe & Easing Curve Drawer directly above the tracks
+ * - Fixed Center Cutting Playhead Cursor (tracks glide underneath the centered Electric Lime cutting blade,
+ *   never snapping back to 00:00:00 when reaching the end of the timeline)
  */
 @Composable
 fun DesktopTimelineCard(
@@ -130,7 +138,7 @@ fun DesktopTimelineCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Multi-Timeline Sequence Tabs (Several Cuts in One Project)
+            // Multi-Timeline Sequence Tabs
             val seqList = state.timeline.sequences.ifEmpty {
                 listOf(com.lumacut.shared.SharedTimelineSequence(id = state.timeline.activeSequenceId, name = "Timeline 1"))
             }
@@ -158,7 +166,12 @@ fun DesktopTimelineCard(
                                     .background(ElectricLime)
                             )
                         }
-                        Text(seq.name, style = MaterialTheme.typography.labelSmall, color = if (isActive) ChalkWhite else SilverMuted, fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal)
+                        Text(
+                            seq.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isActive) ChalkWhite else SilverMuted,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
+                        )
                     }
                 }
                 Box(
@@ -180,7 +193,7 @@ fun DesktopTimelineCard(
             TimelineToolIcon(Icons.Default.Add, "Import Video", ElectricLime, onPickVideoFiles)
             TimelineToolIcon(Icons.AutoMirrored.Filled.Undo, "Undo (Ctrl+Z)", if (state.canUndo) ChalkWhite else SlateDim, { controller.undo() }, state.canUndo)
             TimelineToolIcon(Icons.AutoMirrored.Filled.Redo, "Redo (Ctrl+Y)", if (state.canRedo) ChalkWhite else SlateDim, { controller.redo() }, state.canRedo)
-            TimelineToolIcon(Icons.Default.ContentCut, "Split at Playhead (S)", ElectricLime, { controller.splitAtPlayhead() })
+            TimelineToolIcon(Icons.Default.ContentCut, "Split at Center Cursor (S)", ElectricLime, { controller.splitAtPlayhead() })
             TimelineToolIcon(Icons.Default.ContentCopy, "Duplicate (Ctrl+D)", ChalkWhite, { controller.duplicateSelected() })
             TimelineToolIcon(
                 Icons.Default.DeleteOutline,
@@ -201,7 +214,7 @@ fun DesktopTimelineCard(
                 onClick = { controller.toggleHandToolMode() }
             )
 
-            // Electric Lime Highlighted Magnetic Snap Toggle
+            // Magnetic Snap Toggle
             TimelineToggleChip(
                 label = "Snap",
                 icon = null,
@@ -211,7 +224,7 @@ fun DesktopTimelineCard(
                 testTag = "desktop_magnetic_snap_toggle"
             )
 
-            // Global Mute All Videos Toggle (synchronized with SharedTimelineState & FFmpeg export)
+            // Global Mute All Videos Toggle
             TimelineToggleChip(
                 label = if (state.timeline.muteAllImportedVideos) "Videos Muted" else "Mute Videos",
                 icon = if (state.timeline.muteAllImportedVideos) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
@@ -223,7 +236,7 @@ fun DesktopTimelineCard(
 
             ToolbarDivider()
 
-            // Quick Add Text / Audio / Marker + Multi-Layer Track Controls
+            // Quick Add Text / Audio / Marker + Multi-Layer Track Controls + Keyframe Curve Drawer
             TimelineToolIcon(Icons.Default.TextFields, "Add Title at Playhead", TrackOverlayEmerald, { controller.addTextOverlay("New Title") })
             TimelineToolIcon(Icons.Default.LibraryMusic, "Import Audio to Media Bin", TrackAudioRose, onPickAudioFiles)
             TimelineToolIcon(Icons.Default.Bookmark, "Add Chapter Marker (M)", ElectricLime, {
@@ -246,6 +259,24 @@ fun DesktopTimelineCard(
                 onClick = { controller.addAudioTrackLayer() },
                 testTag = "desktop_add_audio_track_button"
             )
+            TimelineToggleChip(
+                label = "◆ Keyframes",
+                icon = null,
+                active = state.showKeyframeDrawer,
+                activeColor = ElectricLime,
+                onClick = { controller.toggleKeyframeDrawer() },
+                testTag = "desktop_keyframes_drawer_toggle"
+            )
+            if (state.selectedVideoClip != null) {
+                TimelineToggleChip(
+                    label = "+◆",
+                    icon = null,
+                    active = false,
+                    activeColor = ElectricLime,
+                    onClick = { controller.addOrUpdateKeyframeAtPlayhead() },
+                    testTag = "desktop_quick_add_keyframe_button"
+                )
+            }
 
             Spacer(modifier = Modifier.weight(1f))
 
@@ -268,7 +299,7 @@ fun DesktopTimelineCard(
                     activeTrackColor = ElectricLime,
                     inactiveTrackColor = ActiveRail
                 ),
-                modifier = Modifier.width(104.dp).testTag("desktop_zoom_slider")
+                modifier = Modifier.width(96.dp).testTag("desktop_zoom_slider")
             )
             TimelineToolIcon(Icons.Default.ZoomIn, "Zoom In (+)", SilverMuted, { controller.zoomIn() }, testTag = "desktop_zoom_in_button")
             Text(
@@ -291,6 +322,15 @@ fun DesktopTimelineCard(
         }
 
         HorizontalDivider(color = BorderHairline, thickness = 1.dp)
+
+        // Optional Visual Keyframe & Easing Curve Drawer directly above the timeline tracks
+        if (state.showKeyframeDrawer) {
+            DesktopKeyframeCurveDrawer(
+                state = state,
+                controller = controller
+            )
+            HorizontalDivider(color = BorderHairline, thickness = 1.dp)
+        }
 
         // 2. Track Area + Right-Docked Stereo L/R Audio Level Meter
         Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -315,9 +355,10 @@ private fun DesktopMultiTrackCanvas(
 ) {
     val density = LocalDensity.current
     val dpPerSec = state.zoomState.dpPerSecond
-    val pxPerMs = with(density) { (dpPerSec.dp.toPx()) / 1000f }
-    val totalMs = maxOf(state.timeline.totalDurationMs, 20_000L)
-    val trackWidthDp = ((totalMs / 1000f) * dpPerSec).dp + 240.dp
+    val pxPerMs = with(density) { (dpPerSec.dp.toPx()) / 1000f }.coerceAtLeast(0.001f)
+    val contentDurationMs = state.timeline.totalDurationMs
+    val canvasDurationMs = maxOf(contentDurationMs, 20_000L)
+    val contentTrackWidthDp = ((canvasDurationMs / 1000f) * dpPerSec).dp
     val hScroll = rememberScrollState()
     val vScroll = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
@@ -327,7 +368,47 @@ private fun DesktopMultiTrackCanvas(
     val audioTrackCount = state.timeline.effectiveAudioTrackCount
     val videoTrackIndicesTopDown = (videoTrackCount - 1 downTo 0).toList()
     val audioTrackIndices = (0 until audioTrackCount).toList()
-    val totalTracksHeightDp = (26 + (videoTrackCount * 65) + 39 + (audioTrackCount * 51) + 12).dp
+
+    // Bidirectional scroll <-> playhead synchronization for the Fixed Center Cutting Cursor.
+    // Guarantees scrolling to the end of the timeline ALWAYS parks cleanly at totalDurationMs
+    // and NEVER jumps or snaps back to 00:00:00.
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    val latestPxPerMs by rememberUpdatedState(pxPerMs)
+    val latestContentDurationMs by rememberUpdatedState(contentDurationMs)
+    val latestIsPlaying by rememberUpdatedState(state.isPlaying)
+    val latestPlayheadMs by rememberUpdatedState(state.playheadMs)
+
+    LaunchedEffect(hScroll) {
+        snapshotFlow { hScroll.value to hScroll.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { (scrollPx, scrolling) ->
+                if (scrolling && !isProgrammaticScroll) {
+                    if (latestIsPlaying) {
+                        controller.pausePlayback()
+                    }
+                    val targetMs = (scrollPx / latestPxPerMs)
+                        .roundToLong()
+                        .coerceIn(0L, latestContentDurationMs.coerceAtLeast(0L))
+                    if (abs(targetMs - latestPlayheadMs) >= 1L) {
+                        controller.scrubTo(targetMs, allowSnap = false)
+                    }
+                }
+            }
+    }
+
+    LaunchedEffect(state.playheadMs, pxPerMs, hScroll.maxValue) {
+        if (!hScroll.isScrollInProgress) {
+            val desiredPx = (state.playheadMs * pxPerMs).roundToInt().coerceIn(0, hScroll.maxValue)
+            if (abs(hScroll.value - desiredPx) >= 1) {
+                isProgrammaticScroll = true
+                try {
+                    hScroll.scrollTo(desiredPx)
+                } finally {
+                    isProgrammaticScroll = false
+                }
+            }
+        }
+    }
 
     Row(modifier = modifier.background(ObsidianBg.copy(alpha = 0.35f))) {
         // Compact Left Track Headers (Dynamic Stacked Vn..V1, T1, A1..An)
@@ -346,7 +427,12 @@ private fun DesktopMultiTrackCanvas(
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Text("TRACKS (${videoTrackCount}V·${audioTrackCount}A)", style = MaterialTheme.typography.labelSmall, color = SlateDim, fontSize = 9.sp)
+                Text(
+                    "TRACKS (${videoTrackCount}V·${audioTrackCount}A)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateDim,
+                    fontSize = 9.sp
+                )
             }
             HorizontalDivider(color = BorderHairline)
             videoTrackIndicesTopDown.forEach { vIdx ->
@@ -395,12 +481,12 @@ private fun DesktopMultiTrackCanvas(
 
         Box(modifier = Modifier.width(1.dp).fillMaxHeight().background(BorderHairline))
 
-        // Scrollable Horizontal Track Canvas with Ctrl+Scroll Zoom & Electric Lime Playhead
+        // Scrollable Horizontal Track Canvas with Fixed Center Cutting Cursor
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .pointerInput(state.playheadMs, state.zoomState, hScroll.value) {
+                .pointerInput(state.playheadMs, state.zoomState) {
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
@@ -408,24 +494,29 @@ private fun DesktopMultiTrackCanvas(
                                 val deltaY = event.changes.firstOrNull()?.scrollDelta?.y ?: 0f
                                 if (deltaY != 0f) {
                                     val factor = if (deltaY < 0f) 1.16f else 1f / 1.16f
-                                    val oldPxPerMs = with(density) { state.zoomState.dpPerSecond.dp.toPx() / 1000f }
-                                    val playheadViewportOffset = (state.playheadMs * oldPxPerMs) - hScroll.value
                                     val nextZoom = state.zoomState.scaleBy(factor)
                                     controller.scaleZoomBy(factor)
                                     val newPxPerMs = with(density) { nextZoom.dpPerSecond.dp.toPx() / 1000f }
-                                    val targetScroll = ((state.playheadMs * newPxPerMs) - playheadViewportOffset).roundToInt().coerceAtLeast(0)
-                                    coroutineScope.launch { hScroll.scrollTo(targetScroll) }
+                                    val targetScroll = (state.playheadMs * newPxPerMs).roundToInt().coerceAtLeast(0)
+                                    coroutineScope.launch {
+                                        isProgrammaticScroll = true
+                                        try {
+                                            hScroll.scrollTo(targetScroll)
+                                        } finally {
+                                            isProgrammaticScroll = false
+                                        }
+                                    }
                                     event.changes.forEach { it.consume() }
                                 }
                             }
                         }
                     }
                 }
+                .testTag("desktop_timeline_canvas")
         ) {
             val viewportW = maxWidth.value
+            val halfViewportDp = (maxWidth / 2f).coerceAtLeast(120.dp)
             LaunchedEffect(viewportW) { controller.updateViewportWidth(viewportW) }
-
-            val playheadXdp = ((state.playheadMs / 1000f) * dpPerSec).dp
 
             Box(
                 modifier = Modifier
@@ -433,22 +524,45 @@ private fun DesktopMultiTrackCanvas(
                     .horizontalScroll(hScroll)
                     .verticalScroll(vScroll)
             ) {
-                Column(modifier = Modifier.width(trackWidthDp)) {
-                    // Timecode Ruler (click/drag to scrub)
+                // Leading and trailing half-viewport padding ensures timestamp 0ms and timestamp
+                // totalDurationMs both align dead-center under the fixed middle cutting needle.
+                Column(
+                    modifier = Modifier
+                        .padding(start = halfViewportDp, end = halfViewportDp)
+                        .width(contentTrackWidthDp)
+                ) {
+                    // Timecode Ruler (click jumps under center cursor; drag glides tracks under center cursor)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(26.dp)
                             .background(ObsidianBg.copy(alpha = 0.7f))
-                            .pointerInput(pxPerMs) {
+                            .pointerInput(pxPerMs, contentDurationMs) {
                                 detectTapGestures { offset ->
-                                    controller.scrubTo((offset.x / pxPerMs).toLong())
+                                    val tappedMs = (offset.x / pxPerMs)
+                                        .roundToLong()
+                                        .coerceIn(0L, contentDurationMs.coerceAtLeast(0L))
+                                    controller.scrubTo(tappedMs, allowSnap = true)
                                 }
                             }
-                            .pointerInput(pxPerMs) {
-                                detectHorizontalDragGestures { change, _ ->
+                            .pointerInput(pxPerMs, contentDurationMs) {
+                                detectHorizontalDragGestures { change, dragAmount ->
                                     change.consume()
-                                    controller.scrubTo((change.position.x / pxPerMs).toLong())
+                                    val nextScroll = (hScroll.value - dragAmount)
+                                        .roundToInt()
+                                        .coerceIn(0, hScroll.maxValue)
+                                    val nextMs = (nextScroll / pxPerMs)
+                                        .roundToLong()
+                                        .coerceIn(0L, contentDurationMs.coerceAtLeast(0L))
+                                    coroutineScope.launch {
+                                        isProgrammaticScroll = true
+                                        try {
+                                            hScroll.scrollTo(nextScroll)
+                                        } finally {
+                                            isProgrammaticScroll = false
+                                        }
+                                    }
+                                    controller.scrubTo(nextMs, allowSnap = false)
                                 }
                             }
                     ) {
@@ -457,11 +571,11 @@ private fun DesktopMultiTrackCanvas(
                         val minorStepMs = rulerSpec.minorTickMs.coerceAtLeast(10L)
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             var tickMs = 0L
-                            while (tickMs <= totalMs) {
+                            while (tickMs <= canvasDurationMs) {
                                 val x = tickMs * pxPerMs
                                 drawLine(SlateDim, Offset(x, size.height * 0.45f), Offset(x, size.height), 1f)
                                 var subMs = tickMs + minorStepMs
-                                while (subMs < tickMs + majorStepMs && subMs <= totalMs) {
+                                while (subMs < tickMs + majorStepMs && subMs <= canvasDurationMs) {
                                     val mx = subMs * pxPerMs
                                     if (mx <= size.width) {
                                         drawLine(BorderHairline, Offset(mx, size.height * 0.72f), Offset(mx, size.height), 1f)
@@ -472,7 +586,7 @@ private fun DesktopMultiTrackCanvas(
                             }
                         }
                         var labelMs = 0L
-                        while (labelMs <= totalMs) {
+                        while (labelMs <= canvasDurationMs) {
                             Text(
                                 text = formatFrameAccurateTimecode(labelMs, fps = state.exportFps),
                                 fontSize = 9.sp,
@@ -511,8 +625,13 @@ private fun DesktopMultiTrackCanvas(
                                 .fillMaxWidth()
                                 .height(64.dp)
                                 .background(ObsidianBg.copy(alpha = if (vIdx == 0) 0.28f else 0.18f))
-                                .pointerInput(pxPerMs) {
-                                    detectTapGestures { offset -> controller.scrubTo((offset.x / pxPerMs).toLong()) }
+                                .pointerInput(pxPerMs, contentDurationMs) {
+                                    detectTapGestures { offset ->
+                                        val tappedMs = (offset.x / pxPerMs)
+                                            .roundToLong()
+                                            .coerceIn(0L, contentDurationMs.coerceAtLeast(0L))
+                                        controller.scrubTo(tappedMs, allowSnap = true)
+                                    }
                                 }
                         ) {
                             if (laneClips.isEmpty() && vIdx > 0) {
@@ -530,6 +649,7 @@ private fun DesktopMultiTrackCanvas(
                                 val widthDp = (((placed.endMs - placed.startMs) / 1000f) * dpPerSec).dp.coerceAtLeast(36.dp)
                                 val isSelected = state.selectedVideoClip?.id == clip.id
                                 val effectivelyMuted = state.timeline.muteAllImportedVideos || clip.isMuted
+                                val clipDurMs = (placed.endMs - placed.startMs).coerceAtLeast(1L)
 
                                 Box(
                                     modifier = Modifier
@@ -586,6 +706,25 @@ private fun DesktopMultiTrackCanvas(
                                                 )
                                             }
                                         }
+
+                                        // Visual Keyframe Diamond Indicators directly on the clip strip
+                                        if (clip.keyframes.isNotEmpty()) {
+                                            val kfY = size.height * 0.55f
+                                            val r = 4.5f
+                                            clip.keyframes.forEach { kf ->
+                                                val frac = (kf.timeOffsetMs.toFloat() / clipDurMs.toFloat()).coerceIn(0.02f, 0.98f)
+                                                val kx = frac * size.width
+                                                val diamond = Path().apply {
+                                                    moveTo(kx, kfY - r)
+                                                    lineTo(kx + r, kfY)
+                                                    lineTo(kx, kfY + r)
+                                                    lineTo(kx - r, kfY)
+                                                    close()
+                                                }
+                                                drawPath(diamond, ElectricLime, style = Fill)
+                                                drawPath(diamond, ObsidianBg, style = Stroke(width = 1.2f))
+                                            }
+                                        }
                                     }
 
                                     Row(
@@ -596,7 +735,11 @@ private fun DesktopMultiTrackCanvas(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
-                                            text = if (vIdx > 0) "${clip.displayName} (${(clip.scale * 100).toInt()}%)" else clip.displayName,
+                                            text = buildString {
+                                                append(clip.displayName)
+                                                if (vIdx > 0) append(" (${(clip.scale * 100).toInt()}%)")
+                                                if (clip.keyframes.isNotEmpty()) append(" • ◆${clip.keyframes.size}")
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = ChalkWhite,
                                             maxLines = 1,
@@ -604,7 +747,12 @@ private fun DesktopMultiTrackCanvas(
                                             modifier = Modifier.weight(1f)
                                         )
                                         if (effectivelyMuted) {
-                                            Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = ErrorCrimson, modifier = Modifier.size(12.dp))
+                                            Icon(
+                                                Icons.AutoMirrored.Filled.VolumeOff,
+                                                contentDescription = "Muted",
+                                                tint = ErrorCrimson,
+                                                modifier = Modifier.size(12.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -696,27 +844,44 @@ private fun DesktopMultiTrackCanvas(
                         HorizontalDivider(color = BorderHairline.copy(alpha = 0.55f))
                     }
                 }
+            }
 
-                // Signature Electric Lime Playhead Needle + Handle Cap spanning all stacked tracks
-                Box(
-                    modifier = Modifier
-                        .offset(x = playheadXdp - 7.dp)
-                        .width(14.dp)
-                        .height(totalTracksHeightDp)
-                ) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cx = size.width / 2f
-                        val cap = Path().apply {
-                            moveTo(cx - 6.dp.toPx(), 0f)
-                            lineTo(cx + 6.dp.toPx(), 0f)
-                            lineTo(cx + 6.dp.toPx(), 9.dp.toPx())
-                            lineTo(cx, 15.dp.toPx())
-                            lineTo(cx - 6.dp.toPx(), 9.dp.toPx())
-                            close()
-                        }
-                        drawPath(cap, ElectricLime)
-                        drawLine(ElectricLime, Offset(cx, 14.dp.toPx()), Offset(cx, size.height), strokeWidth = 2.dp.toPx())
+            // FIXED CENTER CUTTING CURSOR: always pinned in the exact middle of the timeline viewport.
+            // Every track scrolls smoothly beneath this blade so pressing Split (S) cuts cleanly in the middle.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .width(24.dp)
+                    .fillMaxHeight()
+                    .testTag("desktop_fixed_center_playhead")
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width / 2f
+                    // Subtle dark backing halo so the Electric Lime cutting blade stays razor-sharp over bright clips
+                    drawLine(
+                        color = Color.Black.copy(alpha = 0.65f),
+                        start = Offset(cx, 16.dp.toPx()),
+                        end = Offset(cx, size.height),
+                        strokeWidth = 4.dp.toPx()
+                    )
+                    // Top cutting-blade cap
+                    val cap = Path().apply {
+                        moveTo(cx - 8.dp.toPx(), 0f)
+                        lineTo(cx + 8.dp.toPx(), 0f)
+                        lineTo(cx + 8.dp.toPx(), 11.dp.toPx())
+                        lineTo(cx, 18.dp.toPx())
+                        lineTo(cx - 8.dp.toPx(), 11.dp.toPx())
+                        close()
                     }
+                    drawPath(cap, ElectricLime, style = Fill)
+                    drawPath(cap, ObsidianBg, style = Stroke(width = 1.dp.toPx()))
+                    // Crisp Electric Lime center cut line spanning all tracks
+                    drawLine(
+                        color = ElectricLime,
+                        start = Offset(cx, 16.dp.toPx()),
+                        end = Offset(cx, size.height),
+                        strokeWidth = 2.dp.toPx()
+                    )
                 }
             }
         }

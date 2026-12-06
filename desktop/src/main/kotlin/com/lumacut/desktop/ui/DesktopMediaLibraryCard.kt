@@ -32,6 +32,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +68,8 @@ import com.lumacut.desktop.theme.TrackAudioRose
 import com.lumacut.desktop.theme.TrackOverlayEmerald
 import com.lumacut.desktop.theme.TrackVideoBlue
 import com.lumacut.shared.SharedColorGrade
+import com.lumacut.shared.SharedCreativeCatalog
+import com.lumacut.shared.SharedEffectCategory
 import com.lumacut.shared.SharedFilterPreset
 import com.lumacut.shared.SharedMediaAsset
 import com.lumacut.shared.SharedMediaKind
@@ -230,6 +236,7 @@ fun DesktopMediaLibraryCard(
                                 MediaBinAssetCard(
                                     asset = asset,
                                     thumbnail = state.mediaBinThumbnails[asset.id],
+                                    isProxyGenerating = asset.filePath in state.proxyGeneratingPaths,
                                     trackCount = vTrackCount,
                                     trackPrefix = "V",
                                     accent = TrackVideoBlue,
@@ -251,6 +258,7 @@ fun DesktopMediaLibraryCard(
                                 MediaBinAssetCard(
                                     asset = asset,
                                     thumbnail = null,
+                                    isProxyGenerating = false,
                                     trackCount = aTrackCount,
                                     trackPrefix = "A",
                                     accent = TrackAudioRose,
@@ -374,55 +382,150 @@ fun DesktopMediaLibraryCard(
                 }
             }
 
-            DesktopLibraryTab.TRANSITIONS, DesktopLibraryTab.EFFECTS -> {
+            DesktopLibraryTab.TRANSITIONS -> {
+                var selectedCategory by remember { mutableStateOf("All") }
+                val categories = remember {
+                    listOf("All") + SharedCreativeCatalog.transitions.map { it.category }.distinct()
+                }
+                val filteredTransitions = remember(selectedCategory) {
+                    if (selectedCategory == "All") SharedCreativeCatalog.transitions
+                    else SharedCreativeCatalog.transitions.filter { it.category == selectedCategory }
+                }
                 Column(
-                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(10.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("Clip Motion & Effects", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                    LibraryPresetTile(
-                        title = "Slow Motion (0.5x)",
-                        subtitle = "Cinematic half-speed playback on selected clip",
-                        accent = TrackVideoBlue,
-                        onClick = {
-                            ensureVideoSelected(state, controller)
-                            controller.updateSelectedVideoSpeed(0.5f)
+                    Text(
+                        text = "50 Transitions (${filteredTransitions.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricLime,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            val active = cat == selectedCategory
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (active) LimeContainer else ActiveRail)
+                                    .border(1.dp, if (active) ElectricLime else BorderHairline, RoundedCornerShape(5.dp))
+                                    .clickable { selectedCategory = cat }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(cat, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = if (active) ElectricLime else SilverMuted)
+                            }
                         }
-                    )
-                    LibraryPresetTile(
-                        title = "Fast Montage (2.0x)",
-                        subtitle = "Double-speed timelapse feel on selected clip",
-                        accent = ElectricLime,
-                        onClick = {
-                            ensureVideoSelected(state, controller)
-                            controller.updateSelectedVideoSpeed(2.0f)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        filteredTransitions.forEach { tr ->
+                            val isApplied = state.selectedVideoClip?.transitionInId == tr.id
+                            LibraryPresetTile(
+                                title = if (isApplied) "✓ ${tr.name}" else tr.name,
+                                subtitle = "${tr.category} · ${tr.defaultDurationMs}ms · xfade:${tr.xfadeName}",
+                                accent = parseLibraryAccent(tr.accentHex, ElectricLime),
+                                onClick = {
+                                    ensureVideoSelected(state, controller)
+                                    controller.applyTransitionToSelected(tr.id, tr.defaultDurationMs.coerceAtLeast(300L))
+                                }
+                            )
                         }
+                    }
+                }
+            }
+
+            DesktopLibraryTab.EFFECTS -> {
+                var selectedFxCat by remember { mutableStateOf<SharedEffectCategory?>(null) }
+                val filteredEffects = remember(selectedFxCat) {
+                    if (selectedFxCat == null) SharedCreativeCatalog.visualEffects
+                    else SharedCreativeCatalog.visualEffects.filter { it.category == selectedFxCat }
+                }
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "${SharedCreativeCatalog.visualEffects.size} Visual Effects (${filteredEffects.size})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricLime,
+                        fontWeight = FontWeight.Bold
                     )
-                    LibraryPresetTile(
-                        title = "Reverse Clip",
-                        subtitle = "Toggle reverse playback direction (R)",
-                        accent = TrackAudioRose,
-                        onClick = {
-                            ensureVideoSelected(state, controller)
-                            controller.toggleReverseSelected()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(if (selectedFxCat == null) LimeContainer else ActiveRail)
+                                .border(1.dp, if (selectedFxCat == null) ElectricLime else BorderHairline, RoundedCornerShape(5.dp))
+                                .clickable { selectedFxCat = null }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text("All", style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = if (selectedFxCat == null) ElectricLime else SilverMuted)
                         }
-                    )
-                    LibraryPresetTile(
-                        title = "Freeze Frame (2.0s)",
-                        subtitle = "Insert still hold frame at playhead (F)",
-                        accent = TrackOverlayEmerald,
-                        onClick = { controller.insertFreezeFrameAtPlayhead() }
-                    )
+                        SharedEffectCategory.entries.forEach { cat ->
+                            val active = cat == selectedFxCat
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (active) LimeContainer else ActiveRail)
+                                    .border(1.dp, if (active) ElectricLime else BorderHairline, RoundedCornerShape(5.dp))
+                                    .clickable { selectedFxCat = cat }
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(cat.label, style = MaterialTheme.typography.labelSmall, fontSize = 10.sp, color = if (active) ElectricLime else SilverMuted)
+                            }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        LibraryPresetTile(
+                            title = "Clear Effect (Original)",
+                            subtitle = "Reset visual effect & neutral grade on selected clip",
+                            accent = SilverMuted,
+                            onClick = {
+                                ensureVideoSelected(state, controller)
+                                controller.applyVisualEffectToSelected(null)
+                            }
+                        )
+                        filteredEffects.forEach { fx ->
+                            val isApplied = state.selectedVideoClip?.effectId == fx.id
+                            LibraryPresetTile(
+                                title = if (isApplied) "✓ ${fx.name}" else fx.name,
+                                subtitle = "${fx.category.label} · C:${(fx.contrast * 100).toInt()}% S:${(fx.saturation * 100).toInt()}%",
+                                accent = parseLibraryAccent(fx.previewAccentHex, TrackVideoBlue),
+                                onClick = {
+                                    ensureVideoSelected(state, controller)
+                                    controller.applyVisualEffectToSelected(fx.id)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun parseLibraryAccent(hex: String, fallback: Color): Color = runCatching {
+    val clean = hex.removePrefix("#")
+    val rgb = clean.toLong(16)
+    if (clean.length == 6) Color(0xFF000000L or rgb) else Color(rgb)
+}.getOrDefault(fallback)
+
 @Composable
 private fun MediaBinAssetCard(
     asset: SharedMediaAsset,
     thumbnail: ImageBitmap?,
+    isProxyGenerating: Boolean,
     trackCount: Int,
     trackPrefix: String,
     accent: Color,
@@ -491,6 +594,20 @@ private fun MediaBinAssetCard(
                     fontSize = 10.sp,
                     maxLines = 1
                 )
+                if (asset.isHighRes4K) {
+                    val proxyReady = !asset.proxyFilePath.isNullOrBlank()
+                    Text(
+                        text = when {
+                            isProxyGenerating -> "Building 720p proxy…"
+                            proxyReady -> "720p Proxy Ready (4K Export)"
+                            else -> "4K Source"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (proxyReady) ElectricLime else SilverMuted,
+                        fontSize = 9.sp,
+                        fontWeight = if (proxyReady) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                }
             }
 
             Box(

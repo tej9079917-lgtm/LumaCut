@@ -344,11 +344,12 @@ class DesktopMediaEngine {
             "-loglevel", "error",
             "-threads", "2",
             "-ss", seekSec,
-            "-t", durSec,
             "-i", clip.filePath,
+            "-t", durSec,
             "-an",
             "-vf", vfChain,
             "-f", "image2pipe",
+            "-strict", "-1",
             "-vcodec", "mjpeg",
             "-q:v", mode.jpegQuality.toString(),
             "-"
@@ -364,8 +365,8 @@ class DesktopMediaEngine {
             registerProcess(started)
 
             val stream = started.inputStream
-            val readBuf = ByteArray(8192)
-            val startWallMs = System.currentTimeMillis()
+            val readBuf = ByteArray(16384)
+            var firstFrameWallMs = -1L
             var frameIndex = 0L
 
             val pendingFrames = ArrayDeque<ByteArray>(2)
@@ -383,15 +384,19 @@ class DesktopMediaEngine {
                 while (pendingFrames.isNotEmpty() && coroutineContext.isActive) {
                     val jpeg = pendingFrames.removeFirst()
                     val bmp = SkiaBitmapUtil.decodeBitmap(jpeg)
-                    val targetElapsed = frameIndex * frameIntervalMs
-                    frameIndex++
                     if (bmp != null) {
-                        val nowElapsed = System.currentTimeMillis() - startWallMs
+                        val now = System.currentTimeMillis()
+                        if (firstFrameWallMs < 0L) {
+                            firstFrameWallMs = now
+                        }
+                        val targetElapsed = frameIndex * frameIntervalMs
+                        frameIndex++
+                        val nowElapsed = now - firstFrameWallMs
                         val waitMs = targetElapsed - nowElapsed
                         if (waitMs > 4L) {
-                            delay(waitMs.coerceAtMost(120L))
+                            delay(waitMs.coerceAtMost(100L))
                         }
-                        val actualElapsed = (System.currentTimeMillis() - startWallMs).coerceAtMost(timelineSpanMs)
+                        val actualElapsed = (System.currentTimeMillis() - firstFrameWallMs).coerceAtMost(timelineSpanMs)
                         onFrame(bmp, actualElapsed)
                     }
                 }
@@ -480,6 +485,8 @@ class DesktopMediaEngine {
                     add(vf)
                     add("-f")
                     add("image2pipe")
+                    add("-strict")
+                    add("-1")
                     add("-vcodec")
                     add("mjpeg")
                     add("-q:v")
@@ -528,7 +535,62 @@ class DesktopMediaEngine {
         if (clip.flipVertical) parts += "vflip"
         val colorChain = FfmpegCommandBuilder.buildColorFilterChain(clip.colorGrade)
         if (colorChain.isNotEmpty()) parts += colorChain
+        // Guarantee MJPEG-compatible 8-bit full-range YUV so 10-bit/HDR 4K clips never fail decoding
+        parts += "format=yuvj420p"
         return parts.joinToString(",")
+    }
+
+    /**
+     * Generates a lightweight, intra-friendly 720p H.264 editing proxy for 4K/high-res source videos
+     * so playback and scrubbing stay smooth on laptops without freezing. Final export always uses original 4K.
+     */
+    suspend fun generateProxy720p(sourceFile: File): File? = withContext(Dispatchers.IO) {
+        if (!availability.isAvailable || !sourceFile.exists() || !sourceFile.isFile) return@withContext null
+        val proxyDir = File(System.getProperty("user.home"), ".lumacut/proxies").apply { mkdirs() }
+        val key = "${sourceFile.absolutePath}|${sourceFile.length()}|${sourceFile.lastModified()}".hashCode().toUInt().toString(16)
+        val outFile = File(proxyDir, "proxy_${key}_720p.mp4")
+        if (outFile.exists() && outFile.length() > 16_384L) return@withContext outFile
+
+        val tmpFile = File(proxyDir, "proxy_${key}_720p.tmp.mp4")
+        var proc: Process? = null
+        val ok = try {
+            val cmd = listOf(
+                availability.ffmpegPath,
+                "-y",
+                "-hide_banner",
+                "-loglevel", "error",
+                "-threads", "2",
+                "-i", sourceFile.absolutePath,
+                "-vf", "scale=-2:720:force_original_aspect_ratio=decrease,format=yuv420p",
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "26",
+                "-g", "15",
+                "-movflags", "+faststart",
+                "-c:a", "aac",
+                "-b:a", "128k",
+                tmpFile.absolutePath
+            )
+            val started = ProcessBuilder(cmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            proc = started
+            registerProcess(started)
+            val finished = started.waitFor(120, TimeUnit.SECONDS)
+            finished && started.exitValue() == 0 && tmpFile.exists() && tmpFile.length() > 16_384L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            unregisterAndKill(proc)
+        }
+
+        if (ok) {
+            if (outFile.exists()) outFile.delete()
+            if (tmpFile.renameTo(outFile)) outFile else tmpFile
+        } else {
+            runCatching { tmpFile.delete() }
+            null
+        }
     }
 
     /**
@@ -761,8 +823,8 @@ class DesktopMediaEngine {
                 IllegalStateException("FFmpeg was not found. Install FFmpeg or use the Windows release bundle.")
             )
         }
-        if (timeline.baseVideoClips().isEmpty()) {
-            return@withContext Result.failure(IllegalStateException("Add at least one clip to track V1 before exporting."))
+        if (timeline.videoClips.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Add at least one video clip to the timeline before exporting."))
         }
 
         val outFile = File(config.outputPath)

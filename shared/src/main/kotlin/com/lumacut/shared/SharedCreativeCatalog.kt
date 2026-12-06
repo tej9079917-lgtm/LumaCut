@@ -151,30 +151,67 @@ object SharedCreativeCatalog {
     )
 
     val transitions: List<SharedTransitionPreset> = listOf(
+        // Basic & Fade (6)
         SharedTransitionPreset("tr_none", "Cut (None)", "Basic", 0L, "fade", "#64748B"),
         SharedTransitionPreset("tr_cross_dissolve", "Cross Dissolve", "Basic", 500L, "fade", "#38BDF8"),
         SharedTransitionPreset("tr_fade_black", "Dip to Black", "Basic", 600L, "fadeblack", "#94A3B8"),
         SharedTransitionPreset("tr_fade_white", "Flash White", "Light", 450L, "fadewhite", "#F8FAFC"),
+        SharedTransitionPreset("tr_fade_grays", "Luma Gray Fade", "Basic", 550L, "fadegrays", "#CBD5E1"),
+        SharedTransitionPreset("tr_dissolve", "Film Dissolve", "Cinema", 700L, "dissolve", "#60A5FA"),
+
+        // Wipes (10)
         SharedTransitionPreset("tr_wipe_left", "Wipe Left", "Wipe", 500L, "wipeleft", "#C8FF00"),
         SharedTransitionPreset("tr_wipe_right", "Wipe Right", "Wipe", 500L, "wiperight", "#C8FF00"),
         SharedTransitionPreset("tr_wipe_up", "Wipe Up", "Wipe", 500L, "wipeup", "#10B981"),
         SharedTransitionPreset("tr_wipe_down", "Wipe Down", "Wipe", 500L, "wipedown", "#10B981"),
+        SharedTransitionPreset("tr_wipe_tl", "Wipe Top-Left", "Wipe", 550L, "wipetl", "#34D399"),
+        SharedTransitionPreset("tr_wipe_tr", "Wipe Top-Right", "Wipe", 550L, "wipetr", "#34D399"),
+        SharedTransitionPreset("tr_wipe_bl", "Wipe Bot-Left", "Wipe", 550L, "wipebl", "#2DD4BF"),
+        SharedTransitionPreset("tr_wipe_br", "Wipe Bot-Right", "Wipe", 550L, "wipebr", "#2DD4BF"),
+        SharedTransitionPreset("tr_diag_tl", "Diagonal TL", "Wipe", 550L, "diagtl", "#818CF8"),
+        SharedTransitionPreset("tr_diag_tr", "Diagonal TR", "Wipe", 550L, "diagtr", "#818CF8"),
+
+        // Diagonals & Splits (8)
+        SharedTransitionPreset("tr_diag_bl", "Diagonal BL", "Wipe", 550L, "diagbl", "#A78BFA"),
+        SharedTransitionPreset("tr_diag_br", "Diagonal BR", "Wipe", 550L, "diagbr", "#A78BFA"),
+        SharedTransitionPreset("tr_horz_open", "Curtain Open", "Cinema", 650L, "horzopen", "#34D399"),
+        SharedTransitionPreset("tr_horz_close", "Curtain Close", "Cinema", 650L, "horzclose", "#10B981"),
+        SharedTransitionPreset("tr_vert_open", "Barn Open", "Cinema", 650L, "vertopen", "#F59E0B"),
+        SharedTransitionPreset("tr_vert_close", "Barn Close", "Cinema", 650L, "vertclose", "#D97706"),
+        SharedTransitionPreset("tr_hl_slice", "Horiz Slice L", "Glitch", 450L, "hlslice", "#06B6D4"),
+        SharedTransitionPreset("tr_hr_slice", "Horiz Slice R", "Glitch", 450L, "hrslice", "#06B6D4"),
+
+        // Slides & Covers (10)
         SharedTransitionPreset("tr_slide_left", "Slide Left", "Slide", 450L, "slideleft", "#F59E0B"),
         SharedTransitionPreset("tr_slide_right", "Slide Right", "Slide", 450L, "slideright", "#F59E0B"),
         SharedTransitionPreset("tr_slide_up", "Slide Up", "Slide", 450L, "slideup", "#FB923C"),
         SharedTransitionPreset("tr_slide_down", "Slide Down", "Slide", 450L, "slidedown", "#FB923C"),
+        SharedTransitionPreset("tr_cover_left", "Cover Left", "Slide", 500L, "coverleft", "#F97316"),
+        SharedTransitionPreset("tr_cover_right", "Cover Right", "Slide", 500L, "coverright", "#F97316"),
+        SharedTransitionPreset("tr_cover_up", "Cover Up", "Slide", 500L, "coverup", "#EA580C"),
+        SharedTransitionPreset("tr_cover_down", "Cover Down", "Slide", 500L, "coverdown", "#EA580C"),
+        SharedTransitionPreset("tr_reveal_left", "Reveal Left", "Slide", 500L, "revealleft", "#FBBF24"),
+        SharedTransitionPreset("tr_reveal_right", "Reveal Right", "Slide", 500L, "revealright", "#FBBF24"),
+
+        // Motion, Whip & Zoom (8)
         SharedTransitionPreset("tr_smooth_left", "Whip Pan Left", "Motion", 400L, "smoothleft", "#EF4444"),
         SharedTransitionPreset("tr_smooth_right", "Whip Pan Right", "Motion", 400L, "smoothright", "#EF4444"),
+        SharedTransitionPreset("tr_smooth_up", "Whip Pan Up", "Motion", 400L, "smoothup", "#F43F5E"),
+        SharedTransitionPreset("tr_smooth_down", "Whip Pan Down", "Motion", 400L, "smoothdown", "#F43F5E"),
+        SharedTransitionPreset("tr_zoom_in", "Zoom Smash", "Motion", 450L, "zoomin", "#FACC15"),
+        SharedTransitionPreset("tr_squeeze_h", "Squeeze Horiz", "Motion", 450L, "squeezeh", "#EAB308"),
+        SharedTransitionPreset("tr_squeeze_v", "Squeeze Vert", "Motion", 450L, "squeezev", "#CA8A04"),
+        SharedTransitionPreset("tr_hblur", "Motion Blur", "Motion", 500L, "hblur", "#38BDF8"),
+
+        // Shapes, Glitch & Cinema Light (8)
         SharedTransitionPreset("tr_circle_open", "Iris Open", "Shape", 650L, "circleopen", "#A855F7"),
         SharedTransitionPreset("tr_circle_close", "Iris Close", "Shape", 650L, "circleclose", "#A855F7"),
         SharedTransitionPreset("tr_circle_crop", "Circle Crop", "Shape", 600L, "circlecrop", "#EC4899"),
         SharedTransitionPreset("tr_rect_crop", "Cinema Shutter", "Shape", 550L, "rectcrop", "#F43F5E"),
         SharedTransitionPreset("tr_radial", "Clock Wipe", "Shape", 650L, "radial", "#14B8A6"),
         SharedTransitionPreset("tr_pixelize", "Pixel Glitch", "Glitch", 500L, "pixelize", "#22D3EE"),
-        SharedTransitionPreset("tr_diag_tl", "Diagonal Sweep", "Wipe", 550L, "diagtl", "#818CF8"),
-        SharedTransitionPreset("tr_zoom_in", "Zoom Smash", "Motion", 450L, "zoomin", "#FACC15"),
-        SharedTransitionPreset("tr_horz_open", "Curtain Open", "Cinema", 650L, "horzopen", "#34D399"),
-        SharedTransitionPreset("tr_dissolve", "Film Dissolve", "Cinema", 700L, "dissolve", "#60A5FA")
+        SharedTransitionPreset("tr_vu_slice", "Vert Slice Up", "Glitch", 450L, "vuslice", "#D946EF"),
+        SharedTransitionPreset("tr_hl_wind", "Wind Streak", "Light", 550L, "hlwind", "#F472B6")
     )
 
     val animations: List<SharedAnimationPreset> = listOf(

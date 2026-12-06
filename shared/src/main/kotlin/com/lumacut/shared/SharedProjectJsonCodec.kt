@@ -8,7 +8,7 @@ import java.util.Locale
  */
 object SharedProjectJsonCodec {
 
-    private const val SCHEMA_VERSION = 4
+    private const val SCHEMA_VERSION = 5
 
     fun encode(state: SharedTimelineState): String = buildString {
         appendLine("{")
@@ -71,7 +71,8 @@ object SharedProjectJsonCodec {
             appendLine("      \"width\": ${asset.width},")
             appendLine("      \"height\": ${asset.height},")
             appendLine("      \"hasAudioStream\": ${asset.hasAudioStream},")
-            appendLine("      \"importedAtMs\": ${asset.importedAtMs}")
+            appendLine("      \"importedAtMs\": ${asset.importedAtMs},")
+            appendLine("      \"proxyFilePath\": ${q(asset.proxyFilePath.orEmpty())}")
             append("    }")
             if (idx < state.mediaBin.lastIndex) append(",")
             appendLine()
@@ -125,8 +126,16 @@ object SharedProjectJsonCodec {
             appendLine("      \"timelineStartMs\": ${c.timelineStartMs},")
             appendLine("      \"scale\": ${f(c.scale)},")
             appendLine("      \"opacity\": ${f(c.opacity)},")
+            appendLine("      \"rotationDeg\": ${f(c.rotationDeg)},")
             appendLine("      \"offsetXNorm\": ${f(c.offsetXNorm)},")
-            appendLine("      \"offsetYNorm\": ${f(c.offsetYNorm)}")
+            appendLine("      \"offsetYNorm\": ${f(c.offsetYNorm)},")
+            appendLine("      \"proxyFilePath\": ${q(c.proxyFilePath.orEmpty())},")
+            append("      \"keyframes\": [")
+            c.keyframes.forEachIndexed { kIdx, kf ->
+                if (kIdx > 0) append(", ")
+                append("{\"id\":${q(kf.id)},\"t\":${kf.timeOffsetMs},\"s\":${f(kf.scale)},\"o\":${f(kf.opacity)},\"r\":${f(kf.rotationDeg)},\"x\":${f(kf.offsetXNorm)},\"y\":${f(kf.offsetYNorm)},\"e\":${q(kf.easing.name)}}")
+            }
+            appendLine("]")
             append("    }")
             if (idx < state.videoClips.lastIndex) append(",")
             appendLine()
@@ -271,7 +280,8 @@ object SharedProjectJsonCodec {
                 width = item.int("width") ?: 1920,
                 height = item.int("height") ?: 1080,
                 hasAudioStream = item.bool("hasAudioStream") ?: true,
-                importedAtMs = item.long("importedAtMs") ?: System.currentTimeMillis()
+                importedAtMs = item.long("importedAtMs") ?: System.currentTimeMillis(),
+                proxyFilePath = item.str("proxyFilePath")?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -335,10 +345,27 @@ object SharedProjectJsonCodec {
                 ),
                 scale = item.float("scale") ?: 1f,
                 opacity = item.float("opacity") ?: 1f,
+                rotationDeg = item.float("rotationDeg") ?: 0f,
                 trackIndex = item.int("trackIndex") ?: 0,
                 timelineStartMs = item.long("timelineStartMs") ?: 0L,
                 offsetXNorm = item.float("offsetXNorm") ?: 0.5f,
-                offsetYNorm = item.float("offsetYNorm") ?: 0.5f
+                offsetYNorm = item.float("offsetYNorm") ?: 0.5f,
+                proxyFilePath = item.str("proxyFilePath")?.takeIf { it.isNotBlank() },
+                keyframes = item.arr("keyframes").map { k ->
+                    val easing = k.str("e")
+                        ?.let { name -> SharedEasingCurve.entries.firstOrNull { it.name == name } }
+                        ?: SharedEasingCurve.EASE_IN_OUT
+                    SharedTransformKeyframe(
+                        id = k.str("id") ?: java.util.UUID.randomUUID().toString(),
+                        timeOffsetMs = k.long("t") ?: 0L,
+                        scale = k.float("s") ?: 1f,
+                        opacity = k.float("o") ?: 1f,
+                        rotationDeg = k.float("r") ?: 0f,
+                        offsetXNorm = k.float("x") ?: 0.5f,
+                        offsetYNorm = k.float("y") ?: 0.5f,
+                        easing = easing
+                    )
+                }
             )
         }
 

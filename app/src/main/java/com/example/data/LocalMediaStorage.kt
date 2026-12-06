@@ -18,7 +18,9 @@ data class ImportedVideoMeta(
     val uriString: String,
     val displayName: String,
     val durationMs: Long,
-    val thumbnailPath: String?
+    val thumbnailPath: String?,
+    val width: Int = 1920,
+    val height: Int = 1080
 )
 
 data class ImportedImageMeta(
@@ -152,6 +154,8 @@ class LocalMediaStorage(private val context: Context) {
             val resolvedUriString = tryPersistOrCopyMedia(uri, "vid", "mp4")
 
             var durationMs = 5000L
+            var videoWidth = 1920
+            var videoHeight = 1080
             var thumbPath: String? = null
             val retriever = MediaMetadataRetriever()
             try {
@@ -163,6 +167,17 @@ class LocalMediaStorage(private val context: Context) {
                 }
                 val durStr = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
                 durationMs = durStr?.toLongOrNull()?.coerceAtLeast(500L) ?: 5000L
+
+                val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1920
+                val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 1080
+                val rot = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rot == 90 || rot == 270) {
+                    videoWidth = rawH
+                    videoHeight = rawW
+                } else {
+                    videoWidth = rawW
+                    videoHeight = rawH
+                }
 
                 val frame = retriever.getFrameAtTime(
                     (durationMs * 1000L / 4L).coerceAtMost(2_000_000L),
@@ -186,7 +201,9 @@ class LocalMediaStorage(private val context: Context) {
                 uriString = resolvedUriString,
                 displayName = cleanName.take(28),
                 durationMs = durationMs,
-                thumbnailPath = thumbPath
+                thumbnailPath = thumbPath,
+                width = videoWidth,
+                height = videoHeight
             )
         }
     }

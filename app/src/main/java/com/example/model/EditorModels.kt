@@ -701,8 +701,17 @@ data class MainClip(
     val aiCutout: AiCutoutSettings = AiCutoutSettings(),
     val mask: MaskSettings = MaskSettings(),
     val isReversed: Boolean = false,
-    val compoundGroupId: String? = null
+    val compoundGroupId: String? = null,
+    val proxyUri: String? = null,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0
 ) {
+    val isHighRes4K: Boolean
+        get() = maxOf(sourceWidth, sourceHeight) >= 2560 || minOf(sourceWidth, sourceHeight) >= 1440
+
+    fun previewUri(useProxies: Boolean): String =
+        if (useProxies && !proxyUri.isNullOrBlank()) proxyUri else uri
+
     val rawTrimDurationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(250L)
 
@@ -760,8 +769,17 @@ data class OverlayLayer(
     val fullFrameFill: Boolean = false,
     val crop: CropRect = CropRect(),
     val keyframes: List<TransformKeyframe> = emptyList(),
-    val isVideoMuted: Boolean = true
+    val isVideoMuted: Boolean = true,
+    val proxyVideoUri: String? = null,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0
 ) {
+    val isHighRes4K: Boolean
+        get() = maxOf(sourceWidth, sourceHeight) >= 2560 || minOf(sourceWidth, sourceHeight) >= 1440
+
+    fun previewVideoUri(useProxies: Boolean): String? =
+        if (useProxies && !proxyVideoUri.isNullOrBlank()) proxyVideoUri else videoUri
+
     val endTimeMs: Long
         get() = startTimeMs + durationMs.coerceAtLeast(300L)
 }

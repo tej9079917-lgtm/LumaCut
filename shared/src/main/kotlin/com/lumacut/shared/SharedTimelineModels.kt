@@ -64,7 +64,8 @@ data class SharedTextOverlay(
     val strokeColorHex: String = "#000000",
     val inAnimationId: String? = null,
     val outAnimationId: String? = null,
-    val loopAnimationId: String? = null
+    val loopAnimationId: String? = null,
+    val keyframes: List<SharedTransformKeyframe> = emptyList()
 ) {
     val endTimeMs: Long get() = startTimeMs.coerceAtLeast(0L) + durationMs.coerceAtLeast(250L)
 }
@@ -287,8 +288,11 @@ data class SharedMediaAsset(
     val width: Int = 1920,
     val height: Int = 1080,
     val hasAudioStream: Boolean = true,
-    val importedAtMs: Long = System.currentTimeMillis()
-)
+    val importedAtMs: Long = System.currentTimeMillis(),
+    val proxyFilePath: String? = null
+) {
+    val isHighRes4K: Boolean get() = kind == SharedMediaKind.VIDEO && (width >= 2560 || height >= 1440)
+}
 
 data class SharedVideoClip(
     val id: String = UUID.randomUUID().toString(),
@@ -328,9 +332,11 @@ data class SharedVideoClip(
     val trackIndex: Int = 0,
     val timelineStartMs: Long = 0L,
     val offsetXNorm: Float = 0.5f,
-    val offsetYNorm: Float = 0.5f
+    val offsetYNorm: Float = 0.5f,
+    val keyframes: List<SharedTransformKeyframe> = emptyList()
 ) {
     val isOverlayLayer: Boolean get() = trackIndex > 0
+    val isHighRes4K: Boolean get() = !isFreezeFrame && (width >= 2560 || height >= 1440)
 
     val safeSpeed: Float get() = speed.coerceIn(0.25f, 4f)
 

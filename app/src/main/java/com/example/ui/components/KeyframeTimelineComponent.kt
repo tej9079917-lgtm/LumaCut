@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -40,9 +43,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.model.KeyframeEasing
 import com.example.model.KeyframeEvaluator
 import com.example.model.TransformKeyframe
 import com.example.ui.theme.ActiveRail
+import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.ChalkWhite
 import com.example.ui.theme.CinemaAmber
@@ -50,9 +56,9 @@ import com.example.ui.theme.InspectorCharcoal
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SilverMuted
 import com.example.ui.theme.SlateDim
-import com.example.ui.theme.TrackVideoBlue
 import com.example.ui.theme.TrackFxViolet
 import com.example.ui.theme.TrackOverlayEmerald
+import com.example.ui.theme.TrackVideoBlue
 import kotlin.math.abs
 
 enum class KeyframePropertyLane(
@@ -67,11 +73,12 @@ enum class KeyframePropertyLane(
 }
 
 /**
- * Interactive multi-lane Keyframe Animation Timeline component allowing users to:
+ * Interactive multi-lane Keyframe Animation Timeline component with visual easing curves:
  * - Scrub the playhead across the clip/layer duration
  * - Tap any lane to place or select animation markers
  * - Drag diamond keyframe markers horizontally in time for Position, Scale, Opacity & Rotation
- * - Inspect live interpolated property sparklines across each track lane
+ * - Live interpolated Bezier easing curve sparklines & shaded velocity fills on every track lane
+ * - Inline visual easing curve selector pills with miniature live curve previews
  */
 @Composable
 fun KeyframeAnimationTimeline(
@@ -85,6 +92,8 @@ fun KeyframeAnimationTimeline(
     onPlaceKeyframeAtLocalMs: (Long) -> Unit,
     onMoveKeyframe: (keyframeId: String, newLocalMs: Long) -> Unit,
     onFinishDragKeyframe: () -> Unit = {},
+    activeEasing: KeyframeEasing? = null,
+    onSelectEasing: ((KeyframeEasing) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val safeDurationMs = durationMs.coerceAtLeast(300L)
@@ -183,11 +192,11 @@ fun KeyframeAnimationTimeline(
 
             Spacer(modifier = Modifier.width(6.dp))
 
-            // Right interactive Canvas (time ruler + 4 animation lanes + draggable diamonds)
+            // Right interactive Canvas (time ruler + 4 animation lanes + easing curve sparklines + draggable diamonds)
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(142.dp)
+                    .height(146.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(InspectorCharcoal)
                     .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
@@ -199,7 +208,6 @@ fun KeyframeAnimationTimeline(
                                 val frac = ((tapOffset.x - padX) / trackW).coerceIn(0f, 1f)
                                 val tappedMs = (frac * latestDurationMs).toLong()
 
-                                // Hit-test existing keyframe diamonds first
                                 val hitKf = latestKeyframes.minByOrNull { kf ->
                                     val kfX = padX + (kf.timeOffsetMs.toFloat() / latestDurationMs) * trackW
                                     abs(kfX - tapOffset.x)
@@ -296,7 +304,6 @@ fun KeyframeAnimationTimeline(
                             end = Offset(tx, rulerH),
                             strokeWidth = if (isMajor) 1.5f else 1f
                         )
-                        // Subtle vertical grid guide down through lanes
                         if (isMajor) {
                             drawLine(
                                 color = BorderHairline.copy(alpha = 0.35f),
@@ -307,9 +314,10 @@ fun KeyframeAnimationTimeline(
                         }
                     }
 
-                    // Draw each lane's background highlight, curve sparkline, and diamond markers
+                    // Draw each lane's highlight, visual easing curve sparkline + shaded fill, and diamond markers
                     lanes.forEachIndexed { laneIdx, lane ->
                         val topY = rulerH + laneIdx * laneH
+                        val bottomY = topY + laneH
                         val centerY = topY + laneH * 0.5f
                         val isSelectedLane = lane == selectedLane
 
@@ -320,14 +328,12 @@ fun KeyframeAnimationTimeline(
                                 size = androidx.compose.ui.geometry.Size(size.width, laneH)
                             )
                         }
-                        // Lane baseline separator
                         drawLine(
                             color = BorderHairline.copy(alpha = 0.45f),
-                            start = Offset(0f, topY + laneH),
-                            end = Offset(size.width, topY + laneH),
+                            start = Offset(0f, bottomY),
+                            end = Offset(size.width, bottomY),
                             strokeWidth = 1f
                         )
-                        // Midline dashed guide
                         drawLine(
                             color = SlateDim.copy(alpha = 0.25f),
                             start = Offset(padX, centerY),
@@ -336,10 +342,11 @@ fun KeyframeAnimationTimeline(
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
                         )
 
-                        // Interpolated sparkline connecting keyframes
+                        // Interpolated easing curve sparkline + subtle gradient fill connecting keyframes
                         if (sortedKeyframes.size >= 2) {
                             val sparkPath = Path()
-                            val steps = 40
+                            val fillPath = Path()
+                            val steps = 56
                             for (s in 0..steps) {
                                 val frac = s.toFloat() / steps.toFloat()
                                 val sampleMs = (frac * safeDurationMs).toLong()
@@ -356,14 +363,52 @@ fun KeyframeAnimationTimeline(
                                     KeyframePropertyLane.ROTATION -> ((eval.rotationDegrees + 180f) / 360f).coerceIn(0f, 1f)
                                 }
                                 val sx = padX + frac * trackW
-                                val sy = topY + laneH - (0.18f + normVal * 0.64f) * laneH
-                                if (s == 0) sparkPath.moveTo(sx, sy) else sparkPath.lineTo(sx, sy)
+                                val sy = bottomY - (0.14f + normVal * 0.72f) * laneH
+                                if (s == 0) {
+                                    sparkPath.moveTo(sx, sy)
+                                    fillPath.moveTo(sx, bottomY - 1f)
+                                    fillPath.lineTo(sx, sy)
+                                } else {
+                                    sparkPath.lineTo(sx, sy)
+                                    fillPath.lineTo(sx, sy)
+                                }
+                                if (s == steps) {
+                                    fillPath.lineTo(sx, bottomY - 1f)
+                                    fillPath.close()
+                                }
+                            }
+                            if (isSelectedLane) {
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(lane.color.copy(alpha = 0.28f), Color.Transparent),
+                                        startY = topY,
+                                        endY = bottomY
+                                    )
+                                )
                             }
                             drawPath(
                                 path = sparkPath,
-                                color = lane.color.copy(alpha = if (isSelectedLane) 0.9f else 0.5f),
+                                color = lane.color.copy(alpha = if (isSelectedLane) 0.95f else 0.55f),
                                 style = Stroke(width = if (isSelectedLane) 2.6f else 1.6f, cap = StrokeCap.Round)
                             )
+
+                            // Draw visual easing-segment handle dots at midpoints on the selected lane
+                            if (isSelectedLane) {
+                                for (idx in 0 until sortedKeyframes.lastIndex) {
+                                    val k0 = sortedKeyframes[idx]
+                                    val k1 = sortedKeyframes[idx + 1]
+                                    val midMs = (k0.timeOffsetMs + k1.timeOffsetMs) / 2L
+                                    val midX = padX + (midMs.toFloat() / safeDurationMs).coerceIn(0f, 1f) * trackW
+                                    val easedMid = KeyframeEvaluator.applyEasing(0.5f, k0.easing).coerceIn(0f, 1f)
+                                    val midY = bottomY - (0.20f + easedMid * 0.60f) * laneH
+                                    drawCircle(
+                                        color = lane.color.copy(alpha = 0.85f),
+                                        radius = 3.2f,
+                                        center = Offset(midX, midY)
+                                    )
+                                }
+                            }
                         }
 
                         // Keyframe Diamond Markers
@@ -435,6 +480,71 @@ fun KeyframeAnimationTimeline(
                 style = MaterialTheme.typography.labelSmall,
                 color = SlateDim
             )
+        }
+
+        // Inline Visual Easing Curve Strip directly inside the timeline card
+        if (onSelectEasing != null && sortedKeyframes.isNotEmpty()) {
+            val currentEasing = activeEasing
+                ?: sortedKeyframes.lastOrNull { it.timeOffsetMs <= localPlayheadMs }?.easing
+                ?: KeyframeEasing.EASE_IN_OUT
+            Spacer(modifier = Modifier.height(7.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("kf_timeline_easing_strip"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Curve:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted,
+                    fontWeight = FontWeight.SemiBold
+                )
+                KeyframeEasing.entries.forEach { preset ->
+                    val picked = preset == currentEasing
+                    val miniSamples = remember(preset) { KeyframeEvaluator.sampleCurve(preset, steps = 16) }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (picked) AmberContainer else ActiveRail)
+                            .border(
+                                1.dp,
+                                if (picked) CinemaAmber else BorderHairline,
+                                RoundedCornerShape(7.dp)
+                            )
+                            .clickable { onSelectEasing(preset) }
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                            .testTag("kf_timeline_curve_${preset.name.lowercase()}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Canvas(modifier = Modifier.size(width = 20.dp, height = 14.dp)) {
+                            val pad = 1.5f
+                            val w = (size.width - pad * 2f).coerceAtLeast(1f)
+                            val h = (size.height - pad * 2f).coerceAtLeast(1f)
+                            val p = Path()
+                            miniSamples.forEachIndexed { idx, (tx, ty) ->
+                                val px = pad + tx * w
+                                val py = pad + h - ty.coerceIn(-0.15f, 1.15f) * h
+                                if (idx == 0) p.moveTo(px, py) else p.lineTo(px, py)
+                            }
+                            drawPath(
+                                path = p,
+                                color = if (picked) CinemaAmber else SilverMuted,
+                                style = Stroke(width = 1.8f, cap = StrokeCap.Round)
+                            )
+                        }
+                        Text(
+                            text = preset.displayName,
+                            fontSize = 10.sp,
+                            color = if (picked) CinemaAmber else ChalkWhite,
+                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
         }
     }
 }
