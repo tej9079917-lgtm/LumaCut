@@ -1,0 +1,242 @@
+use crate::ffmpeg_engine::BackgroundEvent;
+use crate::models::AiProviderConfig;
+use serde::{Deserialize, Serialize};
+use std::sync::mpsc::Sender;
+use std::thread;
+
+#[derive(Debug, Clone)]
+pub struct AiChatMessage {
+    pub is_user: bool,
+    pub text: String,
+    pub badge: Option<String>,
+}
+
+/// Concrete, non-destructive, undoable editing actions produced by local or BYOK cloud AI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action")]
+pub enum AiEditAction {
+    ApplyCinematicLook { preset: String },
+    ApplyDarkThrillerLook,
+    ApplyFilmLook,
+    MatchClipColors,
+    ConvertAspectRatio { aspect: String },
+    AddSmoothTransitions { transition_id: String },
+    CleanDialogueAudio,
+    DetectScenes,
+    DetectSilences,
+    GenerateSmartSubtitles,
+    AddAnimatedTitle { text: String },
+    BlurBackground,
+    BuildRoughCut { max_seconds: u64 },
+}
+
+/// Deterministic offline natural-language planner so AI editing commands always produce real,
+/// editable, undoable timeline changes even with zero internet or API keys.
+pub fn plan_local_ai_actions(prompt: &str) -> (String, Vec<AiEditAction>) {
+    let q = prompt.to_ascii_lowercase();
+    let mut actions = Vec::new();
+    let mut notes = Vec::new();
+
+    if q.contains("thriller") || q.contains("dark") || q.contains("moody") || q.contains("noir") {
+        actions.push(AiEditAction::ApplyDarkThrillerLook);
+        notes.push("Applied a cool shadow / high-contrast Dark Thriller color node");
+    } else if q.contains("film") || q.contains("kodak") || q.contains("vintage") {
+        actions.push(AiEditAction::ApplyFilmLook);
+        notes.push("Added 35mm film color node + subtle Film Grain VFX node");
+    } else if q.contains("cinematic") || q.contains("color") || q.contains("grade") {
+        actions.push(AiEditAction::ApplyCinematicLook {
+            preset: "teal_orange".to_string(),
+        });
+        notes.push("Created an editable Teal & Orange primary color grading node");
+    }
+
+    if q.contains("match") && q.contains("color") {
+        actions.push(AiEditAction::MatchClipColors);
+        notes.push("Matched active clip's color node graph across V1 timeline clips");
+    }
+
+    if q.contains("vertical")
+        || q.contains("reel")
+        || q.contains("tiktok")
+        || q.contains("shorts")
+        || q.contains("9:16")
+    {
+        actions.push(AiEditAction::ConvertAspectRatio {
+            aspect: "9:16".to_string(),
+        });
+        notes.push("Reframed project sequence to 9:16 vertical format");
+    } else if q.contains("square") || q.contains("1:1") {
+        actions.push(AiEditAction::ConvertAspectRatio {
+            aspect: "1:1".to_string(),
+        });
+        notes.push("Reframed project sequence to 1:1 square format");
+    }
+
+    if q.contains("transition") || q.contains("smooth") || q.contains("dissolve") {
+        actions.push(AiEditAction::AddSmoothTransitions {
+            transition_id: "tr_dissolve".to_string(),
+        });
+        notes.push("Applied smooth Film Dissolve transitions across consecutive V1 cuts");
+    }
+
+    if q.contains("noise")
+        || q.contains("clean")
+        || q.contains("voice")
+        || q.contains("dialogue")
+        || q.contains("audio")
+    {
+        actions.push(AiEditAction::CleanDialogueAudio);
+        notes.push("Enabled Fairlight Voice Denoise, Compressor, De-Esser & -14 LUFS Loudnorm");
+    }
+
+    if q.contains("scene") || q.contains("shot") {
+        actions.push(AiEditAction::DetectScenes);
+        notes.push("Launched local FFmpeg scene-cut detection on the selected clip");
+    }
+
+    if q.contains("silence") || q.contains("dead space") || q.contains("jump cut") {
+        actions.push(AiEditAction::DetectSilences);
+        notes.push("Launched local FFmpeg silence detection to mark dead-space cuts");
+    }
+
+    if q.contains("subtitle") || q.contains("caption") || q.contains("transcrib") {
+        actions.push(AiEditAction::GenerateSmartSubtitles);
+        notes.push("Generated editable timed subtitle cues on the Subtitle track");
+    }
+
+    if q.contains("title") || q.contains("intro") || q.contains("outro") {
+        let title_text = if q.contains("intro") {
+            "WELCOME BACK • LUMACUT STUDIO"
+        } else if q.contains("outro") {
+            "THANKS FOR WATCHING • SUBSCRIBE"
+        } else {
+            "CINEMATIC CHAPTER TITLE"
+        };
+        actions.push(AiEditAction::AddAnimatedTitle {
+            text: title_text.to_string(),
+        });
+        notes.push("Inserted an editable animated title overlay at the playhead");
+    }
+
+    if q.contains("blur") && q.contains("background") {
+        actions.push(AiEditAction::BlurBackground);
+        notes.push("Inserted a Gaussian Blur + Vignette VFX node chain");
+    }
+
+    if q.contains("rough cut") || q.contains("highlight") || q.contains("travel") {
+        let max_s = if q.contains("30") { 30 } else { 60 };
+        actions.push(AiEditAction::BuildRoughCut { max_seconds: max_s });
+        notes.push("Assembled a rough cut from your Media Bin with smooth transitions");
+    }
+
+    if actions.is_empty() {
+        actions.push(AiEditAction::ApplyCinematicLook {
+            preset: "balanced".to_string(),
+        });
+        actions.push(AiEditAction::AddSmoothTransitions {
+            transition_id: "tr_fade".to_string(),
+        });
+        notes.push(
+            "Applied a balanced cinematic color node and cross-dissolve transitions (all editable & undoable)",
+        );
+    }
+
+    (notes.join(". ") + ".", actions)
+}
+
+/// Runs an AI assistant prompt asynchronously: uses user's optional Gemini or OpenAI API key
+/// when configured, and always produces a structured action plan backed by local fallbacks.
+pub fn run_ai_prompt_async(
+    prompt: String,
+    ai_config: AiProviderConfig,
+    timeline_context: String,
+    tx: Sender<BackgroundEvent>,
+) {
+    thread::spawn(move || {
+        let (local_summary, local_actions) = plan_local_ai_actions(&prompt);
+        let actions_json = serde_json::to_string(&local_actions).ok();
+
+        let gemini_key = ai_config.gemini_api_key.trim().to_string();
+        let openai_key = ai_config.openai_api_key.trim().to_string();
+
+        if !gemini_key.is_empty() {
+            let url = format!(
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
+            );
+            let sys = format!(
+                "You are LumaCut Studio's pro NLE editing assistant. Give a concise 2-sentence post-production action plan for this request: '{prompt}'. Current timeline: {timeline_context}."
+            );
+            let body = serde_json::json!({
+                "contents": [{"parts": [{"text": sys}]}]
+            });
+            if let Ok(resp) = ureq::post(&url).send_json(body) {
+                if let Ok(val) = resp.into_json::<serde_json::Value>() {
+                    if let Some(text) = val
+                        .pointer("/candidates/0/content/parts/0/text")
+                        .and_then(|v| v.as_str())
+                    {
+                        let _ = tx.send(BackgroundEvent::AiCommandResult {
+                            prompt,
+                            summary: format!("{}\nApplied: {local_summary}", text.trim()),
+                            actions_json,
+                            used_cloud: true,
+                        });
+                        return;
+                    }
+                }
+            }
+        } else if !openai_key.is_empty() {
+            let body = serde_json::json!({
+                "model": "gpt-4o-mini",
+                "messages": [
+                    {"role": "system", "content": "You are LumaCut Studio's NLE editing assistant. Reply in 2 concise sentences describing the edit."},
+                    {"role": "user", "content": format!("Request: {prompt}. Timeline: {timeline_context}")}
+                ]
+            });
+            if let Ok(resp) = ureq::post("https://api.openai.com/v1/chat/completions")
+                .set("Authorization", &format!("Bearer {openai_key}"))
+                .send_json(body)
+            {
+                if let Ok(val) = resp.into_json::<serde_json::Value>() {
+                    if let Some(text) = val
+                        .pointer("/choices/0/message/content")
+                        .and_then(|v| v.as_str())
+                    {
+                        let _ = tx.send(BackgroundEvent::AiCommandResult {
+                            prompt,
+                            summary: format!("{}\nApplied: {local_summary}", text.trim()),
+                            actions_json,
+                            used_cloud: true,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+
+        let _ = tx.send(BackgroundEvent::AiCommandResult {
+            prompt,
+            summary: local_summary,
+            actions_json,
+            used_cloud: false,
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn natural_language_planner_maps_complex_prompt_to_editable_actions() {
+        let (summary, actions) = plan_local_ai_actions(
+            "Make a 30-second vertical Instagram Reel, make it cinematic, clean the voice noise, and add subtitles",
+        );
+        assert!(!summary.is_empty());
+        assert!(actions.contains(&AiEditAction::ConvertAspectRatio {
+            aspect: "9:16".to_string()
+        }));
+        assert!(actions.contains(&AiEditAction::CleanDialogueAudio));
+        assert!(actions.contains(&AiEditAction::GenerateSmartSubtitles));
+    }
+}

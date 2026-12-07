@@ -1,9 +1,12 @@
 use crate::editor_state::{LumaCutState, Selection};
-use crate::models::{evaluate_clip_transform, format_timecode, EasingCurve, KeyframeProperty};
+use crate::models::{
+    evaluate_clip_transform, format_timecode, EasingCurve, EditTool, KeyframeProperty,
+};
 use crate::theme::{
-    audio_track_color, studio_card_frame, video_track_color, ACTIVE_RAIL, BORDER_HAIRLINE,
-    CHALK_WHITE, ELECTRIC_LIME, ERROR_CRIMSON, OBSIDIAN_BG, ON_LIME, SILVER_MUTED, SLATE_DIM,
-    TRACK_AUDIO_ROSE, TRACK_OVERLAY_CYAN, TRACK_TITLE_EMERALD, TRACK_VIDEO_BLUE,
+    audio_track_color, studio_card_frame, video_track_color, BORDER_HAIRLINE, CHALK_WHITE,
+    ELECTRIC_LIME, ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, HOVER_CTRL, ON_LIME,
+    PANEL_SURFACE, PRO_CRIMSON, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_AUDIO_FILL,
+    TRACK_OVERLAY_CYAN, TRACK_SUBTITLE_TEAL, TRACK_TITLE_AMBER, TRACK_VIDEO_BLUE, TRACK_VIDEO_FILL,
 };
 use crate::ui_panels::tab_chip;
 use eframe::egui::{
@@ -12,6 +15,9 @@ use eframe::egui::{
 use lumacut_mpv::MpvGpuPlayer;
 use std::sync::{Arc, Mutex};
 
+/// Multi-track DaVinci-inspired Timeline with Crimson Center Cutting Cursor, Tool Modes,
+/// Track Lock/Disable/Solo/Mute controls, Subtitle Track (Sub1), Keyframe Curve Drawer,
+/// and optional Compact Inline Audio Mixer (A1/A2/Bus1).
 pub fn render_bottom_timeline_card(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
@@ -20,17 +26,17 @@ pub fn render_bottom_timeline_card(
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
 
-        // Row 1: Sequence Tabs + Precision Editing Toolbar
+        // Row 1: Sequence Tabs + Tool Modes (A/T/B/R) + Precision Editing Toolbar
         render_timeline_toolbar(ui, state, mpv_arc);
-        ui.add_space(5.0);
+        ui.add_space(4.0);
 
         // Optional Row 2: Visual Keyframe & Easing Curve Drawer
         if state.show_keyframe_drawer {
             render_keyframe_curve_drawer(ui, state, mpv_arc);
-            ui.add_space(6.0);
+            ui.add_space(5.0);
         }
 
-        // Row 3: Multi-Track Timeline Canvas (Fixed Center Cutting Cursor) + Stereo dB Meter
+        // Row 3: Multi-Track Timeline Canvas + Optional Inline Audio Mixer Dock (matching Screenshot 3)
         render_centered_multitrack_canvas(ui, state, mpv_arc);
     });
 }
@@ -41,6 +47,7 @@ fn render_timeline_toolbar(
     mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
 ) {
     ui.horizontal_wrapped(|ui| {
+        // Sequence Tabs
         let seq_count = state.project.sequences.len();
         let active_idx = state.project.active_sequence_index;
         for idx in 0..seq_count {
@@ -54,10 +61,40 @@ fn render_timeline_toolbar(
             }
         }
         if ui
-            .small_button(RichText::new("+ Cut").color(ELECTRIC_LIME))
+            .small_button(RichText::new("+ Seq").color(ELECTRIC_LIME))
+            .on_hover_text("Create a new Timeline Sequence")
             .clicked()
         {
             state.add_sequence();
+        }
+
+        ui.separator();
+
+        // Tool Mode Buttons (Select A, Trim T, Blade B, Range R)
+        for tool in [
+            EditTool::Select,
+            EditTool::Trim,
+            EditTool::Blade,
+            EditTool::Range,
+        ] {
+            let active = state.active_tool == tool;
+            let short = match tool {
+                EditTool::Select => "➤ A",
+                EditTool::Trim => "⇤⇥ T",
+                EditTool::Blade => "✂ B",
+                EditTool::Range => "⬚ R",
+            };
+            let btn = egui::Button::new(
+                RichText::new(short)
+                    .size(11.0)
+                    .strong()
+                    .color(if active { CHALK_WHITE } else { SILVER_MUTED }),
+            )
+            .fill(if active { PRO_CRIMSON } else { ELEVATED_CTRL })
+            .corner_radius(CornerRadius::same(4));
+            if ui.add(btn).on_hover_text(tool.label()).clicked() {
+                state.active_tool = tool;
+            }
         }
 
         ui.separator();
@@ -85,9 +122,9 @@ fn render_timeline_toolbar(
                         .size(11.0),
                 )
                 .fill(ELECTRIC_LIME)
-                .corner_radius(CornerRadius::same(6)),
+                .corner_radius(CornerRadius::same(4)),
             )
-            .on_hover_text("Split clip directly at center cutting cursor")
+            .on_hover_text("Split active clip directly at crimson playhead blade")
             .clicked()
         {
             state.split_at_playhead();
@@ -109,14 +146,14 @@ fn render_timeline_toolbar(
 
         ui.separator();
 
-        if tab_chip(ui, "Snap", state.project.magnetic_snap_enabled) {
+        if tab_chip(ui, "🧲 Snap", state.project.magnetic_snap_enabled) {
             state.project.magnetic_snap_enabled = !state.project.magnetic_snap_enabled;
         }
-        if tab_chip(ui, "Mute Videos", state.project.mute_all_imported_videos) {
+        if tab_chip(ui, "🔇 Mute V", state.project.mute_all_imported_videos) {
             state.project.mute_all_imported_videos = !state.project.mute_all_imported_videos;
         }
         if ui
-            .small_button(RichText::new("+ Title").color(TRACK_TITLE_EMERALD))
+            .small_button(RichText::new("+ Title").color(TRACK_TITLE_AMBER))
             .clicked()
         {
             state.add_text_overlay("NEW TITLE");
@@ -128,13 +165,15 @@ fn render_timeline_toolbar(
             state.add_chapter_marker();
         }
         if ui
-            .small_button(RichText::new("+V Layer").color(TRACK_VIDEO_BLUE))
+            .small_button(RichText::new("+V").color(TRACK_VIDEO_BLUE))
+            .on_hover_text("Add Video Track")
             .clicked()
         {
             state.add_video_track_layer();
         }
         if ui
-            .small_button(RichText::new("+A Track").color(TRACK_AUDIO_ROSE))
+            .small_button(RichText::new("+A").color(TRACK_AUDIO_EMERALD))
+            .on_hover_text("Add Audio Track")
             .clicked()
         {
             state.add_audio_track_layer();
@@ -155,8 +194,8 @@ fn render_timeline_toolbar(
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if tab_chip(ui, "dB", state.show_audio_meter) {
-                state.show_audio_meter = !state.show_audio_meter;
+            if tab_chip(ui, "Mixer", state.show_inline_mixer) {
+                state.show_inline_mixer = !state.show_inline_mixer;
             }
             ui.add(
                 egui::Slider::new(&mut state.dp_per_second, 18.0..=260.0)
@@ -165,7 +204,7 @@ fn render_timeline_toolbar(
             );
             if ui
                 .small_button("Fit")
-                .on_hover_text("Fit timeline to width")
+                .on_hover_text("Fit sequence to timeline width")
                 .clicked()
             {
                 let dur_sec =
@@ -175,7 +214,7 @@ fn render_timeline_toolbar(
             ui.label(
                 RichText::new(&state.status_banner)
                     .color(SILVER_MUTED)
-                    .size(11.0),
+                    .size(10.5),
             );
         });
     });
@@ -199,17 +238,17 @@ fn render_keyframe_curve_drawer(
     });
 
     egui::Frame::new()
-        .fill(OBSIDIAN_BG)
+        .fill(GRAPHITE_CANVAS)
         .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(egui::Margin::same(8))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(egui::Margin::same(7))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new("◆ Keyframe & Easing Curve Editor")
                         .strong()
                         .color(ELECTRIC_LIME)
-                        .size(11.5),
+                        .size(11.0),
                 );
                 ui.separator();
                 for prop in KeyframeProperty::ALL {
@@ -230,10 +269,10 @@ fn render_keyframe_curve_drawer(
                                 RichText::new("+ ◆ Add / Update")
                                     .color(ON_LIME)
                                     .strong()
-                                    .size(11.0),
+                                    .size(10.5),
                             )
                             .fill(ELECTRIC_LIME)
-                            .corner_radius(CornerRadius::same(6)),
+                            .corner_radius(CornerRadius::same(4)),
                         )
                         .clicked()
                     {
@@ -242,13 +281,13 @@ fn render_keyframe_curve_drawer(
                 });
             });
 
-            ui.add_space(6.0);
+            ui.add_space(5.0);
 
             let Some((clip, clip_start_ms)) = selected_clip_info else {
                 ui.label(
-                    RichText::new("Select any video clip on the timeline to draw Scale, Opacity, Rotation, or Position keyframes with easing curves.")
+                    RichText::new("Select any video clip on the timeline to animate Scale, Opacity, Rotation, or Position with visual easing curves.")
                         .color(SILVER_MUTED)
-                        .size(11.0),
+                        .size(10.5),
                 );
                 return;
             };
@@ -268,8 +307,8 @@ fn render_keyframe_curve_drawer(
                 .unwrap_or(EasingCurve::EaseInOut);
 
             ui.horizontal(|ui| {
-                let graph_w = (ui.available_width() - 255.0).max(220.0);
-                let graph_h = 92.0;
+                let graph_w = (ui.available_width() - 250.0).max(200.0);
+                let graph_h = 84.0;
                 let (rect, response) = ui.allocate_exact_size(
                     Vec2::new(graph_w, graph_h),
                     egui::Sense::click_and_drag(),
@@ -278,8 +317,8 @@ fn render_keyframe_curve_drawer(
 
                 painter.rect(
                     rect,
-                    CornerRadius::same(6),
-                    Color32::from_rgb(0x0B, 0x0E, 0x15),
+                    CornerRadius::same(4),
+                    Color32::from_rgb(0x10, 0x11, 0x14),
                     Stroke::new(1.0, BORDER_HAIRLINE),
                     StrokeKind::Inside,
                 );
@@ -288,12 +327,12 @@ fn render_keyframe_curve_drawer(
                     let y = rect.top() + rect.height() * (i as f32 / 4.0);
                     painter.line_segment(
                         [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x32, 0x44, 100)),
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2E, 0x32, 0x3A, 110)),
                     );
                 }
 
                 let pad_x = 12.0;
-                let pad_y = 10.0;
+                let pad_y = 9.0;
                 let inner_w = (rect.width() - pad_x * 2.0).max(10.0);
                 let inner_h = (rect.height() - pad_y * 2.0).max(10.0);
                 let map_pt = |ms: u64, nval: f32| -> Pos2 {
@@ -304,7 +343,7 @@ fn render_keyframe_curve_drawer(
                     )
                 };
 
-                let steps = 88usize;
+                let steps = 80usize;
                 let mut prev: Option<Pos2> = None;
                 for s in 0..=steps {
                     let sample_ms =
@@ -324,7 +363,7 @@ fn render_keyframe_curve_drawer(
                     draw_diamond(
                         &painter,
                         c,
-                        if is_near { 6.0 } else { 4.8 },
+                        if is_near { 5.8 } else { 4.5 },
                         if is_near { CHALK_WHITE } else { ELECTRIC_LIME },
                         Stroke::new(1.2, ON_LIME),
                     );
@@ -337,9 +376,9 @@ fn render_keyframe_curve_drawer(
                         Pos2::new(now_pt.x, rect.top()),
                         Pos2::new(now_pt.x, rect.bottom()),
                     ],
-                    Stroke::new(1.4, TRACK_OVERLAY_CYAN),
+                    Stroke::new(1.5, PRO_CRIMSON),
                 );
-                painter.circle_filled(now_pt, 4.0, TRACK_OVERLAY_CYAN);
+                painter.circle_filled(now_pt, 3.8, PRO_CRIMSON);
 
                 if (response.clicked() || response.dragged())
                     && response.interact_pointer_pos().is_some()
@@ -356,14 +395,14 @@ fn render_keyframe_curve_drawer(
 
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Easing Curve Preset")
+                        RichText::new("Easing Curve")
                             .color(SILVER_MUTED)
-                            .size(10.5),
+                            .size(10.0),
                     );
                     ui.add_space(2.0);
                     egui::Grid::new("easing_presets_grid")
                         .num_columns(2)
-                        .spacing([6.0, 5.0])
+                        .spacing([5.0, 4.0])
                         .show(ui, |ui| {
                             for (i, curve) in EasingCurve::ALL.iter().enumerate() {
                                 let picked = active_easing == *curve;
@@ -381,30 +420,30 @@ fn render_keyframe_curve_drawer(
 }
 
 fn render_easing_mini_button(ui: &mut egui::Ui, curve: EasingCurve, active: bool) -> bool {
-    let desired = Vec2::new(116.0, 24.0);
+    let desired = Vec2::new(112.0, 22.0);
     let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
     let painter = ui.painter_at(rect);
 
     let bg = if active {
         ELECTRIC_LIME
     } else if resp.hovered() {
-        Color32::from_rgb(0x28, 0x30, 0x42)
+        HOVER_CTRL
     } else {
-        ACTIVE_RAIL
+        ELEVATED_CTRL
     };
     let fg = if active { ON_LIME } else { CHALK_WHITE };
 
     painter.rect(
         rect,
-        CornerRadius::same(6),
+        CornerRadius::same(4),
         bg,
         Stroke::new(1.0, if active { ELECTRIC_LIME } else { BORDER_HAIRLINE }),
         StrokeKind::Inside,
     );
 
     let icon_rect = Rect::from_min_size(
-        Pos2::new(rect.left() + 6.0, rect.top() + 5.0),
-        Vec2::new(20.0, 14.0),
+        Pos2::new(rect.left() + 6.0, rect.top() + 4.0),
+        Vec2::new(18.0, 13.0),
     );
     let mut prev: Option<Pos2> = None;
     for step in 0..=12 {
@@ -416,16 +455,16 @@ fn render_easing_mini_button(ui: &mut egui::Ui, curve: EasingCurve, active: bool
             icon_rect.bottom() - mapped_y * icon_rect.height(),
         );
         if let Some(p0) = prev {
-            painter.line_segment([p0, p], Stroke::new(1.5, fg));
+            painter.line_segment([p0, p], Stroke::new(1.4, fg));
         }
         prev = Some(p);
     }
 
     painter.text(
-        Pos2::new(icon_rect.right() + 6.0, rect.center().y),
+        Pos2::new(icon_rect.right() + 5.0, rect.center().y),
         Align2::LEFT_CENTER,
         curve.label(),
-        FontId::proportional(10.5),
+        FontId::proportional(10.0),
         fg,
     );
 
@@ -437,27 +476,35 @@ fn render_centered_multitrack_canvas(
     state: &mut LumaCutState,
     mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
 ) {
+    state.project.active_seq_mut().ensure_audio_channels();
     let seq = state.project.active_seq().clone();
     let v_tracks = seq.effective_video_tracks();
     let a_tracks = seq.effective_audio_tracks();
     let placed_videos = seq.placed_video_clips();
     let total_ms = seq.total_duration_ms();
 
-    let header_w = 108.0;
-    let meter_w = if state.show_audio_meter { 32.0 } else { 0.0 };
+    let header_w = 132.0;
+    let mixer_w = if state.show_inline_mixer { 166.0 } else { 0.0 };
     let ruler_h = 24.0;
-    let video_row_h = 36.0;
-    let title_row_h = 28.0;
-    let audio_row_h = 32.0;
+    let video_row_h = 38.0;
+    let title_row_h = 26.0;
+    let sub_row_h = 24.0;
+    let audio_row_h = 34.0;
 
     let total_rows_h = ruler_h
         + (v_tracks as f32) * video_row_h
         + title_row_h
+        + sub_row_h
         + (a_tracks as f32) * audio_row_h
         + 8.0;
 
     let avail = ui.available_size();
-    let canvas_w = (avail.x - header_w - meter_w - 10.0).max(180.0);
+    let canvas_w = (avail.x - header_w - mixer_w - 14.0).max(180.0);
+
+    let mut toggle_lock_v: Option<usize> = None;
+    let mut toggle_disable_v: Option<usize> = None;
+    let mut toggle_mute_a: Option<usize> = None;
+    let mut toggle_solo_a: Option<usize> = None;
 
     ui.horizontal_top(|ui| {
         egui::ScrollArea::vertical()
@@ -465,19 +512,25 @@ fn render_centered_multitrack_canvas(
             .max_height(avail.y.max(120.0))
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
-                    let (hdr_rect, _) = ui.allocate_exact_size(
+                    // Left Track Headers Column with interactive Lock / Disable / Solo / Mute badges
+                    let (hdr_rect, hdr_resp) = ui.allocate_exact_size(
                         Vec2::new(header_w, total_rows_h),
-                        egui::Sense::hover(),
+                        egui::Sense::click(),
                     );
+                    let hdr_click = if hdr_resp.clicked() {
+                        hdr_resp.interact_pointer_pos()
+                    } else {
+                        None
+                    };
                     let hp = ui.painter_at(hdr_rect);
-                    hp.rect_filled(hdr_rect, CornerRadius::same(6), OBSIDIAN_BG);
+                    hp.rect_filled(hdr_rect, CornerRadius::same(4), GRAPHITE_CANVAS);
 
                     hp.text(
                         Pos2::new(hdr_rect.left() + 8.0, hdr_rect.top() + ruler_h * 0.5),
                         Align2::LEFT_CENTER,
-                        format!("TRACKS ({v_tracks}V·{a_tracks}A)"),
-                        FontId::proportional(9.5),
-                        SILVER_MUTED,
+                        format_timecode(state.playhead_ms, 30),
+                        FontId::monospace(10.5),
+                        CHALK_WHITE,
                     );
 
                     let mut y = hdr_rect.top() + ruler_h;
@@ -486,47 +539,87 @@ fn render_centered_multitrack_canvas(
                             Pos2::new(hdr_rect.left(), y),
                             Vec2::new(header_w, video_row_h),
                         );
+                        let is_locked = seq.locked_video_tracks.contains(&v_idx);
+                        let is_disabled = seq.disabled_video_tracks.contains(&v_idx);
                         draw_track_header_row(
                             &hp,
                             row,
                             &format!("V{}", v_idx + 1),
-                            if v_idx == 0 {
-                                "Main Video"
-                            } else {
-                                "Overlay PiP"
-                            },
+                            if v_idx == 0 { "Video 1" } else { "Overlay" },
                             video_track_color(v_idx),
                         );
+                        let lock_r = Rect::from_min_size(
+                            Pos2::new(row.right() - 46.0, row.center().y - 9.0),
+                            Vec2::new(19.0, 18.0),
+                        );
+                        let eye_r = Rect::from_min_size(
+                            Pos2::new(row.right() - 24.0, row.center().y - 9.0),
+                            Vec2::new(19.0, 18.0),
+                        );
+                        draw_mini_toggle(&hp, lock_r, "🔒", is_locked, PRO_CRIMSON);
+                        draw_mini_toggle(&hp, eye_r, "👁", is_disabled, PRO_CRIMSON);
+                        if let Some(cp) = hdr_click {
+                            if lock_r.contains(cp) {
+                                toggle_lock_v = Some(v_idx);
+                            } else if eye_r.contains(cp) {
+                                toggle_disable_v = Some(v_idx);
+                            }
+                        }
                         y += video_row_h;
                     }
+
                     let t_row = Rect::from_min_size(
                         Pos2::new(hdr_rect.left(), y),
                         Vec2::new(header_w, title_row_h),
                     );
-                    draw_track_header_row(&hp, t_row, "T1", "Titles", TRACK_TITLE_EMERALD);
+                    draw_track_header_row(&hp, t_row, "T1", "Titles", TRACK_TITLE_AMBER);
                     y += title_row_h;
+
+                    let sub_row = Rect::from_min_size(
+                        Pos2::new(hdr_rect.left(), y),
+                        Vec2::new(header_w, sub_row_h),
+                    );
+                    draw_track_header_row(&hp, sub_row, "Sub1", "Subtitles", TRACK_SUBTITLE_TEAL);
+                    y += sub_row_h;
 
                     for a_idx in 0..a_tracks {
                         let row = Rect::from_min_size(
                             Pos2::new(hdr_rect.left(), y),
                             Vec2::new(header_w, audio_row_h),
                         );
+                        let ch = seq.audio_channels.get(a_idx);
+                        let is_muted = ch.map(|c| c.muted).unwrap_or(false);
+                        let is_solo = ch.map(|c| c.solo).unwrap_or(false);
                         draw_track_header_row(
                             &hp,
                             row,
                             &format!("A{}", a_idx + 1),
-                            if a_idx == 0 {
-                                "Audio Mix"
-                            } else {
-                                "SFX / Music"
-                            },
+                            if a_idx == 0 { "Audio 1" } else { "SFX / Music" },
                             audio_track_color(a_idx),
                         );
+                        let solo_r = Rect::from_min_size(
+                            Pos2::new(row.right() - 46.0, row.center().y - 9.0),
+                            Vec2::new(19.0, 18.0),
+                        );
+                        let mute_r = Rect::from_min_size(
+                            Pos2::new(row.right() - 24.0, row.center().y - 9.0),
+                            Vec2::new(19.0, 18.0),
+                        );
+                        draw_mini_toggle(&hp, solo_r, "S", is_solo, TRACK_TITLE_AMBER);
+                        draw_mini_toggle(&hp, mute_r, "M", is_muted, PRO_CRIMSON);
+                        if let Some(cp) = hdr_click {
+                            if solo_r.contains(cp) {
+                                toggle_solo_a = Some(a_idx);
+                            } else if mute_r.contains(cp) {
+                                toggle_mute_a = Some(a_idx);
+                            }
+                        }
                         y += audio_row_h;
                     }
 
                     ui.add_space(4.0);
 
+                    // Main Timeline Canvas with Center Cutting Playhead Blade
                     let (canvas_rect, resp) = ui.allocate_exact_size(
                         Vec2::new(canvas_w, total_rows_h),
                         egui::Sense::click_and_drag(),
@@ -534,8 +627,8 @@ fn render_centered_multitrack_canvas(
                     let painter = ui.painter_at(canvas_rect);
                     painter.rect(
                         canvas_rect,
-                        CornerRadius::same(6),
-                        Color32::from_rgb(0x0B, 0x0D, 0x13),
+                        CornerRadius::same(4),
+                        Color32::from_rgb(0x11, 0x12, 0x15),
                         Stroke::new(1.0, BORDER_HAIRLINE),
                         StrokeKind::Inside,
                     );
@@ -583,15 +676,12 @@ fn render_centered_multitrack_canvas(
                         center_x + ((ms as f64 - playhead_ms as f64) / 1000.0) as f32 * dp_per_sec
                     };
 
+                    // Timecode Ruler
                     let ruler_rect = Rect::from_min_size(
                         canvas_rect.min,
                         Vec2::new(canvas_rect.width(), ruler_h),
                     );
-                    painter.rect_filled(
-                        ruler_rect,
-                        CornerRadius::ZERO,
-                        Color32::from_rgb(0x11, 0x15, 0x20),
-                    );
+                    painter.rect_filled(ruler_rect, CornerRadius::ZERO, PANEL_SURFACE);
                     painter.line_segment(
                         [
                             Pos2::new(ruler_rect.left(), ruler_rect.bottom()),
@@ -599,6 +689,24 @@ fn render_centered_multitrack_canvas(
                         ],
                         Stroke::new(1.0, BORDER_HAIRLINE),
                     );
+
+                    // In/Out Range Highlight Bar
+                    if seq.in_point_ms.is_some() || seq.out_point_ms.is_some() {
+                        let in_ms = seq.in_point_ms.unwrap_or(0);
+                        let out_ms = seq.out_point_ms.unwrap_or(total_ms).max(in_ms);
+                        let ix0 = time_to_x(in_ms).clamp(canvas_rect.left(), canvas_rect.right());
+                        let ix1 = time_to_x(out_ms).clamp(canvas_rect.left(), canvas_rect.right());
+                        if ix1 > ix0 + 1.0 {
+                            painter.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(ix0, ruler_rect.bottom() - 4.0),
+                                    Pos2::new(ix1, ruler_rect.bottom()),
+                                ),
+                                CornerRadius::ZERO,
+                                ELECTRIC_LIME,
+                            );
+                        }
+                    }
 
                     let tick_sec: u64 = if dp_per_sec >= 120.0 {
                         1
@@ -622,7 +730,7 @@ fn render_centered_multitrack_canvas(
                         if x >= canvas_rect.left() - 40.0 && x <= canvas_rect.right() + 40.0 {
                             painter.line_segment(
                                 [
-                                    Pos2::new(x, ruler_rect.bottom() - 7.0),
+                                    Pos2::new(x, ruler_rect.bottom() - 6.0),
                                     Pos2::new(x, ruler_rect.bottom()),
                                 ],
                                 Stroke::new(1.0, SLATE_DIM),
@@ -638,6 +746,7 @@ fn render_centered_multitrack_canvas(
                         sec += tick_sec;
                     }
 
+                    // Chapter & AI Scene/Silence Markers
                     for marker in &seq.chapter_markers {
                         let mx = time_to_x(marker.time_ms);
                         if mx >= canvas_rect.left() && mx <= canvas_rect.right() {
@@ -648,13 +757,13 @@ fn render_centered_multitrack_canvas(
                                 ],
                                 Stroke::new(
                                     1.0,
-                                    Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 110),
+                                    Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 100),
                                 ),
                             );
                             draw_diamond(
                                 &painter,
                                 Pos2::new(mx, ruler_rect.center().y),
-                                4.5,
+                                4.0,
                                 TRACK_OVERLAY_CYAN,
                                 Stroke::new(1.0, CHALK_WHITE),
                             );
@@ -667,7 +776,9 @@ fn render_centered_multitrack_canvas(
                         None
                     };
                     let mut hit_selection: Option<Selection> = None;
+                    let mut blade_cut_ms: Option<u64> = None;
 
+                    // Video Tracks (V2..V1)
                     let mut row_y = canvas_rect.top() + ruler_h;
                     for v_idx in (0..v_tracks).rev() {
                         let row_rect = Rect::from_min_size(
@@ -679,12 +790,10 @@ fn render_centered_multitrack_canvas(
                                 Pos2::new(row_rect.left(), row_rect.bottom()),
                                 Pos2::new(row_rect.right(), row_rect.bottom()),
                             ],
-                            Stroke::new(
-                                1.0,
-                                Color32::from_rgba_unmultiplied(0x23, 0x2A, 0x3B, 140),
-                            ),
+                            Stroke::new(1.0, BORDER_HAIRLINE),
                         );
 
+                        let is_disabled = seq.disabled_video_tracks.contains(&v_idx);
                         let accent = video_track_color(v_idx);
                         for placed in placed_videos.iter().filter(|p| p.clip.track_index == v_idx) {
                             let x0 = time_to_x(placed.start_ms);
@@ -702,19 +811,27 @@ fn render_centered_multitrack_canvas(
                             let is_sel = matches!(&state.selection, Selection::Video(id) if id == &placed.clip.id);
                             if let Some(cp) = clicked_pos {
                                 if clip_rect.contains(cp) {
-                                    hit_selection =
-                                        Some(Selection::Video(placed.clip.id.clone()));
+                                    hit_selection = Some(Selection::Video(placed.clip.id.clone()));
+                                    if state.active_tool == EditTool::Blade {
+                                        let off = ((cp.x - center_x) / dp_per_sec * 1000.0).round() as i64;
+                                        blade_cut_ms = Some(
+                                            (state.playhead_ms as i64 + off).clamp(0, total_ms as i64)
+                                                as u64,
+                                        );
+                                    }
                                 }
                             }
 
-                            let fill = if v_idx == 0 {
-                                Color32::from_rgb(0x16, 0x26, 0x42)
+                            let fill = if is_disabled {
+                                Color32::from_rgb(0x20, 0x22, 0x26)
+                            } else if v_idx == 0 {
+                                TRACK_VIDEO_FILL
                             } else {
-                                Color32::from_rgb(0x10, 0x2E, 0x3A)
+                                Color32::from_rgb(0x14, 0x35, 0x42)
                             };
                             painter.rect(
                                 clip_rect,
-                                CornerRadius::same(5),
+                                CornerRadius::same(4),
                                 fill,
                                 Stroke::new(
                                     if is_sel { 1.8 } else { 1.0 },
@@ -729,6 +846,7 @@ fn render_centered_multitrack_canvas(
                             );
                             painter.rect_filled(cap_rect, CornerRadius::ZERO, accent);
 
+                            // Embedded Waveform Preview Strip
                             let wave_y_base = clip_rect.bottom() - 3.0;
                             let mut wx = clip_rect.left() + 4.0;
                             let mut idx_bar = 0u32;
@@ -742,8 +860,8 @@ fn render_centered_multitrack_canvas(
                                         Pos2::new(wx, wave_y_base - amp),
                                     ],
                                     Stroke::new(
-                                        1.5,
-                                        Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 150),
+                                        1.2,
+                                        Color32::from_rgba_unmultiplied(0x2D, 0x9A, 0x6F, 140),
                                     ),
                                 );
                                 wx += 4.5;
@@ -752,8 +870,13 @@ fn render_centered_multitrack_canvas(
 
                             if clip_rect.width() > 36.0 {
                                 let mut tag = placed.clip.display_name.clone();
-                                if placed.clip.effect_id.is_some() {
+                                if placed.clip.effect_id.is_some()
+                                    || !placed.clip.vfx_graph.compile_vf().is_empty()
+                                {
                                     tag.push_str(" • FX");
+                                }
+                                if placed.clip.color_graph.has_active_grade() {
+                                    tag.push_str(" • CLR");
                                 }
                                 if placed.clip.transition_id.is_some() {
                                     tag.push_str(" • TR");
@@ -762,8 +885,8 @@ fn render_centered_multitrack_canvas(
                                     Pos2::new(clip_rect.left() + 6.0, clip_rect.top() + 12.0),
                                     Align2::LEFT_CENTER,
                                     tag,
-                                    FontId::proportional(10.5),
-                                    CHALK_WHITE,
+                                    FontId::proportional(10.0),
+                                    if is_disabled { SLATE_DIM } else { CHALK_WHITE },
                                 );
                             }
 
@@ -773,7 +896,7 @@ fn render_centered_multitrack_canvas(
                                     draw_diamond(
                                         &painter,
                                         Pos2::new(kx, clip_rect.center().y),
-                                        4.2,
+                                        4.0,
                                         ELECTRIC_LIME,
                                         Stroke::new(1.0, ON_LIME),
                                     );
@@ -784,12 +907,13 @@ fn render_centered_multitrack_canvas(
                         row_y += video_row_h;
                     }
 
+                    // Titles Track (T1)
                     painter.line_segment(
                         [
                             Pos2::new(canvas_rect.left(), row_y + title_row_h),
                             Pos2::new(canvas_rect.right(), row_y + title_row_h),
                         ],
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x23, 0x2A, 0x3B, 140)),
+                        Stroke::new(1.0, BORDER_HAIRLINE),
                     );
                     for ov in &seq.text_overlays {
                         let x0 = time_to_x(ov.start_time_ms);
@@ -813,30 +937,64 @@ fn render_centered_multitrack_canvas(
                         }
                         painter.rect(
                             r,
-                            CornerRadius::same(4),
-                            Color32::from_rgb(0x0D, 0x35, 0x29),
+                            CornerRadius::same(3),
+                            Color32::from_rgb(0x42, 0x2E, 0x10),
                             Stroke::new(
                                 if is_sel { 1.8 } else { 1.0 },
-                                if is_sel {
-                                    ELECTRIC_LIME
-                                } else {
-                                    TRACK_TITLE_EMERALD
-                                },
+                                if is_sel { ELECTRIC_LIME } else { TRACK_TITLE_AMBER },
                             ),
                             StrokeKind::Inside,
                         );
-                        if r.width() > 28.0 {
+                        if r.width() > 26.0 {
                             painter.text(
                                 Pos2::new(r.left() + 5.0, r.center().y),
                                 Align2::LEFT_CENTER,
                                 &ov.text,
-                                FontId::proportional(10.0),
+                                FontId::proportional(9.5),
                                 CHALK_WHITE,
                             );
                         }
                     }
                     row_y += title_row_h;
 
+                    // Subtitles Track (Sub1)
+                    painter.line_segment(
+                        [
+                            Pos2::new(canvas_rect.left(), row_y + sub_row_h),
+                            Pos2::new(canvas_rect.right(), row_y + sub_row_h),
+                        ],
+                        Stroke::new(1.0, BORDER_HAIRLINE),
+                    );
+                    for cue in &seq.subtitle_cues {
+                        let x0 = time_to_x(cue.start_ms);
+                        let x1 = time_to_x(cue.end_ms);
+                        if x1 < canvas_rect.left() || x0 > canvas_rect.right() {
+                            continue;
+                        }
+                        let r = Rect::from_min_max(
+                            Pos2::new(x0.max(canvas_rect.left() - 2.0), row_y + 3.0),
+                            Pos2::new(x1.min(canvas_rect.right() + 2.0), row_y + sub_row_h - 3.0),
+                        );
+                        painter.rect(
+                            r,
+                            CornerRadius::same(3),
+                            Color32::from_rgb(0x10, 0x35, 0x36),
+                            Stroke::new(1.0, TRACK_SUBTITLE_TEAL),
+                            StrokeKind::Inside,
+                        );
+                        if r.width() > 24.0 {
+                            painter.text(
+                                Pos2::new(r.left() + 4.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                &cue.text,
+                                FontId::proportional(9.0),
+                                CHALK_WHITE,
+                            );
+                        }
+                    }
+                    row_y += sub_row_h;
+
+                    // Audio Tracks (A1..An — Emerald Green matching DaVinci Resolve screenshots)
                     for a_idx in 0..a_tracks {
                         let a_accent = audio_track_color(a_idx);
                         painter.line_segment(
@@ -844,10 +1002,7 @@ fn render_centered_multitrack_canvas(
                                 Pos2::new(canvas_rect.left(), row_y + audio_row_h),
                                 Pos2::new(canvas_rect.right(), row_y + audio_row_h),
                             ],
-                            Stroke::new(
-                                1.0,
-                                Color32::from_rgba_unmultiplied(0x23, 0x2A, 0x3B, 140),
-                            ),
+                            Stroke::new(1.0, BORDER_HAIRLINE),
                         );
                         for ac in seq.audio_clips.iter().filter(|a| a.track_index == a_idx) {
                             let x0 = time_to_x(ac.start_time_ms);
@@ -871,8 +1026,8 @@ fn render_centered_multitrack_canvas(
                             }
                             painter.rect(
                                 r,
-                                CornerRadius::same(4),
-                                Color32::from_rgb(0x3B, 0x16, 0x26),
+                                CornerRadius::same(3),
+                                TRACK_AUDIO_FILL,
                                 Stroke::new(
                                     if is_sel { 1.8 } else { 1.0 },
                                     if is_sel { ELECTRIC_LIME } else { a_accent },
@@ -884,7 +1039,7 @@ fn render_centered_multitrack_canvas(
                                     Pos2::new(r.left() + 5.0, r.center().y),
                                     Align2::LEFT_CENTER,
                                     &ac.display_name,
-                                    FontId::proportional(10.0),
+                                    FontId::proportional(9.5),
                                     CHALK_WHITE,
                                 );
                             }
@@ -894,6 +1049,9 @@ fn render_centered_multitrack_canvas(
 
                     if let Some(sel) = hit_selection {
                         state.selection = sel;
+                        if let Some(cut_t) = blade_cut_ms {
+                            state.split_at_time(cut_t);
+                        }
                     } else if let Some(cp) = clicked_pos {
                         if ruler_rect.contains(cp) {
                             let offset_ms =
@@ -901,34 +1059,43 @@ fn render_centered_multitrack_canvas(
                             let next_ph = (state.playhead_ms as i64 + offset_ms)
                                 .clamp(0, total_ms as i64)
                                 as u64;
+                            if state.active_tool == EditTool::Range {
+                                let s = state.project.active_seq_mut();
+                                if s.in_point_ms.is_none() {
+                                    s.in_point_ms = Some(next_ph);
+                                } else {
+                                    s.out_point_ms = Some(next_ph);
+                                }
+                            }
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.scrub_to(next_ph, true, g.as_mut());
                             }
                         }
                     }
 
+                    // Pro Crimson Center Cutting Playhead Blade (modeled on Screenshots 2, 3, 5, 7)
                     let head_poly = vec![
-                        Pos2::new(center_x - 6.5, ruler_rect.top() + 1.0),
-                        Pos2::new(center_x + 6.5, ruler_rect.top() + 1.0),
-                        Pos2::new(center_x + 6.5, ruler_rect.top() + 10.0),
-                        Pos2::new(center_x, ruler_rect.top() + 16.5),
-                        Pos2::new(center_x - 6.5, ruler_rect.top() + 10.0),
+                        Pos2::new(center_x - 6.0, ruler_rect.top() + 1.0),
+                        Pos2::new(center_x + 6.0, ruler_rect.top() + 1.0),
+                        Pos2::new(center_x + 6.0, ruler_rect.top() + 9.0),
+                        Pos2::new(center_x, ruler_rect.top() + 15.0),
+                        Pos2::new(center_x - 6.0, ruler_rect.top() + 9.0),
                     ];
                     painter.add(egui::Shape::convex_polygon(
                         head_poly,
-                        ELECTRIC_LIME,
+                        PRO_CRIMSON,
                         Stroke::NONE,
                     ));
                     painter.line_segment(
                         [
-                            Pos2::new(center_x, ruler_rect.top() + 15.0),
+                            Pos2::new(center_x, ruler_rect.top() + 14.0),
                             Pos2::new(center_x, canvas_rect.bottom()),
                         ],
-                        Stroke::new(2.0, ELECTRIC_LIME),
+                        Stroke::new(2.0, PRO_CRIMSON),
                     );
                     if let Some(ref snap_txt) = state.snap_guide_label {
                         painter.text(
-                            Pos2::new(center_x + 10.0, ruler_rect.top() + 10.0),
+                            Pos2::new(center_x + 9.0, ruler_rect.top() + 10.0),
                             Align2::LEFT_CENTER,
                             snap_txt,
                             FontId::proportional(9.5),
@@ -938,11 +1105,63 @@ fn render_centered_multitrack_canvas(
                 });
             });
 
-        if state.show_audio_meter {
+        // Optional Compact Inline Audio Mixer Dock (matching Screenshot 3 bottom-right Mixer)
+        if state.show_inline_mixer {
             ui.add_space(4.0);
-            render_stereo_db_meter(ui, state, avail.y.max(120.0));
+            render_compact_inline_mixer(ui, state, avail.y.max(120.0));
         }
     });
+
+    // Apply track header toggle clicks cleanly outside immutable borrow
+    if let Some(v) = toggle_lock_v {
+        let locks = &mut state.project.active_seq_mut().locked_video_tracks;
+        if let Some(pos) = locks.iter().position(|x| *x == v) {
+            locks.remove(pos);
+        } else {
+            locks.push(v);
+        }
+    }
+    if let Some(v) = toggle_disable_v {
+        let dis = &mut state.project.active_seq_mut().disabled_video_tracks;
+        if let Some(pos) = dis.iter().position(|x| *x == v) {
+            dis.remove(pos);
+        } else {
+            dis.push(v);
+        }
+    }
+    if let Some(a) = toggle_mute_a {
+        if let Some(ch) = state.project.active_seq_mut().audio_channels.get_mut(a) {
+            ch.muted = !ch.muted;
+        }
+    }
+    if let Some(a) = toggle_solo_a {
+        if let Some(ch) = state.project.active_seq_mut().audio_channels.get_mut(a) {
+            ch.solo = !ch.solo;
+        }
+    }
+}
+
+fn draw_mini_toggle(
+    painter: &egui::Painter,
+    rect: Rect,
+    text: &str,
+    active: bool,
+    active_col: Color32,
+) {
+    painter.rect(
+        rect,
+        CornerRadius::same(3),
+        if active { active_col } else { ELEVATED_CTRL },
+        Stroke::new(1.0, BORDER_HAIRLINE),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(9.0),
+        if active { CHALK_WHITE } else { SILVER_MUTED },
+    );
 }
 
 fn draw_track_header_row(
@@ -965,17 +1184,17 @@ fn draw_track_header_row(
     );
     painter.rect_filled(strip, CornerRadius::same(2), accent);
     painter.text(
-        Pos2::new(rect.left() + 10.0, rect.top() + rect.height() * 0.35),
+        Pos2::new(rect.left() + 9.0, rect.top() + rect.height() * 0.34),
         Align2::LEFT_CENTER,
         code,
-        FontId::proportional(11.0),
+        FontId::proportional(10.5),
         CHALK_WHITE,
     );
     painter.text(
-        Pos2::new(rect.left() + 10.0, rect.top() + rect.height() * 0.72),
+        Pos2::new(rect.left() + 9.0, rect.top() + rect.height() * 0.72),
         Align2::LEFT_CENTER,
         subtitle,
-        FontId::proportional(9.0),
+        FontId::proportional(8.5),
         SILVER_MUTED,
     );
 }
@@ -996,62 +1215,75 @@ fn draw_diamond(
     painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
 }
 
-fn render_stereo_db_meter(ui: &mut egui::Ui, state: &LumaCutState, height: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(28.0, height), egui::Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect(
-        rect,
-        CornerRadius::same(6),
-        OBSIDIAN_BG,
-        Stroke::new(1.0, BORDER_HAIRLINE),
-        StrokeKind::Inside,
-    );
-
-    painter.text(
-        Pos2::new(rect.center().x, rect.top() + 9.0),
-        Align2::CENTER_CENTER,
-        "dB",
-        FontId::proportional(9.0),
-        SILVER_MUTED,
-    );
-
-    let bar_top = rect.top() + 18.0;
-    let bar_bot = rect.bottom() - 6.0;
-    let bar_h = (bar_bot - bar_top).max(20.0);
-
-    let active_lvl = if state.is_playing && !state.project.mute_all_imported_videos {
-        let t = (state.playhead_ms as f32) * 0.015;
-        let l = (0.55 + 0.30 * t.sin().abs() + 0.10 * (t * 2.7).cos().abs()).clamp(0.1, 0.96);
-        let r = (0.52 + 0.30 * (t * 1.13).cos().abs() + 0.12 * (t * 2.1).sin().abs())
-            .clamp(0.1, 0.96);
-        (l, r)
-    } else {
-        (0.0, 0.0)
-    };
-
-    let segments = 16usize;
-    let seg_gap = 2.0;
-    let seg_h = ((bar_h - seg_gap * (segments as f32 - 1.0)) / segments as f32).max(2.0);
-    for (ch_idx, lvl) in [active_lvl.0, active_lvl.1].iter().enumerate() {
-        let bx = rect.left() + 5.0 + (ch_idx as f32) * 10.0;
-        for s in 0..segments {
-            let frac = (s as f32 + 1.0) / segments as f32;
-            let sy = bar_bot - (s as f32 + 1.0) * seg_h - (s as f32) * seg_gap;
-            let lit = *lvl >= frac;
-            let col = if !lit {
-                Color32::from_rgb(0x1C, 0x22, 0x30)
-            } else if frac > 0.85 {
-                ERROR_CRIMSON
-            } else if frac > 0.65 {
-                ELECTRIC_LIME
-            } else {
-                TRACK_TITLE_EMERALD
-            };
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(bx, sy), Vec2::new(7.5, seg_h)),
-                CornerRadius::same(1),
-                col,
+/// Compact 3-channel inline Mixer (A1, A2, Bus1) docked on the right of the Edit timeline.
+fn render_compact_inline_mixer(ui: &mut egui::Ui, state: &mut LumaCutState, height: f32) {
+    egui::Frame::new()
+        .fill(GRAPHITE_CANVAS)
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_min_size(Vec2::new(152.0, (height - 14.0).max(110.0)));
+            ui.label(
+                RichText::new("Mixer")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(10.5),
             );
-        }
-    }
+            ui.add_space(3.0);
+
+            let is_playing = state.is_playing;
+            let ph = state.playhead_ms;
+            let muted_all = state.project.mute_all_imported_videos;
+            let seq = state.project.active_seq_mut();
+            seq.ensure_audio_channels();
+
+            ui.horizontal(|ui| {
+                for ch_idx in 0..2usize {
+                    if let Some(ch) = seq.audio_channels.get_mut(ch_idx) {
+                        ui.vertical(|ui| {
+                            ui.set_width(44.0);
+                            ui.label(
+                                RichText::new(format!("A{}", ch_idx + 1))
+                                    .color(TRACK_AUDIO_EMERALD)
+                                    .size(9.5)
+                                    .strong(),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut ch.gain_db, -36.0..=12.0)
+                                    .vertical()
+                                    .show_value(false),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.0}", ch.gain_db))
+                                    .monospace()
+                                    .color(SILVER_MUTED)
+                                    .size(8.5),
+                            );
+                        });
+                    }
+                }
+                ui.vertical(|ui| {
+                    ui.set_width(44.0);
+                    ui.label(
+                        RichText::new("Bus1")
+                            .color(ELECTRIC_LIME)
+                            .size(9.5)
+                            .strong(),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut seq.master_gain_db, -36.0..=12.0)
+                            .vertical()
+                            .show_value(false),
+                    );
+                    let lvl = if is_playing && !muted_all && !seq.master_muted {
+                        let t = (ph as f32) * 0.015;
+                        format!("{:.0}dB", -14.0 + 6.0 * t.sin().abs())
+                    } else {
+                        "-∞".to_string()
+                    };
+                    ui.label(RichText::new(lvl).monospace().color(SILVER_MUTED).size(8.5));
+                });
+            });
+        });
 }

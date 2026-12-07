@@ -1,15 +1,13 @@
-use crate::catalog::{
-    EFFECTS_60, EFFECT_CATEGORIES, OUTRO_TEMPLATES, TRANSITIONS_50, TRANSITION_CATEGORIES,
-};
-use crate::editor_state::{ExportUiStatus, InspectorTab, LibraryTab, LumaCutState, Selection};
+use crate::editor_state::LumaCutState;
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    evaluate_clip_transform, format_timecode, AspectRatio, MediaKind, VideoCodec, WatermarkPosition,
+    evaluate_clip_transform, format_timecode, ActiveWorkspace, AspectRatio, PerformanceMode,
+    WatermarkPosition,
 };
 use crate::theme::{
-    parse_hex_color, studio_card_frame, ACTIVE_RAIL, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
-    ERROR_CRIMSON, OBSIDIAN_BG, ON_LIME, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_ROSE,
-    TRACK_OVERLAY_CYAN, TRACK_TITLE_EMERALD, TRACK_VIDEO_BLUE,
+    parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
+    ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE, PRO_CRIMSON,
+    SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_OVERLAY_CYAN, TRACK_VFX_VIOLET,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
@@ -18,6 +16,7 @@ use eframe::egui_glow;
 use lumacut_mpv::{HwAccelProfile, MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
 
+/// Top DaVinci-inspired Broadcast Chrome Bar shared across all 7 workspaces.
 pub fn render_top_header(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
@@ -26,20 +25,23 @@ pub fn render_top_header(
     ffmpeg_label: &str,
 ) {
     egui::Frame::new()
-        .fill(OBSIDIAN_BG)
+        .fill(GRAPHITE_CANVAS)
         .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
-        .inner_margin(egui::Margin::symmetric(12, 6))
+        .inner_margin(egui::Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Left: Project File Controls + Contextual Panel Toggles
                 if ui
-                    .button(RichText::new("⌂ Hub").color(CHALK_WHITE).size(12.0))
+                    .add(
+                        egui::Button::new(RichText::new("⌂ Projects").color(CHALK_WHITE).size(11.5))
+                            .fill(ELEVATED_CTRL),
+                    )
                     .clicked()
                 {
                     state.show_welcome_hub = !state.show_welcome_hub;
                 }
-
                 if ui
-                    .button(RichText::new("Open").color(SILVER_MUTED).size(12.0))
+                    .small_button(RichText::new("Open").color(SILVER_MUTED))
                     .clicked()
                 {
                     if let Some(p) = rfd::FileDialog::new()
@@ -49,9 +51,8 @@ pub fn render_top_header(
                         state.open_project_file(p);
                     }
                 }
-
                 if ui
-                    .button(RichText::new("Save").color(SILVER_MUTED).size(12.0))
+                    .small_button(RichText::new("Save").color(SILVER_MUTED))
                     .clicked()
                 {
                     if let Some(p) = state.project_file_path.clone() {
@@ -67,21 +68,32 @@ pub fn render_top_header(
 
                 ui.separator();
 
+                if state.active_workspace == ActiveWorkspace::Edit {
+                    if tab_chip(ui, "Media Pool", state.show_media_pool) {
+                        state.show_media_pool = !state.show_media_pool;
+                    }
+                    if tab_chip(ui, "Effects", state.show_toolbox) {
+                        state.show_toolbox = !state.show_toolbox;
+                    }
+                }
+
+                if tab_chip(ui, "✦ AI Studio", state.show_ai_drawer) {
+                    state.show_ai_drawer = !state.show_ai_drawer;
+                }
+
+                ui.separator();
+
+                // Center-Left: Project Title & Live Hardware Telemetry
                 ui.label(
                     RichText::new(&state.project.title)
                         .strong()
                         .color(CHALK_WHITE)
-                        .size(13.0),
+                        .size(12.5),
                 );
                 if state.unsaved_changes {
-                    pill_badge(ui, "unsaved", SILVER_MUTED, ACTIVE_RAIL);
+                    pill_badge(ui, "Edited", SILVER_MUTED, ELEVATED_CTRL);
                 }
-                pill_badge(
-                    ui,
-                    "100% Local Rust",
-                    ELECTRIC_LIME,
-                    Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 28),
-                );
+
                 if let Some(src) = mpv_source {
                     let (badge_txt, fg) = if let Some(t) = mpv_telemetry {
                         let col = if t.dropped_frames > 10 {
@@ -106,489 +118,218 @@ pub fn render_top_header(
                         ui,
                         &badge_txt,
                         fg,
-                        Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 28),
+                        Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 24),
                     )
                     .on_hover_text(tip);
                 } else {
                     pill_badge(
                         ui,
-                        "libmpv-2.dll Missing",
+                        "libmpv Missing",
                         ERROR_CRIMSON,
-                        Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 30),
+                        Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 26),
                     );
                 }
+
                 if !state.proxy_generating.is_empty() {
                     pill_badge(
                         ui,
-                        &format!("Building 720p Proxy ({})…", state.proxy_generating.len()),
+                        &format!("Proxying ({})…", state.proxy_generating.len()),
                         ELECTRIC_LIME,
-                        ACTIVE_RAIL,
+                        ELEVATED_CTRL,
                     );
                 }
 
+                // Right: Performance Profile, Mixer, Inspector, Quick Export
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let export_btn = egui::Button::new(
-                        RichText::new("Export")
+                        RichText::new("Quick Deliver")
                             .strong()
                             .color(ON_LIME)
-                            .size(12.5),
+                            .size(11.5),
                     )
                     .fill(ELECTRIC_LIME)
-                    .corner_radius(CornerRadius::same(7));
+                    .corner_radius(CornerRadius::same(4));
                     if ui.add(export_btn).clicked() {
-                        state.show_export_modal = true;
+                        state.active_workspace = ActiveWorkspace::Deliver;
                     }
 
+                    if state.active_workspace == ActiveWorkspace::Edit {
+                        if tab_chip(ui, "Inspector", state.show_inspector) {
+                            state.show_inspector = !state.show_inspector;
+                        }
+                        if tab_chip(ui, "Mixer", state.show_inline_mixer) {
+                            state.show_inline_mixer = !state.show_inline_mixer;
+                        }
+                    }
+
+                    // Cycle Performance / Balanced / Max Quality
+                    let perf_lbl = format!("⚡ {}", state.settings.performance_mode.short_label());
                     if ui
-                        .button(RichText::new("⚙ Settings").color(CHALK_WHITE).size(12.0))
+                        .small_button(RichText::new(perf_lbl).color(ELECTRIC_LIME))
+                        .on_hover_text("Click to cycle Performance / Balanced / Max Quality mode")
+                        .clicked()
+                    {
+                        let next = match state.settings.performance_mode {
+                            PerformanceMode::Performance => PerformanceMode::Balanced,
+                            PerformanceMode::Balanced => PerformanceMode::MaxQuality,
+                            PerformanceMode::MaxQuality => PerformanceMode::Performance,
+                        };
+                        state.set_performance_mode(next);
+                    }
+
+                    ui.label(RichText::new(ffmpeg_label).color(SLATE_DIM).size(10.5));
+                });
+            });
+        });
+}
+
+/// Persistent DaVinci-inspired 7-Workspace Bottom Dock (`Media | Cut | Edit | VFX | Color | Audio | Deliver`).
+pub fn render_bottom_workspace_dock(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(0x11, 0x12, 0x15))
+        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .inner_margin(egui::Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                // Left Brand Identity
+                ui.label(
+                    RichText::new("◆ LumaCut Studio")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.5),
+                );
+                ui.label(RichText::new("v6").color(ELECTRIC_LIME).size(10.0));
+
+                // Right Home & Settings docked icons
+                let avail_w = ui.available_width();
+                let dock_w = 540.0_f32.min((avail_w - 110.0).max(260.0));
+                let left_pad = ((avail_w - dock_w - 90.0) * 0.5).max(8.0);
+                ui.add_space(left_pad);
+
+                for ws in ActiveWorkspace::ALL {
+                    let active = state.active_workspace == ws;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(72.0, 26.0), egui::Sense::click());
+                    let painter = ui.painter_at(rect);
+                    if active {
+                        painter.rect_filled(
+                            rect,
+                            CornerRadius::same(4),
+                            Color32::from_rgb(0x21, 0x24, 0x2B),
+                        );
+                        painter.line_segment(
+                            [
+                                Pos2::new(rect.left() + 6.0, rect.bottom() - 1.5),
+                                Pos2::new(rect.right() - 6.0, rect.bottom() - 1.5),
+                            ],
+                            Stroke::new(2.5, PRO_CRIMSON),
+                        );
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, CornerRadius::same(4), ELEVATED_CTRL);
+                    }
+                    painter.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{} {}", ws.icon(), ws.label()),
+                        FontId::proportional(11.5),
+                        if active { CHALK_WHITE } else { SILVER_MUTED },
+                    );
+                    if resp.clicked() {
+                        state.active_workspace = ws;
+                        state.show_welcome_hub = false;
+                    }
+                }
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button(RichText::new("⚙").color(SILVER_MUTED).size(13.0))
+                        .on_hover_text("Preferences & GPU Settings")
                         .clicked()
                     {
                         state.show_settings_modal = true;
                     }
-
-                    ui.label(
-                        RichText::new(ffmpeg_label)
-                            .color(SLATE_DIM)
-                            .size(11.0),
-                    );
+                    if ui
+                        .small_button(RichText::new("⌂").color(SILVER_MUTED).size(13.0))
+                        .on_hover_text("Project Manager Hub")
+                        .clicked()
+                    {
+                        state.show_welcome_hub = true;
+                    }
                 });
             });
         });
 }
 
-pub fn render_left_library_card(
-    ui: &mut egui::Ui,
-    state: &mut LumaCutState,
-    ffmpeg: &FfmpegService,
-) {
-    studio_card_frame().show(ui, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Library & Media Bin")
-                    .strong()
-                    .color(CHALK_WHITE)
-                    .size(13.0),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{} Bin", state.project.media_bin.len()))
-                        .color(SILVER_MUTED)
-                        .size(11.0),
-                );
-            });
-        });
-        ui.add_space(6.0);
-
-        ui.horizontal_wrapped(|ui| {
-            if tab_chip(ui, "Media", state.library_tab == LibraryTab::Media) {
-                state.library_tab = LibraryTab::Media;
-            }
-            if tab_chip(ui, "Audio", state.library_tab == LibraryTab::Audio) {
-                state.library_tab = LibraryTab::Audio;
-            }
-            if tab_chip(ui, "Text", state.library_tab == LibraryTab::Text) {
-                state.library_tab = LibraryTab::Text;
-            }
-            if tab_chip(
-                ui,
-                "Transitions (50)",
-                state.library_tab == LibraryTab::Transitions,
-            ) {
-                state.library_tab = LibraryTab::Transitions;
-            }
-            if tab_chip(ui, "Effects (60)", state.library_tab == LibraryTab::Effects) {
-                state.library_tab = LibraryTab::Effects;
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        match state.library_tab {
-            LibraryTab::Media => render_media_bin_tab(ui, state, ffmpeg, false),
-            LibraryTab::Audio => render_media_bin_tab(ui, state, ffmpeg, true),
-            LibraryTab::Text => render_text_presets_tab(ui, state),
-            LibraryTab::Transitions => render_transitions_tab(ui, state),
-            LibraryTab::Effects => render_effects_tab(ui, state),
-        }
-    });
-}
-
-fn render_media_bin_tab(
-    ui: &mut egui::Ui,
-    state: &mut LumaCutState,
-    ffmpeg: &FfmpegService,
-    audio_only: bool,
-) {
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                egui::Button::new(
-                    RichText::new("+ Import Video / Image")
-                        .color(ELECTRIC_LIME)
-                        .size(12.0),
-                )
-                .fill(ACTIVE_RAIL),
-            )
-            .clicked()
-        {
-            if let Some(files) = rfd::FileDialog::new()
-                .add_filter(
-                    "Video & Images",
-                    &["mp4", "mov", "mkv", "webm", "avi", "png", "jpg", "jpeg"],
-                )
-                .pick_files()
-            {
-                for p in files {
-                    let ext = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let kind = if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
-                        MediaKind::Image
-                    } else {
-                        MediaKind::Video
-                    };
-                    ffmpeg.probe_asset_async(p, kind);
-                }
-            }
-        }
-        if ui
-            .add(
-                egui::Button::new(RichText::new("+ Audio").color(TRACK_AUDIO_ROSE).size(12.0))
-                    .fill(ACTIVE_RAIL),
-            )
-            .clicked()
-        {
-            if let Some(files) = rfd::FileDialog::new()
-                .add_filter("Audio Files", &["mp3", "wav", "m4a", "aac", "ogg", "flac"])
-                .pick_files()
-            {
-                for p in files {
-                    ffmpeg.probe_asset_async(p, MediaKind::Audio);
-                }
-            }
-        }
-    });
-
-    ui.add_space(6.0);
-    let items: Vec<_> = state
-        .project
-        .media_bin
-        .iter()
-        .filter(|a| if audio_only { a.kind == MediaKind::Audio } else { true })
-        .cloned()
-        .collect();
-
-    if items.is_empty() {
-        ui.add_space(16.0);
-        ui.label(
-            RichText::new(
-                "Media Bin is empty.\nImported files stay here until you click +V1, +V2, or +A1.",
-            )
-            .color(SILVER_MUTED)
-            .size(11.5),
-        );
-        return;
-    }
-
-    let v_tracks = state.project.active_seq().effective_video_tracks();
-    let a_tracks = state.project.active_seq().effective_audio_tracks();
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for asset in items {
-            egui::Frame::new()
-                .fill(OBSIDIAN_BG)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
-                .corner_radius(CornerRadius::same(8))
-                .inner_margin(egui::Margin::same(8))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(&asset.display_name)
-                                .strong()
-                                .color(CHALK_WHITE)
-                                .size(12.0),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if asset.is_high_res_4k() {
-                                if asset.proxy_file_path.is_some() {
-                                    pill_badge(ui, "720p Proxy", ELECTRIC_LIME, ACTIVE_RAIL);
-                                } else if state.proxy_generating.contains(&asset.file_path) {
-                                    pill_badge(ui, "Proxying…", TRACK_OVERLAY_CYAN, ACTIVE_RAIL);
-                                }
-                            }
-                        });
-                    });
-                    ui.label(
-                        RichText::new(format!(
-                            "{} • {}×{}",
-                            format_timecode(asset.duration_ms, 30),
-                            asset.width,
-                            asset.height
-                        ))
-                        .color(SILVER_MUTED)
-                        .size(10.5),
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if asset.kind == MediaKind::Audio {
-                            for a_idx in 0..a_tracks.min(4) {
-                                if ui
-                                    .small_button(
-                                        RichText::new(format!("+A{}", a_idx + 1))
-                                            .color(TRACK_AUDIO_ROSE),
-                                    )
-                                    .clicked()
-                                {
-                                    state.add_asset_to_audio_track(&asset, a_idx);
-                                }
-                            }
-                        } else {
-                            for v_idx in 0..v_tracks.min(4) {
-                                let col = if v_idx == 0 {
-                                    TRACK_VIDEO_BLUE
-                                } else {
-                                    TRACK_OVERLAY_CYAN
-                                };
-                                if ui
-                                    .small_button(
-                                        RichText::new(format!("+V{}", v_idx + 1)).color(col),
-                                    )
-                                    .clicked()
-                                {
-                                    state.add_asset_to_video_track(&asset, v_idx);
-                                }
-                            }
-                        }
-                    });
-                });
-            ui.add_space(5.0);
-        }
-    });
-}
-
-fn render_text_presets_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    let presets = [
-        ("Cinema Title", "CINEMA TITLE"),
-        ("Lower Third", "Speaker Name • Creator"),
-        ("Subscribe Badge", "SUBSCRIBE & HIT BELL"),
-        ("Chapter Card", "PART 01 — INTRODUCTION"),
-        ("Minimal Caption", "Subtitle caption text"),
-    ];
-    for (label, sample) in presets {
-        if ui
-            .add_sized(
-                [ui.available_width(), 30.0],
-                egui::Button::new(RichText::new(format!("+ {label}")).color(TRACK_TITLE_EMERALD))
-                    .fill(OBSIDIAN_BG),
-            )
-            .clicked()
-        {
-            state.add_text_overlay(sample);
-        }
-        ui.add_space(4.0);
-    }
-}
-
-fn render_transitions_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.add(
-        egui::TextEdit::singleline(&mut state.search_query).hint_text("Search 50 transitions…"),
-    );
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        for &cat in TRANSITION_CATEGORIES {
-            if tab_chip(ui, cat, state.transition_category == cat) {
-                state.transition_category = cat.to_string();
-            }
-        }
-    });
-    ui.add_space(5.0);
-    let active_tr = state
-        .selected_video_clip()
-        .and_then(|c| c.transition_id.clone());
-    let q = state.search_query.trim().to_ascii_lowercase();
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for tr in TRANSITIONS_50 {
-            if state.transition_category != "All" && tr.category != state.transition_category {
-                continue;
-            }
-            if !q.is_empty()
-                && !tr.name.to_ascii_lowercase().contains(&q)
-                && !tr.category.to_ascii_lowercase().contains(&q)
-            {
-                continue;
-            }
-            let picked = active_tr.as_deref() == Some(tr.id);
-            let btn = egui::Button::new(
-                RichText::new(format!("{}  ·  {}", tr.name, tr.category))
-                    .color(if picked { ON_LIME } else { CHALK_WHITE })
-                    .size(11.5),
-            )
-            .fill(if picked { ELECTRIC_LIME } else { OBSIDIAN_BG });
-            if ui.add_sized([ui.available_width(), 26.0], btn).clicked() {
-                if state.selected_video_id().is_some() {
-                    state.push_undo_snapshot();
-                    if let Some(c) = state.selected_video_clip_mut() {
-                        c.transition_id = Some(tr.id.to_string());
-                    }
-                    state.status_banner = format!("Applied transition: {}", tr.name);
-                } else {
-                    state.status_banner = "Select a video clip on the timeline first".to_string();
-                }
-            }
-            ui.add_space(3.0);
-        }
-    });
-}
-
-fn render_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.add(
-        egui::TextEdit::singleline(&mut state.search_query).hint_text("Search 60 visual effects…"),
-    );
-    ui.add_space(4.0);
-    ui.horizontal_wrapped(|ui| {
-        for &cat in EFFECT_CATEGORIES {
-            if tab_chip(ui, cat, state.effect_category == cat) {
-                state.effect_category = cat.to_string();
-            }
-        }
-    });
-    ui.add_space(5.0);
-    let active_fx = state
-        .selected_video_clip()
-        .and_then(|c| c.effect_id.clone());
-    let q = state.search_query.trim().to_ascii_lowercase();
-
-    if ui
-        .add_sized(
-            [ui.available_width(), 24.0],
-            egui::Button::new(
-                RichText::new("Clear Effect (Original)")
-                    .color(SILVER_MUTED)
-                    .size(11.0),
-            )
-            .fill(ACTIVE_RAIL),
-        )
-        .clicked()
-    {
-        if state.selected_video_id().is_some() {
-            state.push_undo_snapshot();
-            if let Some(c) = state.selected_video_clip_mut() {
-                c.effect_id = None;
-            }
-        }
-    }
-    ui.add_space(4.0);
-
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        for fx in EFFECTS_60 {
-            if state.effect_category != "All" && fx.category != state.effect_category {
-                continue;
-            }
-            if !q.is_empty()
-                && !fx.name.to_ascii_lowercase().contains(&q)
-                && !fx.category.to_ascii_lowercase().contains(&q)
-            {
-                continue;
-            }
-            let picked = active_fx.as_deref() == Some(fx.id);
-            let btn = egui::Button::new(
-                RichText::new(format!("{}  ·  {}", fx.name, fx.category))
-                    .color(if picked { ON_LIME } else { CHALK_WHITE })
-                    .size(11.5),
-            )
-            .fill(if picked { ELECTRIC_LIME } else { OBSIDIAN_BG });
-            if ui.add_sized([ui.available_width(), 26.0], btn).clicked() {
-                if state.selected_video_id().is_some() {
-                    state.push_undo_snapshot();
-                    if let Some(c) = state.selected_video_clip_mut() {
-                        c.effect_id = Some(fx.id.to_string());
-                    }
-                    state.status_banner = format!("Applied live effect: {}", fx.name);
-                } else {
-                    state.status_banner = "Select a video clip on the timeline first".to_string();
-                }
-            }
-            ui.add_space(3.0);
-        }
-    });
-}
-
+/// Reusable Dead-Centered GPU `libmpv` Preview Stage with aspect canvas, subtitles, titles, watermark, and transport.
 pub fn render_center_preview_card(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
     mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
     mpv_telemetry: Option<&MpvTelemetry>,
     mpv_error: Option<&str>,
+    compact_mode: bool,
 ) {
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
 
-        // Preview Top Telemetry Bar
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Preview")
-                    .strong()
-                    .color(CHALK_WHITE)
-                    .size(13.0),
-            );
-            if let Some(t) = mpv_telemetry {
-                if t.video_bitrate_mbps > 0.1 {
-                    ui.label(
-                        RichText::new(format!("{:.1} Mbps", t.video_bitrate_mbps))
-                            .monospace()
-                            .color(SLATE_DIM)
-                            .size(10.5),
-                    );
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for aspect in AspectRatio::ALL.iter().rev() {
-                    let active = state.project.aspect_ratio == *aspect;
-                    if tab_chip(ui, aspect.label(), active) {
-                        state.project.aspect_ratio = *aspect;
+        if !compact_mode {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(state.project.active_seq().name.as_str())
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(12.0),
+                );
+                if let Some(t) = mpv_telemetry {
+                    if t.video_bitrate_mbps > 0.1 {
+                        ui.label(
+                            RichText::new(format!("{:.1} Mbps", t.video_bitrate_mbps))
+                                .monospace()
+                                .color(SLATE_DIM)
+                                .size(10.5),
+                        );
                     }
                 }
-                let proxy_lbl = if state.settings.use_proxies_for_preview {
-                    "720p Proxy ON"
-                } else {
-                    "Original 4K"
-                };
-                if ui
-                    .small_button(RichText::new(proxy_lbl).color(ELECTRIC_LIME))
-                    .clicked()
-                {
-                    state.settings.use_proxies_for_preview =
-                        !state.settings.use_proxies_for_preview;
-                    state.persist_settings();
-                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    for aspect in AspectRatio::ALL.iter().rev() {
+                        if tab_chip(ui, aspect.label(), state.project.aspect_ratio == *aspect) {
+                            state.project.aspect_ratio = *aspect;
+                        }
+                    }
+                    let proxy_lbl = if state.settings.use_proxies_for_preview {
+                        "720p Proxy"
+                    } else {
+                        "Master Res"
+                    };
+                    if ui
+                        .small_button(RichText::new(proxy_lbl).color(ELECTRIC_LIME))
+                        .clicked()
+                    {
+                        state.settings.use_proxies_for_preview =
+                            !state.settings.use_proxies_for_preview;
+                        state.persist_settings();
+                    }
+                });
             });
-        });
+            ui.add_space(4.0);
+        }
 
-        ui.add_space(6.0);
-
-        // Centered Aspect-Ratio GPU Stage
-        let transport_h = 44.0;
+        let transport_h = if compact_mode { 28.0 } else { 38.0 };
         let avail = ui.available_size();
-        let stage_area_h = (avail.y - transport_h).max(140.0);
+        let stage_area_h = (avail.y - transport_h).max(110.0);
         let (outer_rect, _) =
             ui.allocate_exact_size(Vec2::new(avail.x, stage_area_h), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect(
             outer_rect,
-            CornerRadius::same(8),
+            CornerRadius::same(4),
             Color32::BLACK,
             Stroke::new(1.0, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
         let target_ratio = state.project.aspect_ratio.ratio();
-        let inner_pad = 10.0;
+        let inner_pad = 6.0;
         let max_w = (outer_rect.width() - inner_pad * 2.0).max(40.0);
         let max_h = (outer_rect.height() - inner_pad * 2.0).max(40.0);
         let (canvas_w, canvas_h) = if max_w / max_h > target_ratio {
@@ -600,8 +341,8 @@ pub fn render_center_preview_card(
             Rect::from_center_size(outer_rect.center(), Vec2::new(canvas_w, canvas_h));
         painter.rect_stroke(
             canvas_rect,
-            CornerRadius::same(4),
-            Stroke::new(1.0, Color32::from_rgb(0x2A, 0x32, 0x44)),
+            CornerRadius::same(2),
+            Stroke::new(1.0, Color32::from_rgb(0x2A, 0x2E, 0x36)),
             StrokeKind::Inside,
         );
 
@@ -613,7 +354,6 @@ pub fn render_center_preview_card(
             let local_ms = state.playhead_ms.saturating_sub(placed.start_ms);
             let eval = evaluate_clip_transform(&placed.clip, local_ms);
 
-            // Dead-center calculation: offset (0.5, 0.5) places video DEAD CENTER inside canvas_rect
             let draw_w = (canvas_w * eval.scale.clamp(0.1, 2.5)).max(16.0);
             let draw_h = (canvas_h * eval.scale.clamp(0.1, 2.5)).max(16.0);
             let center = Pos2::new(
@@ -654,28 +394,27 @@ pub fn render_center_preview_card(
                     );
                 }
 
-                if state.selected_video_id().as_deref() == Some(placed.clip.id.as_str()) {
-                    ui.painter().rect_stroke(
-                        clipped_rect,
-                        CornerRadius::same(2),
-                        Stroke::new(1.5, ELECTRIC_LIME),
-                        StrokeKind::Inside,
+                if placed.clip.color_graph.compare_split {
+                    ui.painter().text(
+                        Pos2::new(canvas_rect.left() + 10.0, canvas_rect.top() + 12.0),
+                        Align2::LEFT_TOP,
+                        "ORIGINAL (BYPASS COMPARE)",
+                        FontId::proportional(10.5),
+                        PRO_CRIMSON,
                     );
                 }
             }
         } else {
             let msg = if let Some(err) = mpv_error {
-                format!(
-                    "GPU Preview Standby\n({err})\nImport media into Media Bin and click +V1"
-                )
+                format!("GPU Preview Standby ({err})\nImport media in Media Pool and add to V1")
             } else {
-                "Import media into Media Bin, then click +V1 or +V2 to preview".to_string()
+                "Import media into Media Pool, then click +V1 to preview".to_string()
             };
             ui.painter().text(
                 canvas_rect.center(),
                 Align2::CENTER_CENTER,
                 msg,
-                FontId::proportional(13.0),
+                FontId::proportional(12.0),
                 SILVER_MUTED,
             );
         }
@@ -689,18 +428,18 @@ pub fn render_center_preview_card(
                     canvas_rect.top() + canvas_h * ov.pos_y_norm.clamp(0.05, 0.95),
                 );
                 let col = parse_hex_color(&ov.color_hex, CHALK_WHITE);
-                let scaled_sz = (ov.font_size_px * (canvas_h / 720.0)).clamp(12.0, 48.0);
+                let scaled_sz = (ov.font_size_px * (canvas_h / 720.0)).clamp(11.0, 44.0);
                 let galley = ui.painter().layout_no_wrap(
                     ov.text.clone(),
                     FontId::proportional(scaled_sz),
                     col,
                 );
                 let text_rect =
-                    Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 8.0));
+                    Rect::from_center_size(pos, galley.size() + Vec2::new(14.0, 6.0));
                 if ov.background_plate {
                     ui.painter().rect_filled(
                         text_rect,
-                        CornerRadius::same(6),
+                        CornerRadius::same(4),
                         Color32::from_rgba_unmultiplied(10, 12, 16, 185),
                     );
                 }
@@ -715,25 +454,54 @@ pub fn render_center_preview_card(
             }
         }
 
-        // Live Brand Watermark Preview
+        // Live Subtitle Overlay (Sub1)
+        for cue in &state.project.active_seq().subtitle_cues {
+            if ph >= cue.start_ms && ph <= cue.end_ms {
+                let line = if cue.speaker.trim().is_empty() {
+                    cue.text.clone()
+                } else {
+                    format!("{}: {}", cue.speaker.trim(), cue.text)
+                };
+                let sz = (cue.font_size_px * (canvas_h / 720.0)).clamp(10.0, 32.0);
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(line, FontId::proportional(sz), CHALK_WHITE);
+                let pos = Pos2::new(canvas_rect.center().x, canvas_rect.bottom() - 22.0);
+                if cue.background_plate {
+                    let r = Rect::from_center_size(pos, galley.size() + Vec2::new(14.0, 6.0));
+                    ui.painter().rect_filled(
+                        r,
+                        CornerRadius::same(4),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 185),
+                    );
+                }
+                ui.painter().galley(
+                    Pos2::new(pos.x - galley.size().x * 0.5, pos.y - galley.size().y * 0.5),
+                    galley,
+                    CHALK_WHITE,
+                );
+            }
+        }
+
+        // Brand Watermark Preview
         if state.project.watermark.enabled && !state.project.watermark.text.trim().is_empty() {
             let wm = &state.project.watermark;
             let (align, pos) = match wm.position {
                 WatermarkPosition::TopLeft => (
                     Align2::LEFT_TOP,
-                    Pos2::new(canvas_rect.left() + 14.0, canvas_rect.top() + 12.0),
+                    Pos2::new(canvas_rect.left() + 12.0, canvas_rect.top() + 10.0),
                 ),
                 WatermarkPosition::TopRight => (
                     Align2::RIGHT_TOP,
-                    Pos2::new(canvas_rect.right() - 14.0, canvas_rect.top() + 12.0),
+                    Pos2::new(canvas_rect.right() - 12.0, canvas_rect.top() + 10.0),
                 ),
                 WatermarkPosition::BottomLeft => (
                     Align2::LEFT_BOTTOM,
-                    Pos2::new(canvas_rect.left() + 14.0, canvas_rect.bottom() - 12.0),
+                    Pos2::new(canvas_rect.left() + 12.0, canvas_rect.bottom() - 10.0),
                 ),
                 WatermarkPosition::BottomRight => (
                     Align2::RIGHT_BOTTOM,
-                    Pos2::new(canvas_rect.right() - 14.0, canvas_rect.bottom() - 12.0),
+                    Pos2::new(canvas_rect.right() - 12.0, canvas_rect.bottom() - 10.0),
                 ),
                 WatermarkPosition::Center => (Align2::CENTER_CENTER, canvas_rect.center()),
             };
@@ -742,70 +510,84 @@ pub fn render_center_preview_card(
                 pos,
                 align,
                 wm.text.trim(),
-                FontId::proportional((wm.font_size * 0.75).clamp(11.0, 28.0)),
+                FontId::proportional((wm.font_size * 0.72).clamp(10.0, 26.0)),
                 Color32::from_rgba_unmultiplied(244, 245, 247, alpha),
             );
         }
 
-        ui.add_space(6.0);
+        ui.add_space(4.0);
 
-        // Transport Controls Row
+        // Broadcast Transport Controls Row
         let total_ms = state.project.active_seq().total_duration_ms();
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!(
-                    "{}  /  {}",
-                    format_timecode(state.playhead_ms, 30),
-                    format_timecode(total_ms, 30)
-                ))
-                .monospace()
-                .color(ELECTRIC_LIME)
-                .size(12.0),
+                RichText::new(format_timecode(state.playhead_ms, 30))
+                    .monospace()
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(11.5),
             );
+            if !compact_mode {
+                ui.label(
+                    RichText::new(format!("/ {}", format_timecode(total_ms, 30)))
+                        .monospace()
+                        .color(SLATE_DIM)
+                        .size(10.5),
+                );
+            }
 
             ui.with_layout(
                 egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
                 |ui| {
                     ui.horizontal(|ui| {
-                        if ui.button("|◀").on_hover_text("Jump to Start").clicked() {
+                        if ui.small_button("|◀").on_hover_text("Start").clicked() {
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.scrub_to(0, false, g.as_mut());
                             }
                         }
-                        if ui.button("◀").on_hover_text("Step Back 1 Frame").clicked() {
+                        if ui.small_button("◀").on_hover_text("-1 Frame").clicked() {
                             let next = state.playhead_ms.saturating_sub(33);
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.scrub_to(next, false, g.as_mut());
                             }
                         }
-                        let play_label = if state.is_playing {
-                            " ⏸ Pause "
-                        } else {
-                            " ▶ Play "
-                        };
+                        let play_lbl = if state.is_playing { " ⏸ " } else { " ▶ " };
                         let play_btn = egui::Button::new(
-                            RichText::new(play_label).strong().color(ON_LIME).size(12.5),
+                            RichText::new(play_lbl).strong().color(ON_LIME).size(12.0),
                         )
                         .fill(ELECTRIC_LIME)
-                        .corner_radius(CornerRadius::same(16));
+                        .corner_radius(CornerRadius::same(12));
                         if ui.add(play_btn).clicked() {
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.toggle_play_pause(g.as_mut());
                             }
                         }
-                        if ui
-                            .button("▶")
-                            .on_hover_text("Step Forward 1 Frame")
-                            .clicked()
-                        {
+                        if ui.small_button("▶").on_hover_text("+1 Frame").clicked() {
                             let next = state.playhead_ms + 33;
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.scrub_to(next, false, g.as_mut());
                             }
                         }
-                        if ui.button("▶|").on_hover_text("Jump to End").clicked() {
+                        if ui.small_button("▶|").on_hover_text("End").clicked() {
                             if let Ok(mut g) = mpv_arc.lock() {
                                 state.scrub_to(total_ms, false, g.as_mut());
+                            }
+                        }
+                        if !compact_mode {
+                            ui.separator();
+                            if ui.small_button("I").on_hover_text("Mark In Point (I)").clicked() {
+                                state.project.active_seq_mut().in_point_ms =
+                                    Some(state.playhead_ms);
+                                state.status_banner =
+                                    format!("Marked IN at {}", format_timecode(state.playhead_ms, 30));
+                            }
+                            if ui.small_button("O").on_hover_text("Mark Out Point (O)").clicked() {
+                                state.project.active_seq_mut().out_point_ms =
+                                    Some(state.playhead_ms);
+                                state.status_banner = format!(
+                                    "Marked OUT at {}",
+                                    format_timecode(state.playhead_ms, 30)
+                                );
                             }
                         }
                     });
@@ -815,417 +597,140 @@ pub fn render_center_preview_card(
     });
 }
 
-pub fn render_right_inspector_card(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    studio_card_frame().show(ui, |ui| {
-        ui.set_min_size(ui.available_size());
-        ui.label(
-            RichText::new("Inspector")
-                .strong()
-                .color(CHALK_WHITE)
-                .size(13.0),
-        );
-        ui.add_space(6.0);
-
-        ui.horizontal_wrapped(|ui| {
-            if tab_chip(ui, "Clip", state.inspector_tab == InspectorTab::Clip) {
-                state.inspector_tab = InspectorTab::Clip;
-            }
-            if tab_chip(
-                ui,
-                "Brand & Outro",
-                state.inspector_tab == InspectorTab::BrandOutro,
-            ) {
-                state.inspector_tab = InspectorTab::BrandOutro;
-            }
-            if tab_chip(
-                ui,
-                "FX & Color",
-                state.inspector_tab == InspectorTab::FxAndSfx,
-            ) {
-                state.inspector_tab = InspectorTab::FxAndSfx;
-            }
-            if tab_chip(
-                ui,
-                "Audio Pro",
-                state.inspector_tab == InspectorTab::AudioPro,
-            ) {
-                state.inspector_tab = InspectorTab::AudioPro;
-            }
-            if tab_chip(ui, "AI Keys", state.inspector_tab == InspectorTab::LocalAi) {
-                state.inspector_tab = InspectorTab::LocalAi;
-            }
-        });
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        egui::ScrollArea::vertical().show(ui, |ui| match state.inspector_tab {
-            InspectorTab::Clip => render_clip_inspector(ui, state),
-            InspectorTab::BrandOutro => render_brand_outro_inspector(ui, state),
-            InspectorTab::FxAndSfx => render_fx_color_inspector(ui, state),
-            InspectorTab::AudioPro => render_audio_pro_inspector(ui, state),
-            InspectorTab::LocalAi => render_ai_keys_inspector(ui, state),
-        });
-    });
-}
-
-fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    match state.selection.clone() {
-        Selection::Video(id) => {
-            if let Some(clip) = state
-                .project
-                .active_seq_mut()
-                .video_clips
-                .iter_mut()
-                .find(|c| c.id == id)
-            {
-                ui.label(
-                    RichText::new(&clip.display_name)
-                        .strong()
-                        .color(ELECTRIC_LIME)
-                        .size(12.5),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "Track V{} • {}×{} • Keyframes: {}",
-                        clip.track_index + 1,
-                        clip.width,
-                        clip.height,
-                        clip.keyframes.len()
-                    ))
-                    .color(SILVER_MUTED)
-                    .size(11.0),
-                );
-                ui.add_space(6.0);
-
-                ui.add(egui::Slider::new(&mut clip.scale, 0.15..=2.5).text("Scale"));
-                ui.add(egui::Slider::new(&mut clip.rotation_deg, -180.0..=180.0).text("Rotation°"));
-                ui.add(
-                    egui::Slider::new(&mut clip.offset_x_norm, 0.0..=1.0)
-                        .text("Pos X (0.5 = Center)"),
-                );
-                ui.add(
-                    egui::Slider::new(&mut clip.offset_y_norm, 0.0..=1.0)
-                        .text("Pos Y (0.5 = Center)"),
-                );
-                ui.add(egui::Slider::new(&mut clip.opacity, 0.0..=1.0).text("Opacity"));
-                ui.add(egui::Slider::new(&mut clip.speed, 0.25..=4.0).text("Speed ×"));
-
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Center Full").clicked() {
-                        clip.scale = 1.0;
-                        clip.offset_x_norm = 0.5;
-                        clip.offset_y_norm = 0.5;
-                        clip.rotation_deg = 0.0;
-                    }
-                    if ui.small_button("PiP Top-R").clicked() {
-                        clip.scale = 0.36;
-                        clip.offset_x_norm = 0.80;
-                        clip.offset_y_norm = 0.22;
-                    }
-                    if ui.small_button("PiP Bot-R").clicked() {
-                        clip.scale = 0.36;
-                        clip.offset_x_norm = 0.80;
-                        clip.offset_y_norm = 0.78;
-                    }
-                    ui.checkbox(&mut clip.flip_h, "Flip H");
-                    ui.checkbox(&mut clip.flip_v, "Flip V");
-                    ui.checkbox(&mut clip.is_reversed, "Reverse");
-                });
-            }
-
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            RichText::new("+ ◆ Add Keyframe").strong().color(ON_LIME),
-                        )
-                        .fill(ELECTRIC_LIME),
-                    )
-                    .clicked()
-                {
-                    state.add_or_update_keyframe_at_playhead();
-                }
-                if ui.button("Split (S)").clicked() {
-                    state.split_at_playhead();
-                }
-                if ui
-                    .button(RichText::new("Delete").color(ERROR_CRIMSON))
-                    .clicked()
-                {
-                    state.delete_selected();
-                }
-            });
-        }
-        Selection::Text(id) => {
-            if let Some(ov) = state
-                .project
-                .active_seq_mut()
-                .text_overlays
-                .iter_mut()
-                .find(|t| t.id == id)
-            {
-                ui.label(
-                    RichText::new("Title Overlay")
-                        .strong()
-                        .color(TRACK_TITLE_EMERALD),
-                );
-                ui.text_edit_singleline(&mut ov.text);
-                ui.add(egui::Slider::new(&mut ov.font_size_px, 16.0..=96.0).text("Font Size"));
-                ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
-                ui.add(egui::Slider::new(&mut ov.pos_y_norm, 0.05..=0.95).text("Pos Y"));
-                ui.checkbox(&mut ov.background_plate, "Dark Backing Plate");
-            }
-            if ui
-                .button(RichText::new("Delete Title").color(ERROR_CRIMSON))
-                .clicked()
-            {
-                state.delete_selected();
-            }
-        }
-        Selection::Audio(id) => {
-            if let Some(a) = state
-                .project
-                .active_seq_mut()
-                .audio_clips
-                .iter_mut()
-                .find(|x| x.id == id)
-            {
-                ui.label(
-                    RichText::new(&a.display_name)
-                        .strong()
-                        .color(TRACK_AUDIO_ROSE),
-                );
-                ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).text("Volume"));
-                ui.checkbox(&mut a.is_muted, "Mute Track Clip");
-            }
-            if ui
-                .button(RichText::new("Delete Audio").color(ERROR_CRIMSON))
-                .clicked()
-            {
-                state.delete_selected();
-            }
-        }
-        Selection::None => {
-            ui.label(
-                RichText::new("Select any Video, Title, or Audio clip on the timeline to edit transforms, keyframes, speed, and color.")
-                    .color(SILVER_MUTED)
-                    .size(11.5),
-            );
-        }
-    }
-}
-
-fn render_brand_outro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.label(
-        RichText::new("Brand Watermark Overlay")
-            .strong()
-            .color(ELECTRIC_LIME),
-    );
-    ui.checkbox(
-        &mut state.project.watermark.enabled,
-        "Show Watermark on Preview & Export",
-    );
-    ui.horizontal(|ui| {
-        ui.label("Text:");
-        ui.text_edit_singleline(&mut state.project.watermark.text);
-    });
-    ui.add(egui::Slider::new(&mut state.project.watermark.opacity, 0.1..=1.0).text("Opacity"));
-    ui.add(egui::Slider::new(&mut state.project.watermark.font_size, 14.0..=64.0).text("Size"));
-    ui.horizontal_wrapped(|ui| {
-        for pos in WatermarkPosition::ALL {
-            if tab_chip(ui, pos.label(), state.project.watermark.position == pos) {
-                state.project.watermark.position = pos;
-            }
-        }
-    });
-
-    ui.add_space(10.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.label(
-        RichText::new("Outro Templates (Drop at End)")
-            .strong()
-            .color(CHALK_WHITE),
-    );
-    for tpl in OUTRO_TEMPLATES {
-        if ui
-            .add_sized(
-                [ui.available_width(), 28.0],
-                egui::Button::new(
-                    RichText::new(format!("+ Drop: {}", tpl.name)).color(CHALK_WHITE),
-                )
-                .fill(OBSIDIAN_BG),
-            )
-            .clicked()
-        {
-            state.drop_outro_template_at_end(tpl);
-        }
-        ui.add_space(3.0);
-    }
-}
-
-fn render_fx_color_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    if let Some(clip) = state.selected_video_clip_mut() {
-        ui.label(
-            RichText::new("Live GPU Color Grading")
-                .strong()
-                .color(ELECTRIC_LIME),
-        );
-        ui.add(egui::Slider::new(&mut clip.brightness, -0.5..=0.5).text("Brightness"));
-        ui.add(egui::Slider::new(&mut clip.contrast, 0.2..=2.2).text("Contrast"));
-        ui.add(egui::Slider::new(&mut clip.saturation, 0.0..=2.2).text("Saturation"));
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new("Chroma Key (Green Screen)")
-                .strong()
-                .color(TRACK_TITLE_EMERALD),
-        );
-        ui.checkbox(&mut clip.chroma_key_enabled, "Enable Chroma Key on Export");
-        ui.add(
-            egui::Slider::new(&mut clip.chroma_key_similarity, 0.05..=0.70).text("Key Tolerance"),
-        );
-        if ui.small_button("Reset Color").clicked() {
-            clip.brightness = 0.0;
-            clip.contrast = 1.0;
-            clip.saturation = 1.0;
-        }
-    } else {
-        ui.label(
-            RichText::new("Select a video clip to adjust color grading & chroma key.")
-                .color(SILVER_MUTED),
-        );
-    }
-}
-
-fn render_audio_pro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.checkbox(
-        &mut state.project.mute_all_imported_videos,
-        "Mute All Imported Videos Globally",
-    );
-    ui.add_space(6.0);
-    if let Some(clip) = state.selected_video_clip_mut() {
-        ui.label(
-            RichText::new("Clip Audio & Voice Cleanup")
-                .strong()
-                .color(TRACK_AUDIO_ROSE),
-        );
-        ui.add(egui::Slider::new(&mut clip.volume, 0.0..=2.0).text("Clip Gain"));
-        ui.checkbox(&mut clip.is_muted, "Mute Selected Clip");
-        ui.checkbox(
-            &mut clip.voice_cleanup,
-            "One-Switch Voice Denoise + Loudnorm",
-        );
-    } else {
-        ui.label(
-            RichText::new("Select a video clip for per-clip gain & voice cleanup.")
-                .color(SILVER_MUTED),
-        );
-    }
-}
-
-fn render_ai_keys_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.label(
-        RichText::new("Optional AI Provider Keys (TTS & Multilingual Captions)")
-            .strong()
-            .color(ELECTRIC_LIME),
-    );
-    ui.label(
-        RichText::new("Stored locally on your PC. Core editing works 100% offline.")
-            .color(SILVER_MUTED)
-            .size(11.0),
-    );
-    ui.add_space(6.0);
-    ui.label("Gemini API Key:");
-    ui.add(egui::TextEdit::singleline(&mut state.settings.ai_config.gemini_api_key).password(true));
-    ui.label("OpenAI API Key:");
-    ui.add(egui::TextEdit::singleline(&mut state.settings.ai_config.openai_api_key).password(true));
-    ui.label("ElevenLabs API Key:");
-    ui.add(
-        egui::TextEdit::singleline(&mut state.settings.ai_config.elevenlabs_api_key).password(true),
-    );
-    ui.add_space(6.0);
-    ui.label("Auto-Caption Output Mode:");
-    for mode in [
-        "Native Audio Language",
-        "Romanized English (Pronunciation)",
-        "Translated English",
-    ] {
-        if tab_chip(ui, mode, state.settings.ai_config.caption_mode == mode) {
-            state.settings.ai_config.caption_mode = mode.to_string();
-        }
-    }
-    ui.add_space(6.0);
-    if ui.button("Save AI Keys Locally").clicked() {
-        state.persist_settings();
-        state.status_banner = "Saved AI provider settings locally".to_string();
-    }
-}
-
-pub fn render_welcome_hub_modal(ctx: &egui::Context, state: &mut LumaCutState) {
+/// Project Manager Hub modeled on Screenshot 1 (Local Projects Grid, New Project Crimson Card, Recovery).
+pub fn render_project_manager_modal(ctx: &egui::Context, state: &mut LumaCutState) {
     if !state.show_welcome_hub {
         return;
     }
-    egui::Window::new("LumaCut Studio — Native Rust Windows Hub")
+    egui::Window::new("LumaCut Studio — Project Manager")
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(560.0, 340.0))
+        .fixed_size(Vec2::new(720.0, 440.0))
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new("100% Local Native Rust Video Editor • Direct3D 11 / Vulkan GPU")
-                    .color(ELECTRIC_LIME)
-                    .strong()
-                    .size(14.0),
-            );
-            ui.label(
-                RichText::new("Zero-lag hardware-accelerated libmpv playback, multi-track layering, 50 transitions, 60 effects, keyframes with visual easing curves, and automatic 4K proxies.")
-                    .color(SILVER_MUTED)
-                    .size(11.5),
-            );
-            ui.add_space(12.0);
-            ui.label(RichText::new("Start New Project").strong().color(CHALK_WHITE));
             ui.horizontal(|ui| {
-                for aspect in AspectRatio::ALL {
+                pill_badge(ui, "Local Projects", CHALK_WHITE, ELEVATED_CTRL);
+                pill_badge(ui, "7-Workspace Pro Suite", ELECTRIC_LIME, ELEVATED_CTRL);
+                if state.recovery_available {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("New {}", aspect.label()))
-                                    .color(ON_LIME)
-                                    .strong(),
+                                RichText::new("↺ Restore Crash Autosave")
+                                    .color(CHALK_WHITE)
+                                    .size(11.0),
                             )
-                            .fill(ELECTRIC_LIME),
+                            .fill(PRO_CRIMSON),
                         )
                         .clicked()
                     {
+                        state.restore_autosave_recovery();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Continue Workspace").clicked() {
+                        state.show_welcome_hub = false;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            // Visual Project Grid (modeled directly on Screenshot 1)
+            ui.horizontal_wrapped(|ui| {
+                for aspect in AspectRatio::ALL {
+                    let card_sz = Vec2::new(162.0, 108.0);
+                    let (rect, resp) = ui.allocate_exact_size(card_sz, egui::Sense::click());
+                    let p = ui.painter_at(rect);
+                    let border = if aspect == AspectRatio::Landscape16x9 {
+                        PRO_CRIMSON
+                    } else if resp.hovered() {
+                        ELECTRIC_LIME
+                    } else {
+                        BORDER_HAIRLINE
+                    };
+                    p.rect(
+                        rect,
+                        CornerRadius::same(6),
+                        if resp.hovered() {
+                            ELEVATED_CTRL
+                        } else {
+                            PANEL_SURFACE
+                        },
+                        Stroke::new(if aspect == AspectRatio::Landscape16x9 { 1.6 } else { 1.0 }, border),
+                        StrokeKind::Inside,
+                    );
+                    p.text(
+                        Pos2::new(rect.center().x, rect.center().y - 12.0),
+                        Align2::CENTER_CENTER,
+                        "+",
+                        FontId::proportional(28.0),
+                        if aspect == AspectRatio::Landscape16x9 {
+                            ELECTRIC_LIME
+                        } else {
+                            SILVER_MUTED
+                        },
+                    );
+                    p.text(
+                        Pos2::new(rect.center().x, rect.bottom() - 22.0),
+                        Align2::CENTER_CENTER,
+                        format!("New {} Project", aspect.label()),
+                        FontId::proportional(11.5),
+                        CHALK_WHITE,
+                    );
+                    if resp.clicked() {
                         state.new_project(aspect);
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("Recent Projects")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(12.5),
+            );
+            ui.add_space(4.0);
+            let recents = state.settings.recent_projects.clone();
+            egui::ScrollArea::vertical().max_height(140.0).show(ui, |ui| {
+                if recents.is_empty() {
+                    ui.label(
+                        RichText::new("No saved projects yet. Create a new project above or import an existing .lumacut.json project.")
+                            .color(SLATE_DIM)
+                            .size(11.5),
+                    );
+                } else {
+                    for path_str in recents {
+                        let name = std::path::Path::new(&path_str)
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or(&path_str);
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 28.0],
+                                egui::Button::new(
+                                    RichText::new(format!("▣  {name}   —   {path_str}"))
+                                        .color(CHALK_WHITE)
+                                        .size(11.5),
+                                )
+                                .fill(GRAPHITE_CANVAS),
+                            )
+                            .clicked()
+                        {
+                            state.open_project_file(std::path::PathBuf::from(&path_str));
+                        }
+                        ui.add_space(3.0);
                     }
                 }
             });
 
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             ui.separator();
-            ui.add_space(8.0);
-            ui.label(RichText::new("Recent Projects").strong().color(CHALK_WHITE));
-            let recents = state.settings.recent_projects.clone();
-            if recents.is_empty() {
-                ui.label(RichText::new("No recent projects yet.").color(SLATE_DIM));
-            } else {
-                for path_str in recents.iter().take(5) {
-                    if ui.link(path_str).clicked() {
-                        state.open_project_file(std::path::PathBuf::from(path_str));
-                    }
-                }
-            }
-            ui.add_space(12.0);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if ui.button("Continue Current Workspace").clicked() {
-                    state.show_welcome_hub = false;
-                }
-                if ui.button("Open Existing Project…").clicked() {
+                if ui.button("Import Project…").clicked() {
                     if let Some(p) = rfd::FileDialog::new()
                         .add_filter("LumaCut Project", &["json", "lumacut"])
                         .pick_file()
@@ -1233,145 +738,170 @@ pub fn render_welcome_hub_modal(ctx: &egui::Context, state: &mut LumaCutState) {
                         state.open_project_file(p);
                     }
                 }
-            });
-        });
-}
-
-pub fn render_export_modal(ctx: &egui::Context, state: &mut LumaCutState, ffmpeg: &FfmpegService) {
-    if !state.show_export_modal {
-        return;
-    }
-    let mut open = state.show_export_modal;
-    egui::Window::new("Export Video & Presets")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(540.0, 420.0))
-        .show(ctx, |ui| {
-            ui.label(
-                RichText::new("All exports read directly from your ORIGINAL 4K source files.")
-                    .color(ELECTRIC_LIME)
-                    .size(11.5),
-            );
-            ui.add_space(6.0);
-
-            let presets = state.all_export_presets();
-            egui::ScrollArea::vertical().max_height(155.0).show(ui, |ui| {
-                for p in presets {
-                    let selected = state.selected_export_preset_id == p.id;
-                    ui.horizontal(|ui| {
-                        let btn = egui::Button::new(
-                            RichText::new(format!(
-                                "{}  ({}×{} @ {}fps · {})",
-                                p.name,
-                                p.width,
-                                p.height,
-                                p.fps,
-                                p.codec.label()
-                            ))
-                            .color(if selected { ON_LIME } else { CHALK_WHITE }),
-                        )
-                        .fill(if selected { ELECTRIC_LIME } else { OBSIDIAN_BG });
-                        if ui
-                            .add_sized(
-                                [
-                                    ui.available_width() - if p.is_custom { 34.0 } else { 0.0 },
-                                    26.0,
-                                ],
-                                btn,
-                            )
-                            .clicked()
-                        {
-                            state.selected_export_preset_id = p.id.clone();
-                        }
-                        if p.is_custom && ui.small_button("✕").clicked() {
-                            state.delete_custom_export_preset(&p.id);
-                        }
-                    });
-                    ui.add_space(3.0);
-                }
-            });
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.label(
-                RichText::new("Save New Custom Preset")
-                    .strong()
-                    .color(CHALK_WHITE)
-                    .size(12.0),
-            );
-            ui.horizontal(|ui| {
-                ui.text_edit_singleline(&mut state.new_preset_name);
-                ui.add(egui::DragValue::new(&mut state.new_preset_w).range(320..=7680).prefix("W:"));
-                ui.add(egui::DragValue::new(&mut state.new_preset_h).range(240..=4320).prefix("H:"));
-                ui.add(egui::DragValue::new(&mut state.new_preset_fps).range(24..=60).suffix("fps"));
-                if ui.button("Save Preset").clicked() {
-                    state.save_custom_export_preset();
-                }
-            });
-            ui.horizontal(|ui| {
-                for c in VideoCodec::ALL {
-                    if tab_chip(ui, c.label(), state.new_preset_codec == c) {
-                        state.new_preset_codec = c;
+                if ui.button("Export Current Project Backup…").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .set_file_name(format!("{}.lumacut.json", state.project.title))
+                        .add_filter("LumaCut Project", &["json"])
+                        .save_file()
+                    {
+                        state.save_project_to(p);
                     }
                 }
-            });
-
-            ui.add_space(10.0);
-            match &state.export_status {
-                ExportUiStatus::Idle => {}
-                ExportUiStatus::Running { fraction, message } => {
-                    ui.add(egui::ProgressBar::new(*fraction).text(message.as_str()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .button(RichText::new("Cancel Export").color(ERROR_CRIMSON))
+                        .add(
+                            egui::Button::new(RichText::new("New 16:9 Project").strong().color(ON_LIME))
+                                .fill(ELECTRIC_LIME),
+                        )
                         .clicked()
                     {
-                        ffmpeg.cancel_export();
+                        state.new_project(AspectRatio::Landscape16x9);
                     }
-                }
-                ExportUiStatus::Done { output_path } => {
-                    ui.label(
-                        RichText::new(format!("✓ Saved: {output_path}")).color(ELECTRIC_LIME),
-                    );
-                }
-                ExportUiStatus::Error { message } => {
-                    ui.label(RichText::new(message).color(ERROR_CRIMSON));
-                }
-            }
+                });
+            });
+        });
+}
 
-            ui.add_space(8.0);
-            let active_preset = state.active_export_preset();
-            let is_running = matches!(state.export_status, ExportUiStatus::Running { .. });
-            if ui
-                .add_enabled(
-                    !is_running,
-                    egui::Button::new(
-                        RichText::new(format!("Export MP4 ({})", active_preset.name))
-                            .strong()
-                            .color(ON_LIME),
-                    )
-                    .fill(ELECTRIC_LIME),
-                )
-                .clicked()
-            {
-                if let Some(out) = rfd::FileDialog::new()
-                    .set_file_name(format!("{}.mp4", state.project.title.replace(' ', "_")))
-                    .add_filter("MP4 Video", &["mp4"])
-                    .save_file()
+/// Slide-over LumaCut AI Creative Assistant Panel (Local FFmpeg + Optional Gemini/OpenAI BYOK).
+pub fn render_ai_assistant_drawer(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    studio_card_frame().show(ui, |ui| {
+        ui.set_min_size(ui.available_size());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("✦ LumaCut AI Creative Assistant")
+                    .strong()
+                    .color(ELECTRIC_LIME)
+                    .size(12.5),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("✕").clicked() {
+                    state.show_ai_drawer = false;
+                }
+            });
+        });
+        ui.label(
+            RichText::new("Non-destructive & undoable (Ctrl+Z). Runs locally via FFmpeg + optional Gemini/OpenAI key.")
+                .color(SILVER_MUTED)
+                .size(10.5),
+        );
+        ui.add_space(6.0);
+
+        // Quick One-Click AI Post-Production Actions
+        ui.horizontal_wrapped(|ui| {
+            let quick = [
+                ("Cinematic Look", "Make this video cinematic with teal and orange grade"),
+                ("Dark Thriller", "Give this footage a dark thriller look"),
+                ("Detect Scenes", "Detect scene cuts in my active clip"),
+                ("Remove Silences", "Detect silences and dead space for jump cuts"),
+                ("Clean Audio", "Remove background noise and clean dialogue voice"),
+                ("Auto Subtitles", "Create subtitles for this timeline"),
+                ("9:16 Reel", "Convert this landscape video into a vertical 9:16 Reel"),
+                ("Build Rough Cut", "Generate a 30-second rough cut with smooth transitions"),
+            ];
+            for (lbl, cmd) in quick {
+                if ui
+                    .small_button(RichText::new(lbl).color(TRACK_OVERLAY_CYAN))
+                    .clicked()
                 {
-                    ffmpeg.start_export_async(
-                        state.project.clone(),
-                        active_preset,
-                        out,
-                        state.settings.hw_encode_enabled,
-                    );
+                    state.submit_ai_prompt(cmd.to_string(), ffmpeg);
                 }
             }
         });
-    state.show_export_modal = open;
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+
+        let chat_h = (ui.available_height() - 88.0).max(120.0);
+        egui::ScrollArea::vertical()
+            .id_salt("ai_chat_scroll")
+            .max_height(chat_h)
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                for msg in &state.ai_messages {
+                    let bg = if msg.is_user {
+                        Color32::from_rgb(0x23, 0x2A, 0x36)
+                    } else {
+                        GRAPHITE_CANVAS
+                    };
+                    egui::Frame::new()
+                        .fill(bg)
+                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                        .corner_radius(CornerRadius::same(6))
+                        .inner_margin(egui::Margin::same(7))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(if msg.is_user { "You" } else { "LumaCut AI" })
+                                        .strong()
+                                        .color(if msg.is_user {
+                                            CHALK_WHITE
+                                        } else {
+                                            ELECTRIC_LIME
+                                        })
+                                        .size(10.5),
+                                );
+                                if let Some(ref b) = msg.badge {
+                                    pill_badge(ui, b, TRACK_VFX_VIOLET, ELEVATED_CTRL);
+                                }
+                            });
+                            ui.label(RichText::new(&msg.text).color(CHALK_WHITE).size(11.0));
+                        });
+                    ui.add_space(4.0);
+                }
+                if state.ai_busy {
+                    ui.label(
+                        RichText::new("Analyzing timeline & executing AI plan…")
+                            .color(ELECTRIC_LIME)
+                            .size(11.0),
+                    );
+                }
+            });
+
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut state.ai_prompt_input)
+                    .desired_width((ui.available_width() - 62.0).max(120.0))
+                    .hint_text("e.g. Make it cinematic and clean audio…"),
+            );
+            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (ui
+                .add_enabled(
+                    !state.ai_busy,
+                    egui::Button::new(RichText::new("Run").strong().color(ON_LIME))
+                        .fill(ELECTRIC_LIME),
+                )
+                .clicked()
+                || enter)
+                && !state.ai_prompt_input.trim().is_empty()
+            {
+                let prompt = std::mem::take(&mut state.ai_prompt_input);
+                state.submit_ai_prompt(prompt, ffmpeg);
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("↶ Undo Last AI Edit")
+                .clicked()
+            {
+                state.undo();
+            }
+            if ui
+                .small_button(RichText::new("⚙ API Keys").color(SILVER_MUTED))
+                .clicked()
+            {
+                state.show_settings_modal = true;
+            }
+        });
+    });
 }
 
+/// Unified GPU, Performance, Autosave, and Optional Cloud AI API Keys Settings Modal.
 pub fn render_settings_modal(
     ctx: &egui::Context,
     state: &mut LumaCutState,
@@ -1381,22 +911,21 @@ pub fn render_settings_modal(
         return;
     }
     let mut open = state.show_settings_modal;
-    egui::Window::new("LumaCut Studio — Windows GPU & Performance Settings")
+    egui::Window::new("LumaCut Studio — Hardware, Performance & AI Settings")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(470.0, 290.0))
+        .fixed_size(Vec2::new(500.0, 440.0))
         .show(ctx, |ui| {
             ui.label(
-                RichText::new("Windows Hardware Video Decoding (libmpv)")
+                RichText::new("Windows GPU Hardware Decoding (libmpv)")
                     .strong()
                     .color(ELECTRIC_LIME),
             );
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             for profile in HwAccelProfile::ALL {
-                let active = state.settings.hw_accel_profile == profile;
-                if tab_chip(ui, profile.label(), active) {
+                if tab_chip(ui, profile.label(), state.settings.hw_accel_profile == profile) {
                     state.settings.hw_accel_profile = profile;
                     if let Ok(mut guard) = mpv_arc.lock() {
                         if let Some(ref mut player) = *guard {
@@ -1404,27 +933,64 @@ pub fn render_settings_modal(
                         }
                     }
                     state.persist_settings();
-                    state.status_banner = format!("GPU decode switched to {}", profile.label());
                 }
-                ui.add_space(3.0);
+                ui.add_space(2.0);
             }
 
             ui.add_space(8.0);
             ui.separator();
-            ui.add_space(6.0);
-
+            ui.label(
+                RichText::new("Adaptive Performance Profile")
+                    .strong()
+                    .color(CHALK_WHITE),
+            );
+            ui.horizontal_wrapped(|ui| {
+                for mode in PerformanceMode::ALL {
+                    if tab_chip(ui, mode.label(), state.settings.performance_mode == mode) {
+                        state.set_performance_mode(mode);
+                    }
+                }
+            });
             ui.checkbox(
                 &mut state.settings.hw_encode_enabled,
-                "GPU Hardware Export Encoding (NVENC / AMF / QSV)",
+                "GPU Hardware Export Encoding (NVENC / AMF / QSV with CPU fallback)",
             );
             ui.checkbox(
-                &mut state.settings.use_proxies_for_preview,
-                "Auto 720p Proxies for 4K Media (Exports stay full 4K)",
+                &mut state.settings.autosave_enabled,
+                "Automatic 45s Crash-Recovery Autosave Snapshots",
             );
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.label(
+                RichText::new("Optional AI Provider Keys (Stored Locally — Media Stays Private)")
+                    .strong()
+                    .color(TRACK_AUDIO_EMERALD),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Gemini API Key:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.settings.ai_config.gemini_api_key)
+                        .password(true),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("OpenAI API Key:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.settings.ai_config.openai_api_key)
+                        .password(true),
+                );
+            });
             ui.add_space(10.0);
-            if ui.button("Save Settings").clicked() {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("Save All Preferences").strong().color(ON_LIME))
+                        .fill(ELECTRIC_LIME),
+                )
+                .clicked()
+            {
                 state.persist_settings();
-                state.status_banner = "Performance settings saved".to_string();
+                state.status_banner = "Saved studio hardware & AI preferences".to_string();
             }
         });
     state.show_settings_modal = open;
@@ -1434,10 +1000,10 @@ pub fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) -> e
     egui::Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, fg.linear_multiply(0.45)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(8, 2))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(7, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(label).color(fg).size(10.5).strong());
+            ui.label(RichText::new(label).color(fg).size(10.0).strong());
         })
         .response
 }
@@ -1449,7 +1015,7 @@ pub fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
             .size(11.0)
             .strong(),
     )
-    .fill(if active { ELECTRIC_LIME } else { ACTIVE_RAIL })
-    .corner_radius(CornerRadius::same(6));
+    .fill(if active { ELECTRIC_LIME } else { ELEVATED_CTRL })
+    .corner_radius(CornerRadius::same(4));
     ui.add(btn).clicked()
 }

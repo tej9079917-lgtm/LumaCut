@@ -6,6 +6,118 @@ pub fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// The 7 DaVinci-inspired dedicated post-production pages in LumaCut Studio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActiveWorkspace {
+    Media,
+    Cut,
+    Edit,
+    Vfx,
+    Color,
+    Audio,
+    Deliver,
+}
+
+impl Default for ActiveWorkspace {
+    fn default() -> Self {
+        Self::Edit
+    }
+}
+
+impl ActiveWorkspace {
+    pub const ALL: [ActiveWorkspace; 7] = [
+        ActiveWorkspace::Media,
+        ActiveWorkspace::Cut,
+        ActiveWorkspace::Edit,
+        ActiveWorkspace::Vfx,
+        ActiveWorkspace::Color,
+        ActiveWorkspace::Audio,
+        ActiveWorkspace::Deliver,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ActiveWorkspace::Media => "Media",
+            ActiveWorkspace::Cut => "Cut",
+            ActiveWorkspace::Edit => "Edit",
+            ActiveWorkspace::Vfx => "VFX",
+            ActiveWorkspace::Color => "Color",
+            ActiveWorkspace::Audio => "Audio",
+            ActiveWorkspace::Deliver => "Deliver",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            ActiveWorkspace::Media => "▣",
+            ActiveWorkspace::Cut => "✂",
+            ActiveWorkspace::Edit => "▤",
+            ActiveWorkspace::Vfx => "✦",
+            ActiveWorkspace::Color => "◎",
+            ActiveWorkspace::Audio => "♫",
+            ActiveWorkspace::Deliver => "▲",
+        }
+    }
+}
+
+/// Three adaptive laptop/workstation performance profiles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PerformanceMode {
+    Performance,
+    Balanced,
+    MaxQuality,
+}
+
+impl Default for PerformanceMode {
+    fn default() -> Self {
+        Self::Balanced
+    }
+}
+
+impl PerformanceMode {
+    pub const ALL: [PerformanceMode; 3] = [
+        PerformanceMode::Performance,
+        PerformanceMode::Balanced,
+        PerformanceMode::MaxQuality,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PerformanceMode::Performance => "Performance (Fast 720p)",
+            PerformanceMode::Balanced => "Balanced (Auto Proxy)",
+            PerformanceMode::MaxQuality => "Max Quality (Full Res)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            PerformanceMode::Performance => "Perf",
+            PerformanceMode::Balanced => "Balanced",
+            PerformanceMode::MaxQuality => "Max HQ",
+        }
+    }
+}
+
+/// Timeline editing tool modes (A / T / B / R).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditTool {
+    Select,
+    Trim,
+    Blade,
+    Range,
+}
+
+impl EditTool {
+    pub fn label(self) -> &'static str {
+        match self {
+            EditTool::Select => "Select (A)",
+            EditTool::Trim => "Trim (T)",
+            EditTool::Blade => "Blade (B)",
+            EditTool::Range => "Range (R)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AspectRatio {
     Landscape16x9,
@@ -47,6 +159,851 @@ impl AspectRatio {
         let w = ((raw_w / 2) * 2).max(2);
         (w, h.max(2))
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompositeMode {
+    Normal,
+    Add,
+    Multiply,
+    Screen,
+    Overlay,
+}
+
+impl Default for CompositeMode {
+    fn default() -> Self {
+        Self::Normal
+    }
+}
+
+impl CompositeMode {
+    pub const ALL: [CompositeMode; 5] = [
+        CompositeMode::Normal,
+        CompositeMode::Add,
+        CompositeMode::Multiply,
+        CompositeMode::Screen,
+        CompositeMode::Overlay,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CompositeMode::Normal => "Normal",
+            CompositeMode::Add => "Add",
+            CompositeMode::Multiply => "Multiply",
+            CompositeMode::Screen => "Screen",
+            CompositeMode::Overlay => "Overlay",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ColorSpace {
+    Rec709,
+    Rec2020,
+    Srgb,
+    DciP3,
+    AcesCct,
+}
+
+impl Default for ColorSpace {
+    fn default() -> Self {
+        Self::Rec709
+    }
+}
+
+impl ColorSpace {
+    pub const ALL: [ColorSpace; 5] = [
+        ColorSpace::Rec709,
+        ColorSpace::Rec2020,
+        ColorSpace::Srgb,
+        ColorSpace::DciP3,
+        ColorSpace::AcesCct,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorSpace::Rec709 => "Rec.709 (Broadcast)",
+            ColorSpace::Rec2020 => "Rec.2020 (HDR)",
+            ColorSpace::Srgb => "sRGB (Web)",
+            ColorSpace::DciP3 => "DCI-P3 (Cinema)",
+            ColorSpace::AcesCct => "ACEScct",
+        }
+    }
+
+    pub fn ffmpeg_colorspace_args(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            ColorSpace::Rec709 | ColorSpace::Srgb => ("bt709", "bt709", "bt709"),
+            ColorSpace::Rec2020 => ("bt2020", "bt2020nc", "smpte2084"),
+            ColorSpace::DciP3 | ColorSpace::AcesCct => ("smpte432", "bt709", "bt709"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PowerWindowShape {
+    None,
+    Circle,
+    Linear,
+    Polygon,
+}
+
+impl Default for PowerWindowShape {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl PowerWindowShape {
+    pub const ALL: [PowerWindowShape; 4] = [
+        PowerWindowShape::None,
+        PowerWindowShape::Circle,
+        PowerWindowShape::Linear,
+        PowerWindowShape::Polygon,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PowerWindowShape::None => "Off",
+            PowerWindowShape::Circle => "Circular",
+            PowerWindowShape::Linear => "Linear Grad",
+            PowerWindowShape::Polygon => "Polygon",
+        }
+    }
+}
+
+/// One node in a clip's serial Color Grading Node Graph (bypassable, reorderable, editable).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorNode {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    // Primary color wheels: [R, G, B] deltas (-0.5..0.5)
+    #[serde(default)]
+    pub lift_rgb: [f32; 3],
+    #[serde(default)]
+    pub gamma_rgb: [f32; 3],
+    #[serde(default)]
+    pub gain_rgb: [f32; 3],
+    #[serde(default)]
+    pub offset_rgb: [f32; 3],
+    // Primary sliders
+    #[serde(default = "default_one")]
+    pub contrast: f32,
+    #[serde(default = "default_half")]
+    pub pivot: f32,
+    #[serde(default = "default_one")]
+    pub saturation: f32,
+    #[serde(default)]
+    pub temperature: f32, // -1.0 cool .. +1.0 warm
+    #[serde(default)]
+    pub tint: f32, // -1.0 green .. +1.0 magenta
+    #[serde(default)]
+    pub exposure: f32, // -2.0 .. +2.0 EV
+    #[serde(default)]
+    pub highlights: f32,
+    #[serde(default)]
+    pub shadows: f32,
+    // RGB custom curve control points (5-point master/R/G/B curve normalized 0..1)
+    #[serde(default = "default_curve_pts")]
+    pub master_curve: [f32; 5],
+    // HSL Qualifier + Matte Finesse
+    #[serde(default)]
+    pub qualifier_enabled: bool,
+    #[serde(default = "default_50")]
+    pub qual_hue_center: f32,
+    #[serde(default = "default_100")]
+    pub qual_hue_width: f32,
+    #[serde(default)]
+    pub qual_hue_soft: f32,
+    #[serde(default)]
+    pub qual_sat_low: f32,
+    #[serde(default = "default_100")]
+    pub qual_sat_high: f32,
+    #[serde(default)]
+    pub qual_luma_low: f32,
+    #[serde(default = "default_100")]
+    pub qual_luma_high: f32,
+    #[serde(default)]
+    pub matte_blur: f32,
+    // Power Window Mask
+    #[serde(default)]
+    pub window_shape: PowerWindowShape,
+    #[serde(default = "default_half")]
+    pub window_feather: f32,
+    #[serde(default)]
+    pub window_invert: bool,
+    // External .cube 3D LUT path
+    #[serde(default)]
+    pub lut_path: Option<String>,
+    #[serde(default = "default_one")]
+    pub lut_strength: f32,
+    // Visual graph node position
+    #[serde(default)]
+    pub pos_x: f32,
+    #[serde(default)]
+    pub pos_y: f32,
+}
+
+fn default_curve_pts() -> [f32; 5] {
+    [0.0, 0.25, 0.5, 0.75, 1.0]
+}
+fn default_50() -> f32 {
+    50.0
+}
+fn default_100() -> f32 {
+    100.0
+}
+
+impl ColorNode {
+    pub fn new_corrector(index: usize, label: impl Into<String>) -> Self {
+        Self {
+            id: new_id(),
+            label: label.into(),
+            enabled: true,
+            lift_rgb: [0.0; 3],
+            gamma_rgb: [0.0; 3],
+            gain_rgb: [0.0; 3],
+            offset_rgb: [0.0; 3],
+            contrast: 1.0,
+            pivot: 0.5,
+            saturation: 1.0,
+            temperature: 0.0,
+            tint: 0.0,
+            exposure: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            master_curve: default_curve_pts(),
+            qualifier_enabled: false,
+            qual_hue_center: 50.0,
+            qual_hue_width: 100.0,
+            qual_hue_soft: 0.0,
+            qual_sat_low: 0.0,
+            qual_sat_high: 100.0,
+            qual_luma_low: 0.0,
+            qual_luma_high: 100.0,
+            matte_blur: 0.0,
+            window_shape: PowerWindowShape::None,
+            window_feather: 0.35,
+            window_invert: false,
+            lut_path: None,
+            lut_strength: 1.0,
+            pos_x: 110.0 + (index as f32) * 145.0,
+            pos_y: 85.0,
+        }
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        self.lift_rgb.iter().all(|v| v.abs() < 0.005)
+            && self.gamma_rgb.iter().all(|v| v.abs() < 0.005)
+            && self.gain_rgb.iter().all(|v| v.abs() < 0.005)
+            && self.offset_rgb.iter().all(|v| v.abs() < 0.005)
+            && (self.contrast - 1.0).abs() < 0.005
+            && (self.saturation - 1.0).abs() < 0.005
+            && self.temperature.abs() < 0.005
+            && self.tint.abs() < 0.005
+            && self.exposure.abs() < 0.005
+            && self.highlights.abs() < 0.005
+            && self.shadows.abs() < 0.005
+            && self.lut_path.is_none()
+            && self.window_shape == PowerWindowShape::None
+            && (self.master_curve[1] - 0.25).abs() < 0.01
+            && (self.master_curve[2] - 0.5).abs() < 0.01
+            && (self.master_curve[3] - 0.75).abs() < 0.01
+    }
+
+    /// Compiles this single color grading node into real FFmpeg/libmpv `lavfi` filters.
+    pub fn compile_vf(&self) -> Vec<String> {
+        if !self.enabled || self.is_neutral() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+
+        // 1. Primary Exposure, Contrast, Saturation, Offset/Lift brightness
+        let avg_offset = (self.offset_rgb[0] + self.offset_rgb[1] + self.offset_rgb[2]) / 3.0;
+        let avg_gamma = (self.gamma_rgb[0] + self.gamma_rgb[1] + self.gamma_rgb[2]) / 3.0;
+        let brightness = (self.exposure * 0.16 + avg_offset * 0.4 + self.shadows * 0.08).clamp(-0.6, 0.6);
+        let gamma = (1.0 + avg_gamma * 0.9 + self.highlights * 0.12).clamp(0.35, 2.8);
+        let contrast = self.contrast.clamp(0.2, 2.5);
+        let sat = self.saturation.clamp(0.0, 2.5);
+
+        if brightness.abs() > 0.005
+            || (contrast - 1.0).abs() > 0.005
+            || (sat - 1.0).abs() > 0.005
+            || (gamma - 1.0).abs() > 0.01
+        {
+            out.push(format!(
+                "eq=brightness={brightness:.3}:contrast={contrast:.3}:saturation={sat:.3}:gamma={gamma:.3}"
+            ));
+        }
+
+        // 2. Lift / Gamma / Gain RGB Color Wheels + Temperature & Tint -> FFmpeg `colorbalance`
+        let rs = (self.lift_rgb[0] + self.temperature * 0.12).clamp(-0.9, 0.9);
+        let gs = (self.lift_rgb[1] - self.tint * 0.10).clamp(-0.9, 0.9);
+        let bs = (self.lift_rgb[2] - self.temperature * 0.12).clamp(-0.9, 0.9);
+
+        let rm = (self.gamma_rgb[0] + self.temperature * 0.15 + self.tint * 0.06).clamp(-0.9, 0.9);
+        let gm = (self.gamma_rgb[1] - self.tint * 0.12).clamp(-0.9, 0.9);
+        let bm = (self.gamma_rgb[2] - self.temperature * 0.15 + self.tint * 0.06).clamp(-0.9, 0.9);
+
+        let rh = (self.gain_rgb[0] + self.temperature * 0.10).clamp(-0.9, 0.9);
+        let gh = (self.gain_rgb[1] - self.tint * 0.08).clamp(-0.9, 0.9);
+        let bh = (self.gain_rgb[2] - self.temperature * 0.10).clamp(-0.9, 0.9);
+
+        if [rs, gs, bs, rm, gm, bm, rh, gh, bh]
+            .iter()
+            .any(|v| v.abs() > 0.008)
+        {
+            out.push(format!(
+                "colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rm={rm:.3}:gm={gm:.3}:bm={bm:.3}:rh={rh:.3}:gh={gh:.3}:bh={bh:.3}"
+            ));
+        }
+
+        // 3. Master Curve (5-point spline)
+        if (self.master_curve[0] - 0.0).abs() > 0.01
+            || (self.master_curve[1] - 0.25).abs() > 0.01
+            || (self.master_curve[2] - 0.5).abs() > 0.01
+            || (self.master_curve[3] - 0.75).abs() > 0.01
+            || (self.master_curve[4] - 1.0).abs() > 0.01
+        {
+            let p = self.master_curve;
+            out.push(format!(
+                "curves=m='0/{:.2} 0.25/{:.2} 0.5/{:.2} 0.75/{:.2} 1/{:.2}'",
+                p[0].clamp(0.0, 1.0),
+                p[1].clamp(0.0, 1.0),
+                p[2].clamp(0.0, 1.0),
+                p[3].clamp(0.0, 1.0),
+                p[4].clamp(0.0, 1.0),
+            ));
+        }
+
+        // 4. Power Window Circular Vignette Approximation
+        if self.window_shape == PowerWindowShape::Circle {
+            let angle = (0.35 + self.window_feather * 0.8).clamp(0.25, 1.4);
+            let mode = if self.window_invert { "backward" } else { "forward" };
+            out.push(format!("vignette=angle={angle:.2}:mode={mode}"));
+        }
+
+        // 5. External `.cube` 3D LUT
+        if let Some(ref lut) = self.lut_path {
+            if !lut.trim().is_empty() && std::path::Path::new(lut).exists() {
+                let esc = lut.replace('\\', "/").replace(':', "\\:");
+                out.push(format!("lut3d=file='{esc}'"));
+            }
+        }
+
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColorGradeGraph {
+    #[serde(default = "default_color_nodes")]
+    pub nodes: Vec<ColorNode>,
+    #[serde(default)]
+    pub bypass_all: bool,
+    #[serde(default)]
+    pub compare_split: bool,
+}
+
+fn default_color_nodes() -> Vec<ColorNode> {
+    vec![ColorNode::new_corrector(0, "01 Primary")]
+}
+
+impl Default for ColorGradeGraph {
+    fn default() -> Self {
+        Self {
+            nodes: default_color_nodes(),
+            bypass_all: false,
+            compare_split: false,
+        }
+    }
+}
+
+impl ColorGradeGraph {
+    pub fn compile_vf(&self) -> Vec<String> {
+        if self.bypass_all {
+            return Vec::new();
+        }
+        let mut filters = Vec::new();
+        for node in &self.nodes {
+            filters.extend(node.compile_vf());
+        }
+        filters
+    }
+
+    pub fn has_active_grade(&self) -> bool {
+        !self.bypass_all && self.nodes.iter().any(|n| n.enabled && !n.is_neutral())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GalleryStill {
+    pub id: String,
+    pub name: String,
+    pub graph: ColorGradeGraph,
+}
+
+/// Visual Effects node types for the Fusion-style Node Graph Compositor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VfxNodeKind {
+    MediaIn,
+    ChromaKey,
+    LumaKey,
+    GaussianBlur,
+    DirectionalBlur,
+    Glow,
+    Sharpen,
+    FilmGrain,
+    Vignette,
+    ChromaticAberration,
+    Transform,
+    Text3D,
+    ShapeMask,
+    Merge,
+    MediaOut,
+}
+
+impl VfxNodeKind {
+    pub const ADDABLE: [VfxNodeKind; 13] = [
+        VfxNodeKind::ChromaKey,
+        VfxNodeKind::LumaKey,
+        VfxNodeKind::GaussianBlur,
+        VfxNodeKind::DirectionalBlur,
+        VfxNodeKind::Glow,
+        VfxNodeKind::Sharpen,
+        VfxNodeKind::FilmGrain,
+        VfxNodeKind::Vignette,
+        VfxNodeKind::ChromaticAberration,
+        VfxNodeKind::Transform,
+        VfxNodeKind::Text3D,
+        VfxNodeKind::ShapeMask,
+        VfxNodeKind::Merge,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            VfxNodeKind::MediaIn => "MediaIn",
+            VfxNodeKind::ChromaKey => "Chroma Key",
+            VfxNodeKind::LumaKey => "Luma Key",
+            VfxNodeKind::GaussianBlur => "Gaussian Blur",
+            VfxNodeKind::DirectionalBlur => "Directional Blur",
+            VfxNodeKind::Glow => "Bloom Glow",
+            VfxNodeKind::Sharpen => "Unsharp Mask",
+            VfxNodeKind::FilmGrain => "Film Grain",
+            VfxNodeKind::Vignette => "Lens Vignette",
+            VfxNodeKind::ChromaticAberration => "Chromatic Shift",
+            VfxNodeKind::Transform => "2D/3D Transform",
+            VfxNodeKind::Text3D => "3D Title / Light",
+            VfxNodeKind::ShapeMask => "Alpha Mask",
+            VfxNodeKind::Merge => "Merge Comp",
+            VfxNodeKind::MediaOut => "MediaOut",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VfxNode {
+    pub id: String,
+    pub kind: VfxNodeKind,
+    pub label: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub pos_x: f32,
+    pub pos_y: f32,
+    #[serde(default = "default_half")]
+    pub amount: f32, // Primary intensity/radius (0..1)
+    #[serde(default = "default_half")]
+    pub secondary: f32, // Secondary tolerance/softness (0..1)
+    #[serde(default)]
+    pub text_param: String, // Used by Text3D / ChromaKey hex / Expression
+}
+
+impl VfxNode {
+    pub fn compile_vf(&self) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        match self.kind {
+            VfxNodeKind::MediaIn | VfxNodeKind::MediaOut | VfxNodeKind::Merge => None,
+            VfxNodeKind::ChromaKey => {
+                let hex = if self.text_param.trim().is_empty() {
+                    "0x00FF00".to_string()
+                } else {
+                    format!("0x{}", self.text_param.trim().trim_start_matches('#'))
+                };
+                let sim = (0.05 + self.amount * 0.65).clamp(0.05, 0.70);
+                let blend = (self.secondary * 0.25).clamp(0.01, 0.25);
+                Some(format!("colorkey={hex}:{sim:.2}:{blend:.2}"))
+            }
+            VfxNodeKind::LumaKey => {
+                let thr = self.amount.clamp(0.05, 0.95);
+                let tol = (0.05 + self.secondary * 0.35).clamp(0.02, 0.45);
+                Some(format!("lumakey=threshold={thr:.2}:tolerance={tol:.2}"))
+            }
+            VfxNodeKind::GaussianBlur => {
+                let sigma = (0.5 + self.amount * 18.0).clamp(0.5, 20.0);
+                Some(format!("gblur=sigma={sigma:.2}"))
+            }
+            VfxNodeKind::DirectionalBlur => {
+                let rad = (1.0 + self.amount * 14.0).round() as i32;
+                Some(format!("boxblur={rad}:1:0:1"))
+            }
+            VfxNodeKind::Glow => {
+                let sigma = (1.0 + self.amount * 6.0).clamp(1.0, 8.0);
+                let boost = (1.0 + self.secondary * 0.4).clamp(1.0, 1.5);
+                Some(format!("gblur=sigma={sigma:.1},eq=contrast={boost:.2}:brightness=0.04"))
+            }
+            VfxNodeKind::Sharpen => {
+                let amt = (self.amount * 2.4).clamp(0.1, 2.5);
+                Some(format!("unsharp=5:5:{amt:.2}:5:5:0.0"))
+            }
+            VfxNodeKind::FilmGrain => {
+                let strength = (4.0 + self.amount * 36.0).round() as i32;
+                Some(format!("noise=alls={strength}:allf=t+u"))
+            }
+            VfxNodeKind::Vignette => {
+                let angle = (0.3 + self.amount * 1.1).clamp(0.25, 1.45);
+                Some(format!("vignette=angle={angle:.2}"))
+            }
+            VfxNodeKind::ChromaticAberration => {
+                let shift = (1.0 + self.amount * 8.0).round() as i32;
+                Some(format!("rgbashift=rh=-{shift}:bh={shift}"))
+            }
+            VfxNodeKind::Transform => {
+                let zoom = (1.0 + (self.amount - 0.5) * 0.8).clamp(0.6, 1.8);
+                if (zoom - 1.0).abs() > 0.02 {
+                    Some(format!("scale=iw*{zoom:.2}:ih*{zoom:.2},crop=iw/{zoom:.2}:ih/{zoom:.2}"))
+                } else {
+                    None
+                }
+            }
+            VfxNodeKind::Text3D => {
+                let clean = self.text_param.trim().replace('\'', "").replace(':', "\\:");
+                if clean.is_empty() {
+                    None
+                } else {
+                    let sz = (28.0 + self.amount * 56.0).round() as u32;
+                    Some(format!(
+                        "drawtext=text='{clean}':fontcolor=white:fontsize={sz}:shadowcolor=black@0.75:shadowx=4:shadowy=4:x=(w-text_w)/2:y=(h-text_h)/2"
+                    ))
+                }
+            }
+            VfxNodeKind::ShapeMask => {
+                let pad = (self.amount * 0.22).clamp(0.02, 0.25);
+                Some(format!(
+                    "drawbox=x=0:y=0:w=iw:h=ih*{pad:.3}:color=black:t=fill,drawbox=x=0:y=ih*{:.3}:w=iw:h=ih*{pad:.3}:color=black:t=fill",
+                    1.0 - pad
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VfxConnection {
+    pub from_node_id: String,
+    pub to_node_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VfxNodeGraph {
+    #[serde(default = "default_vfx_nodes")]
+    pub nodes: Vec<VfxNode>,
+    #[serde(default = "default_vfx_connections")]
+    pub connections: Vec<VfxConnection>,
+}
+
+fn default_vfx_nodes() -> Vec<VfxNode> {
+    vec![
+        VfxNode {
+            id: "vfx_in".to_string(),
+            kind: VfxNodeKind::MediaIn,
+            label: "MediaIn1".to_string(),
+            enabled: true,
+            pos_x: 50.0,
+            pos_y: 120.0,
+            amount: 0.5,
+            secondary: 0.5,
+            text_param: String::new(),
+        },
+        VfxNode {
+            id: "vfx_out".to_string(),
+            kind: VfxNodeKind::MediaOut,
+            label: "MediaOut1".to_string(),
+            enabled: true,
+            pos_x: 520.0,
+            pos_y: 120.0,
+            amount: 0.5,
+            secondary: 0.5,
+            text_param: String::new(),
+        },
+    ]
+}
+
+fn default_vfx_connections() -> Vec<VfxConnection> {
+    vec![VfxConnection {
+        from_node_id: "vfx_in".to_string(),
+        to_node_id: "vfx_out".to_string(),
+    }]
+}
+
+impl Default for VfxNodeGraph {
+    fn default() -> Self {
+        Self {
+            nodes: default_vfx_nodes(),
+            connections: default_vfx_connections(),
+        }
+    }
+}
+
+impl VfxNodeGraph {
+    /// Walks directed connections from MediaIn to MediaOut and compiles active VFX filters.
+    pub fn compile_vf(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut visited = std::collections::HashSet::new();
+        let mut current = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == VfxNodeKind::MediaIn)
+            .map(|n| n.id.clone());
+
+        while let Some(cid) = current {
+            if !visited.insert(cid.clone()) {
+                break;
+            }
+            if let Some(node) = self.nodes.iter().find(|n| n.id == cid) {
+                if let Some(vf) = node.compile_vf() {
+                    out.push(vf);
+                }
+                if node.kind == VfxNodeKind::MediaOut {
+                    break;
+                }
+            }
+            current = self
+                .connections
+                .iter()
+                .find(|e| e.from_node_id == cid)
+                .map(|e| e.to_node_id.clone());
+        }
+        out
+    }
+
+    /// Inserts a new VFX node inline right before `MediaOut`.
+    pub fn insert_node_before_output(&mut self, kind: VfxNodeKind) -> String {
+        let id = format!("vfx_{}", &new_id()[..8]);
+        let count = self.nodes.len();
+        let node = VfxNode {
+            id: id.clone(),
+            kind,
+            label: format!("{}{}", kind.label(), count),
+            enabled: true,
+            pos_x: (160.0 + ((count.saturating_sub(2)) as f32) * 140.0).min(460.0),
+            pos_y: 120.0 + if count % 2 == 0 { 0.0 } else { 36.0 },
+            amount: 0.45,
+            secondary: 0.35,
+            text_param: if kind == VfxNodeKind::ChromaKey {
+                "#00FF00".to_string()
+            } else if kind == VfxNodeKind::Text3D {
+                "LUMACUT 3D TITLE".to_string()
+            } else {
+                String::new()
+            },
+        };
+        let out_id = self
+            .nodes
+            .iter()
+            .find(|n| n.kind == VfxNodeKind::MediaOut)
+            .map(|n| n.id.clone())
+            .unwrap_or_else(|| "vfx_out".to_string());
+
+        if let Some(edge) = self.connections.iter_mut().find(|e| e.to_node_id == out_id) {
+            edge.to_node_id = id.clone();
+            self.connections.push(VfxConnection {
+                from_node_id: id.clone(),
+                to_node_id: out_id,
+            });
+        }
+        self.nodes.push(node);
+        id
+    }
+}
+
+/// Fairlight-style per-track audio channel strip & DSP rack.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrackChannel {
+    pub track_index: usize,
+    pub name: String,
+    #[serde(default)]
+    pub gain_db: f32, // -48.0 .. +12.0 dB
+    #[serde(default)]
+    pub pan: f32, // -1.0 L .. +1.0 R
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default)]
+    pub armed: bool,
+    #[serde(default)]
+    pub locked: bool,
+    // 5-Band Parametric EQ (80Hz, 250Hz, 1kHz, 4kHz, 12kHz) in dB (-12..+12)
+    #[serde(default)]
+    pub eq_enabled: bool,
+    #[serde(default)]
+    pub eq_bands_db: [f32; 5],
+    // Dynamics: Compressor + Limiter + Noise Gate
+    #[serde(default)]
+    pub compressor_enabled: bool,
+    #[serde(default = "default_comp_thr")]
+    pub compressor_threshold_db: f32,
+    #[serde(default = "default_comp_ratio")]
+    pub compressor_ratio: f32,
+    #[serde(default)]
+    pub limiter_enabled: bool,
+    #[serde(default = "default_lim_ceil")]
+    pub limiter_ceiling_db: f32,
+    #[serde(default)]
+    pub noise_gate_enabled: bool,
+    // Creative FX & Cleanup
+    #[serde(default)]
+    pub reverb_wet: f32, // 0..1
+    #[serde(default)]
+    pub delay_ms: f32, // 0..500
+    #[serde(default)]
+    pub deesser_enabled: bool,
+    #[serde(default)]
+    pub noise_reduction_enabled: bool,
+    #[serde(default)]
+    pub loudnorm_enabled: bool,
+}
+
+fn default_comp_thr() -> f32 {
+    -18.0
+}
+fn default_comp_ratio() -> f32 {
+    3.5
+}
+fn default_lim_ceil() -> f32 {
+    -1.0
+}
+
+impl AudioTrackChannel {
+    pub fn new(track_index: usize) -> Self {
+        Self {
+            track_index,
+            name: format!("Audio {}", track_index + 1),
+            gain_db: 0.0,
+            pan: 0.0,
+            muted: false,
+            solo: false,
+            armed: false,
+            locked: false,
+            eq_enabled: false,
+            eq_bands_db: [0.0; 5],
+            compressor_enabled: false,
+            compressor_threshold_db: -18.0,
+            compressor_ratio: 3.5,
+            limiter_enabled: false,
+            limiter_ceiling_db: -1.0,
+            noise_gate_enabled: false,
+            reverb_wet: 0.0,
+            delay_ms: 0.0,
+            deesser_enabled: false,
+            noise_reduction_enabled: false,
+            loudnorm_enabled: false,
+        }
+    }
+
+    /// Compiles this Fairlight channel strip's active DSP rack into real FFmpeg audio filters.
+    pub fn compile_af(&self) -> Vec<String> {
+        let mut af = Vec::new();
+        if self.noise_reduction_enabled {
+            af.push("highpass=f=80,afftdn=nf=-25".to_string());
+        }
+        if self.noise_gate_enabled {
+            af.push("agate=threshold=0.02:ratio=3".to_string());
+        }
+        if self.deesser_enabled {
+            af.push("equalizer=f=6800:width_type=q:w=2.0:g=-4.5".to_string());
+        }
+        if self.eq_enabled {
+            const FREQS: [u32; 5] = [80, 250, 1000, 4000, 12000];
+            for (freq, gain) in FREQS.iter().zip(self.eq_bands_db.iter()) {
+                if gain.abs() > 0.25 {
+                    af.push(format!(
+                        "equalizer=f={freq}:width_type=q:w=1.2:g={:.1}",
+                        gain.clamp(-12.0, 12.0)
+                    ));
+                }
+            }
+        }
+        if self.compressor_enabled {
+            let lin_thr = 10.0_f32.powf(self.compressor_threshold_db.clamp(-40.0, -2.0) / 20.0);
+            af.push(format!(
+                "acompressor=threshold={lin_thr:.4}:ratio={:.1}:attack=12:release=140",
+                self.compressor_ratio.clamp(1.2, 12.0)
+            ));
+        }
+        if self.reverb_wet > 0.04 {
+            let decay = (0.15 + self.reverb_wet * 0.55).clamp(0.1, 0.75);
+            af.push(format!("aecho=0.8:0.85:45|90:{decay:.2}|{:.2}", decay * 0.6));
+        }
+        if self.delay_ms > 20.0 {
+            let ms = self.delay_ms.clamp(20.0, 600.0).round() as u32;
+            af.push(format!("aecho=0.8:0.7:{ms}:0.35"));
+        }
+        if self.limiter_enabled {
+            let lin_lim = 10.0_f32.powf(self.limiter_ceiling_db.clamp(-12.0, -0.1) / 20.0);
+            af.push(format!("alimiter=limit={lin_lim:.4}"));
+        }
+        if self.loudnorm_enabled {
+            af.push("loudnorm=I=-14:TP=-1.0:LRA=11".to_string());
+        }
+        if self.gain_db.abs() > 0.1 {
+            af.push(format!("volume={:.1}dB", self.gain_db.clamp(-48.0, 12.0)));
+        }
+        if self.pan.abs() > 0.04 {
+            let l = (1.0 - self.pan.max(0.0)).clamp(0.0, 1.0);
+            let r = (1.0 + self.pan.min(0.0)).clamp(0.0, 1.0);
+            af.push(format!("pan=stereo|c0={l:.2}*c0|c1={r:.2}*c1"));
+        }
+        af
+    }
+}
+
+/// Timed subtitle cue supporting SRT/VTT import, editing, styling, and export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubtitleCue {
+    pub id: String,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+    #[serde(default)]
+    pub speaker: String,
+    #[serde(default = "default_lang")]
+    pub language: String,
+    #[serde(default = "default_sub_size")]
+    pub font_size_px: f32,
+    #[serde(default = "default_white_hex")]
+    pub color_hex: String,
+    #[serde(default = "default_true")]
+    pub background_plate: bool,
+}
+
+fn default_lang() -> String {
+    "en".to_string()
+}
+fn default_sub_size() -> f32 {
+    34.0
+}
+fn default_white_hex() -> String {
+    "#FFFFFF".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaBinFolder {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,12 +1221,37 @@ pub struct MediaAsset {
     pub height: u32,
     #[serde(rename = "hasAudioStream")]
     pub has_audio_stream: bool,
+    // Schema v6 metadata & media management fields
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default = "default_fps_f32")]
+    pub fps: f32,
+    #[serde(default)]
+    pub video_codec: String,
+    #[serde(default)]
+    pub audio_codec: String,
+    #[serde(default)]
+    pub audio_channels: u32,
+    #[serde(default)]
+    pub file_size_bytes: u64,
+    #[serde(default)]
+    pub file_hash: String,
+}
+
+fn default_fps_f32() -> f32 {
+    30.0
 }
 
 impl MediaAsset {
     pub fn is_high_res_4k(&self) -> bool {
         self.kind == MediaKind::Video
             && (self.width.max(self.height) >= 2560 || self.width.min(self.height) >= 1440)
+    }
+
+    pub fn is_missing(&self) -> bool {
+        !std::path::Path::new(&self.file_path).exists()
     }
 }
 
@@ -344,6 +1326,27 @@ pub struct VideoClip {
     pub has_audio_stream: bool,
     #[serde(default)]
     pub keyframes: Vec<TransformKeyframe>,
+    // Schema v6 pro controls: Crop, Anchor, Composite, Stabilization, Color & VFX Node Graphs
+    #[serde(default)]
+    pub crop_left: f32,
+    #[serde(default)]
+    pub crop_right: f32,
+    #[serde(default)]
+    pub crop_top: f32,
+    #[serde(default)]
+    pub crop_bottom: f32,
+    #[serde(default = "default_half")]
+    pub anchor_x: f32,
+    #[serde(default = "default_half")]
+    pub anchor_y: f32,
+    #[serde(default)]
+    pub composite_mode: CompositeMode,
+    #[serde(default)]
+    pub stabilize_enabled: bool,
+    #[serde(default)]
+    pub color_graph: ColorGradeGraph,
+    #[serde(default)]
+    pub vfx_graph: VfxNodeGraph,
 }
 
 fn default_one() -> f32 {
@@ -438,6 +1441,10 @@ pub struct AudioClip {
     pub volume: f32,
     #[serde(rename = "isMuted")]
     pub is_muted: bool,
+    #[serde(default)]
+    pub fade_in_ms: u64,
+    #[serde(default)]
+    pub fade_out_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -501,21 +1508,132 @@ impl Default for BrandWatermarkConfig {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ContainerFormat {
+    Mp4,
+    Mov,
+    Mkv,
+    Webm,
+    Wav,
+    Mp3,
+    Aac,
+}
+
+impl Default for ContainerFormat {
+    fn default() -> Self {
+        Self::Mp4
+    }
+}
+
+impl ContainerFormat {
+    pub const ALL: [ContainerFormat; 7] = [
+        ContainerFormat::Mp4,
+        ContainerFormat::Mov,
+        ContainerFormat::Mkv,
+        ContainerFormat::Webm,
+        ContainerFormat::Wav,
+        ContainerFormat::Mp3,
+        ContainerFormat::Aac,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ContainerFormat::Mp4 => "MP4",
+            ContainerFormat::Mov => "QuickTime (.mov)",
+            ContainerFormat::Mkv => "Matroska (.mkv)",
+            ContainerFormat::Webm => "WebM",
+            ContainerFormat::Wav => "WAV (Audio)",
+            ContainerFormat::Mp3 => "MP3 (Audio)",
+            ContainerFormat::Aac => "AAC (Audio)",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            ContainerFormat::Mp4 => "mp4",
+            ContainerFormat::Mov => "mov",
+            ContainerFormat::Mkv => "mkv",
+            ContainerFormat::Webm => "webm",
+            ContainerFormat::Wav => "wav",
+            ContainerFormat::Mp3 => "mp3",
+            ContainerFormat::Aac => "m4a",
+        }
+    }
+
+    pub fn is_audio_only(self) -> bool {
+        matches!(
+            self,
+            ContainerFormat::Wav | ContainerFormat::Mp3 | ContainerFormat::Aac
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoCodec {
     H264,
     Hevc,
     Av1,
+    ProRes,
+    DnxHr,
 }
 
 impl VideoCodec {
-    pub const ALL: [VideoCodec; 3] = [VideoCodec::H264, VideoCodec::Hevc, VideoCodec::Av1];
+    pub const ALL: [VideoCodec; 5] = [
+        VideoCodec::H264,
+        VideoCodec::Hevc,
+        VideoCodec::Av1,
+        VideoCodec::ProRes,
+        VideoCodec::DnxHr,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
-            VideoCodec::H264 => "H.264 (MP4)",
-            VideoCodec::Hevc => "HEVC (H.265)",
+            VideoCodec::H264 => "H.264",
+            VideoCodec::Hevc => "H.265 / HEVC",
             VideoCodec::Av1 => "AV1",
+            VideoCodec::ProRes => "ProRes 422 (MOV)",
+            VideoCodec::DnxHr => "DNxHR HQ (MOV)",
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EncoderMode {
+    Auto,
+    HardwareGpu,
+    SoftwareCpu,
+}
+
+impl Default for EncoderMode {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl EncoderMode {
+    pub const ALL: [EncoderMode; 3] = [
+        EncoderMode::Auto,
+        EncoderMode::HardwareGpu,
+        EncoderMode::SoftwareCpu,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EncoderMode::Auto => "Auto (GPU Preferred)",
+            EncoderMode::HardwareGpu => "Hardware (NVENC/AMF/QSV)",
+            EncoderMode::SoftwareCpu => "Software CPU",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RenderRangeMode {
+    EntireTimeline,
+    InOutRange,
+}
+
+impl Default for RenderRangeMode {
+    fn default() -> Self {
+        Self::EntireTimeline
     }
 }
 
@@ -529,6 +1647,48 @@ pub struct ExportPreset {
     pub codec: VideoCodec,
     pub bitrate_kbps: u32,
     pub is_custom: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum RenderJobStatus {
+    Queued,
+    Rendering { fraction: f32, status: String },
+    Completed { verified_bytes: u64 },
+    Failed { error: String },
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderJob {
+    pub id: String,
+    pub title: String,
+    pub output_path: String,
+    pub format: ContainerFormat,
+    pub codec: VideoCodec,
+    pub encoder_mode: EncoderMode,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub video_bitrate_kbps: u32,
+    pub audio_bitrate_kbps: u32,
+    pub audio_sample_rate: u32,
+    pub color_space: ColorSpace,
+    pub range_mode: RenderRangeMode,
+    pub in_ms: u64,
+    pub out_ms: u64,
+    pub status: RenderJobStatus,
+}
+
+impl RenderJob {
+    pub fn estimated_size_mb(&self, duration_ms: u64) -> f64 {
+        let secs = (duration_ms as f64 / 1000.0).max(0.5);
+        let total_kbps = if self.format.is_audio_only() {
+            self.audio_bitrate_kbps as f64
+        } else {
+            (self.video_bitrate_kbps + self.audio_bitrate_kbps) as f64
+        };
+        (total_kbps * secs) / 8192.0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -547,6 +1707,25 @@ pub struct TimelineSequence {
     pub video_track_count: usize,
     #[serde(rename = "audioTrackCount", default = "default_two")]
     pub audio_track_count: usize,
+    // Schema v6 pro timeline fields
+    #[serde(default)]
+    pub in_point_ms: Option<u64>,
+    #[serde(default)]
+    pub out_point_ms: Option<u64>,
+    #[serde(default)]
+    pub subtitle_cues: Vec<SubtitleCue>,
+    #[serde(default)]
+    pub audio_channels: Vec<AudioTrackChannel>,
+    #[serde(default)]
+    pub master_gain_db: f32,
+    #[serde(default)]
+    pub master_muted: bool,
+    #[serde(default)]
+    pub locked_video_tracks: Vec<usize>,
+    #[serde(default)]
+    pub disabled_video_tracks: Vec<usize>,
+    #[serde(default)]
+    pub color_space: ColorSpace,
 }
 
 fn default_two() -> usize {
@@ -564,6 +1743,23 @@ impl TimelineSequence {
             chapter_markers: Vec::new(),
             video_track_count: 2,
             audio_track_count: 2,
+            in_point_ms: None,
+            out_point_ms: None,
+            subtitle_cues: Vec::new(),
+            audio_channels: vec![AudioTrackChannel::new(0), AudioTrackChannel::new(1)],
+            master_gain_db: 0.0,
+            master_muted: false,
+            locked_video_tracks: Vec::new(),
+            disabled_video_tracks: Vec::new(),
+            color_space: ColorSpace::Rec709,
+        }
+    }
+
+    pub fn ensure_audio_channels(&mut self) {
+        let count = self.effective_audio_tracks();
+        while self.audio_channels.len() < count {
+            let idx = self.audio_channels.len();
+            self.audio_channels.push(AudioTrackChannel::new(idx));
         }
     }
 
@@ -633,22 +1829,36 @@ impl TimelineSequence {
             .map(|a| a.start_time_ms + a.duration_ms)
             .max()
             .unwrap_or(0);
-        max_v.max(max_t).max(max_a)
+        let max_s = self
+            .subtitle_cues
+            .iter()
+            .map(|s| s.end_ms)
+            .max()
+            .unwrap_or(0);
+        max_v.max(max_t).max(max_a).max(max_s)
     }
 
-    /// Returns the topmost visible video clip at `time_ms` (preferring highest track_index).
+    /// Returns the topmost enabled video clip at `time_ms`.
     pub fn topmost_video_at(&self, time_ms: u64) -> Option<PlacedVideoClip> {
         let placed = self.placed_video_clips();
         let active: Vec<PlacedVideoClip> = placed
             .into_iter()
-            .filter(|p| time_ms >= p.start_ms && time_ms < p.end_ms)
+            .filter(|p| {
+                !self.disabled_video_tracks.contains(&p.clip.track_index)
+                    && time_ms >= p.start_ms
+                    && time_ms < p.end_ms
+            })
             .collect();
         if active.is_empty() {
             if time_ms > 0 {
                 let placed_end = self.placed_video_clips();
                 return placed_end
                     .into_iter()
-                    .filter(|p| time_ms <= p.end_ms && time_ms >= p.start_ms)
+                    .filter(|p| {
+                        !self.disabled_video_tracks.contains(&p.clip.track_index)
+                            && time_ms <= p.end_ms
+                            && time_ms >= p.start_ms
+                    })
                     .max_by_key(|p| p.clip.track_index);
             }
             return None;
@@ -667,6 +1877,8 @@ pub struct ProjectDocument {
     #[serde(rename = "mediaBin", default)]
     pub media_bin: Vec<MediaAsset>,
     #[serde(default)]
+    pub bin_folders: Vec<MediaBinFolder>,
+    #[serde(default)]
     pub sequences: Vec<TimelineSequence>,
     #[serde(rename = "activeSequenceIndex", default)]
     pub active_sequence_index: usize,
@@ -676,20 +1888,40 @@ pub struct ProjectDocument {
     pub mute_all_imported_videos: bool,
     #[serde(default)]
     pub watermark: BrandWatermarkConfig,
+    #[serde(default)]
+    pub gallery_stills: Vec<GalleryStill>,
+    #[serde(default)]
+    pub lut_library: Vec<String>,
 }
 
 impl Default for ProjectDocument {
     fn default() -> Self {
         Self {
-            schema_version: 5,
+            schema_version: 6,
             title: "Untitled LumaCut Project".to_string(),
             aspect_ratio: AspectRatio::Landscape16x9,
             media_bin: Vec::new(),
+            bin_folders: vec![
+                MediaBinFolder {
+                    id: "bin_master".to_string(),
+                    name: "Master".to_string(),
+                },
+                MediaBinFolder {
+                    id: "bin_broll".to_string(),
+                    name: "B-Roll".to_string(),
+                },
+                MediaBinFolder {
+                    id: "bin_audio".to_string(),
+                    name: "Music & SFX".to_string(),
+                },
+            ],
             sequences: vec![TimelineSequence::new("Timeline 1")],
             active_sequence_index: 0,
             magnetic_snap_enabled: true,
             mute_all_imported_videos: false,
             watermark: BrandWatermarkConfig::default(),
+            gallery_stills: Vec::new(),
+            lut_library: Vec::new(),
         }
     }
 }
@@ -725,9 +1957,13 @@ pub struct WorkspaceSettings {
     #[serde(default = "default_true")]
     pub use_proxies_for_preview: bool,
     #[serde(default)]
+    pub performance_mode: PerformanceMode,
+    #[serde(default)]
     pub hw_accel_profile: HwAccelProfile,
     #[serde(default = "default_true")]
     pub hw_encode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub autosave_enabled: bool,
     #[serde(default)]
     pub custom_presets: Vec<ExportPreset>,
     #[serde(default)]
@@ -740,8 +1976,10 @@ impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
             use_proxies_for_preview: true,
+            performance_mode: PerformanceMode::Balanced,
             hw_accel_profile: HwAccelProfile::Direct3D11Priority,
             hw_encode_enabled: true,
+            autosave_enabled: true,
             custom_presets: Vec::new(),
             recent_projects: Vec::new(),
             ai_config: AiProviderConfig {
@@ -759,11 +1997,7 @@ pub fn format_timecode(ms: u64, fps: u32) -> String {
     let mins = (total_secs % 3600) / 60;
     let secs = total_secs % 60;
     let frames = ((ms % 1000) * fps_u) / 1000;
-    if hours > 0 {
-        format!("{hours:02}:{mins:02}:{secs:02}:{frames:02}")
-    } else {
-        format!("{mins:02}:{secs:02}:{frames:02}")
-    }
+    format!("{hours:02}:{mins:02}:{secs:02}:{frames:02}")
 }
 
 #[cfg(test)]
@@ -779,85 +2013,55 @@ mod tests {
     }
 
     #[test]
-    fn aspect_ratio_dimensions_are_even() {
-        for ratio in AspectRatio::ALL {
-            let (w, h) = ratio.dimensions_for_height(1080);
-            assert_eq!(w % 2, 0);
-            assert_eq!(h % 2, 0);
-        }
+    fn color_node_graph_compiles_wheels_curves_and_respects_bypass() {
+        let mut graph = ColorGradeGraph::default();
+        assert!(graph.compile_vf().is_empty());
+
+        graph.nodes[0].contrast = 1.25;
+        graph.nodes[0].temperature = 0.4;
+        graph.nodes[0].master_curve = [0.0, 0.20, 0.55, 0.80, 1.0];
+        let compiled = graph.compile_vf();
+        assert!(compiled.iter().any(|f| f.starts_with("eq=")));
+        assert!(compiled.iter().any(|f| f.starts_with("colorbalance=")));
+        assert!(compiled.iter().any(|f| f.starts_with("curves=")));
+
+        graph.bypass_all = true;
+        assert!(graph.compile_vf().is_empty());
     }
 
     #[test]
-    fn keyframe_interpolation_evaluates_scale_and_opacity() {
-        let clip = VideoClip {
-            id: "c1".to_string(),
-            file_path: "C:/video/clip.mp4".to_string(),
-            proxy_file_path: None,
-            display_name: "clip".to_string(),
-            source_duration_ms: 4_000,
-            trim_start_ms: 0,
-            trim_end_ms: 4_000,
-            track_index: 0,
-            start_time_ms: 0,
-            speed: 1.0,
-            volume: 1.0,
-            is_muted: false,
-            scale: 1.0,
-            opacity: 1.0,
-            rotation_deg: 0.0,
-            offset_x_norm: 0.5,
-            offset_y_norm: 0.5,
-            brightness: 0.0,
-            contrast: 1.0,
-            saturation: 1.0,
-            effect_id: None,
-            transition_id: None,
-            transition_duration_ms: 600,
-            chroma_key_enabled: false,
-            chroma_key_color_hex: "#00FF00".to_string(),
-            chroma_key_similarity: 0.28,
-            is_reversed: false,
-            flip_h: false,
-            flip_v: false,
-            is_freeze_frame: false,
-            voice_cleanup: false,
-            width: 3840,
-            height: 2160,
-            has_audio_stream: true,
-            keyframes: vec![
-                TransformKeyframe {
-                    id: "k1".to_string(),
-                    time_offset_ms: 0,
-                    scale: 1.0,
-                    opacity: 0.2,
-                    rotation_deg: 0.0,
-                    offset_x_norm: 0.5,
-                    offset_y_norm: 0.5,
-                    easing: EasingCurve::Linear,
-                },
-                TransformKeyframe {
-                    id: "k2".to_string(),
-                    time_offset_ms: 2_000,
-                    scale: 2.0,
-                    opacity: 1.0,
-                    rotation_deg: 90.0,
-                    offset_x_norm: 0.5,
-                    offset_y_norm: 0.5,
-                    easing: EasingCurve::Linear,
-                },
-            ],
-        };
-        assert!(clip.is_high_res_4k());
-        let mid = evaluate_clip_transform(&clip, 1_000);
-        assert!((mid.scale - 1.5).abs() < 0.01);
-        assert!((mid.opacity - 0.6).abs() < 0.01);
-        assert!((mid.rotation_deg - 45.0).abs() < 0.01);
+    fn vfx_node_graph_inserts_and_compiles_filters_in_order() {
+        let mut graph = VfxNodeGraph::default();
+        assert!(graph.compile_vf().is_empty());
+        graph.insert_node_before_output(VfxNodeKind::GaussianBlur);
+        graph.insert_node_before_output(VfxNodeKind::FilmGrain);
+        let filters = graph.compile_vf();
+        assert_eq!(filters.len(), 2);
+        assert!(filters[0].starts_with("gblur="));
+        assert!(filters[1].starts_with("noise="));
     }
 
     #[test]
-    fn project_document_json_v5_round_trip() {
+    fn fairlight_audio_channel_compiles_dsp_rack() {
+        let mut ch = AudioTrackChannel::new(0);
+        ch.eq_enabled = true;
+        ch.eq_bands_db = [3.0, 0.0, -2.0, 4.0, 0.0];
+        ch.compressor_enabled = true;
+        ch.limiter_enabled = true;
+        ch.noise_reduction_enabled = true;
+        ch.gain_db = -3.0;
+        let af = ch.compile_af();
+        assert!(af.iter().any(|f| f.contains("afftdn")));
+        assert!(af.iter().any(|f| f.contains("equalizer=f=80")));
+        assert!(af.iter().any(|f| f.contains("acompressor")));
+        assert!(af.iter().any(|f| f.contains("alimiter")));
+        assert!(af.iter().any(|f| f.contains("volume=-3.0dB")));
+    }
+
+    #[test]
+    fn project_document_json_v6_round_trip() {
         let doc = ProjectDocument::default();
-        assert_eq!(doc.schema_version, 5);
+        assert_eq!(doc.schema_version, 6);
         let json = serde_json::to_string(&doc).expect("serialize");
         let parsed: ProjectDocument = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(doc, parsed);

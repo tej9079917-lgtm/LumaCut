@@ -1,12 +1,15 @@
 use crate::editor_state::LumaCutState;
 use crate::ffmpeg_engine::FfmpegService;
-use crate::theme::{apply_lumacut_theme, OBSIDIAN_BG};
+use crate::models::{ActiveWorkspace, EditTool, RenderJobStatus};
+use crate::theme::{apply_lumacut_theme, GRAPHITE_CANVAS};
+use crate::ui_audio_deliver::{render_audio_workspace, render_deliver_workspace};
+use crate::ui_edit_panels::render_edit_workspace;
+use crate::ui_media_cut::{render_cut_workspace, render_media_workspace};
 use crate::ui_panels::{
-    render_center_preview_card, render_export_modal, render_left_library_card,
-    render_right_inspector_card, render_settings_modal, render_top_header,
-    render_welcome_hub_modal,
+    render_ai_assistant_drawer, render_bottom_workspace_dock, render_project_manager_modal,
+    render_settings_modal, render_top_header,
 };
-use crate::ui_timeline::render_bottom_timeline_card;
+use crate::ui_vfx_color::{render_color_workspace, render_vfx_workspace};
 use eframe::egui::{self, Key};
 use eframe::glow;
 use lumacut_mpv::{MpvGpuPlayer, MpvTelemetry};
@@ -53,6 +56,9 @@ impl LumaCutApp {
         let mut redo = false;
         let mut dup = false;
         let mut del = false;
+        let mut mark_in = false;
+        let mut mark_out = false;
+        let mut tool_switch: Option<EditTool> = None;
         let mut step_delta_ms: i64 = 0;
 
         ctx.input(|i| {
@@ -60,8 +66,26 @@ impl LumaCutApp {
             if i.key_pressed(Key::Space) {
                 toggle_play = true;
             }
+            if !ctrl && i.key_pressed(Key::A) {
+                tool_switch = Some(EditTool::Select);
+            }
+            if !ctrl && i.key_pressed(Key::T) {
+                tool_switch = Some(EditTool::Trim);
+            }
+            if !ctrl && i.key_pressed(Key::B) {
+                tool_switch = Some(EditTool::Blade);
+            }
+            if !ctrl && i.key_pressed(Key::R) {
+                tool_switch = Some(EditTool::Range);
+            }
             if !ctrl && i.key_pressed(Key::S) {
                 split = true;
+            }
+            if !ctrl && i.key_pressed(Key::I) {
+                mark_in = true;
+            }
+            if !ctrl && i.key_pressed(Key::O) {
+                mark_out = true;
             }
             if ctrl && i.key_pressed(Key::Z) {
                 undo = true;
@@ -92,6 +116,10 @@ impl LumaCutApp {
             }
         });
 
+        if let Some(tool) = tool_switch {
+            self.state.active_tool = tool;
+            self.state.status_banner = format!("Tool: {}", tool.label());
+        }
         if toggle_play {
             if let Ok(mut g) = self.mpv.lock() {
                 self.state.toggle_play_pause(g.as_mut());
@@ -99,6 +127,14 @@ impl LumaCutApp {
         }
         if split {
             self.state.split_at_playhead();
+        }
+        if mark_in {
+            let ph = self.state.playhead_ms;
+            self.state.project.active_seq_mut().in_point_ms = Some(ph);
+        }
+        if mark_out {
+            let ph = self.state.playhead_ms;
+            self.state.project.active_seq_mut().out_point_ms = Some(ph);
         }
         if undo {
             self.state.undo();
@@ -125,16 +161,19 @@ impl LumaCutApp {
 
 impl eframe::App for LumaCutApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 1. Drain background FFmpeg probe / 4K proxy / export events
+        // 1. Drain background FFmpeg probe / proxy / scene / loudness / AI / render queue events
         let events = self.ffmpeg.poll_events();
         if !events.is_empty() {
             self.state.handle_background_events(events, &self.ffmpeg);
         }
 
-        // 2. Global keyboard shortcuts (Space, S, Ctrl+Z/Y/D, J/K/L, Arrows, Del)
+        // 2. Periodic 45-second crash-recovery autosave
+        self.state.tick_autosave();
+
+        // 3. Global NLE shortcuts (Space, A/T/B/R, S, I/O, J/K/L, Arrows, Ctrl+Z/Y/D, Del)
         self.handle_shortcuts(ctx);
 
-        // 3. Synchronize timeline playhead with libmpv's hardware audio/video clock & sample telemetry
+        // 4. Synchronize timeline playhead with libmpv's hardware audio/video clock & sample telemetry
         let mut mpv_source: Option<String> = None;
         let mut mpv_telemetry: Option<MpvTelemetry> = None;
         if let Ok(mut guard) = self.mpv.lock() {
@@ -146,16 +185,24 @@ impl eframe::App for LumaCutApp {
             }
         }
 
-        // Keep UI smoothly ticking during playback or active background jobs
-        if self.state.is_playing || !self.state.proxy_generating.is_empty() {
+        let any_rendering = self
+            .state
+            .render_queue
+            .iter()
+            .any(|j| matches!(j.status, RenderJobStatus::Rendering { .. }));
+        if self.state.is_playing
+            || !self.state.proxy_generating.is_empty()
+            || self.state.ai_busy
+            || any_rendering
+        {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
         let ffmpeg_label = self.ffmpeg.paths.label.clone();
 
-        // 4. Top Studio Header Bar
+        // 5. Persistent Top Chrome Bar
         egui::TopBottomPanel::top("lumacut_top_header")
-            .frame(egui::Frame::new().fill(OBSIDIAN_BG))
+            .frame(egui::Frame::new().fill(GRAPHITE_CANVAS))
             .show(ctx, |ui| {
                 render_top_header(
                     ui,
@@ -166,71 +213,91 @@ impl eframe::App for LumaCutApp {
                 );
             });
 
-        // 5. Bottom Resizable Multi-Track Timeline & Keyframe Curve Card
-        egui::TopBottomPanel::bottom("lumacut_bottom_timeline")
-            .resizable(true)
-            .default_height(285.0)
-            .min_height(190.0)
-            .max_height(460.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(OBSIDIAN_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
+        // 6. Persistent Bottom 7-Workspace Navigation Dock (Media | Cut | Edit | VFX | Color | Audio | Deliver)
+        egui::TopBottomPanel::bottom("lumacut_bottom_workspace_dock")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(GRAPHITE_CANVAS))
             .show(ctx, |ui| {
-                render_bottom_timeline_card(ui, &mut self.state, &self.mpv);
+                render_bottom_workspace_dock(ui, &mut self.state);
             });
 
-        // 6. Left Resizable Media Bin / Transitions (50) / Effects (60) Card
-        egui::SidePanel::left("lumacut_left_library")
-            .resizable(true)
-            .default_width(305.0)
-            .min_width(240.0)
-            .max_width(440.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(OBSIDIAN_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ctx, |ui| {
-                render_left_library_card(ui, &mut self.state, &self.ffmpeg);
-            });
+        // 7. Optional Slide-Over LumaCut AI Creative Assistant Drawer (accessible from any workspace)
+        if self.state.show_ai_drawer {
+            egui::SidePanel::right("lumacut_ai_assistant_drawer")
+                .resizable(true)
+                .default_width(310.0)
+                .min_width(260.0)
+                .max_width(420.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(GRAPHITE_CANVAS)
+                        .inner_margin(egui::Margin::symmetric(5, 4)),
+                )
+                .show(ctx, |ui| {
+                    render_ai_assistant_drawer(ui, &mut self.state, &self.ffmpeg);
+                });
+        }
 
-        // 7. Right Resizable Inspector Card (Clip, Brand & Outro, FX & Color, Audio Pro, AI Keys)
-        egui::SidePanel::right("lumacut_right_inspector")
-            .resizable(true)
-            .default_width(310.0)
-            .min_width(245.0)
-            .max_width(440.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(OBSIDIAN_BG)
-                    .inner_margin(egui::Margin::symmetric(6, 4)),
-            )
-            .show(ctx, |ui| {
-                render_right_inspector_card(ui, &mut self.state);
-            });
+        // 8. Route Active Workspace without losing project or timeline state
+        match self.state.active_workspace {
+            ActiveWorkspace::Media => render_media_workspace(
+                ctx,
+                &mut self.state,
+                &self.ffmpeg,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Cut => render_cut_workspace(
+                ctx,
+                &mut self.state,
+                &self.ffmpeg,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Edit => render_edit_workspace(
+                ctx,
+                &mut self.state,
+                &self.ffmpeg,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Vfx => render_vfx_workspace(
+                ctx,
+                &mut self.state,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Color => render_color_workspace(
+                ctx,
+                &mut self.state,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Audio => render_audio_workspace(
+                ctx,
+                &mut self.state,
+                &self.ffmpeg,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+            ActiveWorkspace::Deliver => render_deliver_workspace(
+                ctx,
+                &mut self.state,
+                &self.ffmpeg,
+                &self.mpv,
+                mpv_telemetry.as_ref(),
+                self.mpv_error.as_deref(),
+            ),
+        }
 
-        // 8. Center Dead-Centered GPU libmpv Video Preview Stage
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(OBSIDIAN_BG)
-                    .inner_margin(egui::Margin::symmetric(2, 4)),
-            )
-            .show(ctx, |ui| {
-                render_center_preview_card(
-                    ui,
-                    &mut self.state,
-                    &self.mpv,
-                    mpv_telemetry.as_ref(),
-                    self.mpv_error.as_deref(),
-                );
-            });
-
-        // 9. Modals (Welcome Hub, Export & Presets, Engine Settings)
-        render_welcome_hub_modal(ctx, &mut self.state);
-        render_export_modal(ctx, &mut self.state, &self.ffmpeg);
+        // 9. Global Modals (Project Manager Hub & Hardware/AI Settings)
+        render_project_manager_modal(ctx, &mut self.state);
         render_settings_modal(ctx, &mut self.state, &self.mpv);
     }
 

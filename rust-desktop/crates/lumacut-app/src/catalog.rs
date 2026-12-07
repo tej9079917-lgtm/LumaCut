@@ -262,6 +262,36 @@ pub fn default_export_presets() -> Vec<ExportPreset> {
             bitrate_kbps: 10_000,
             is_custom: false,
         },
+        ExportPreset {
+            id: "preset_yt_shorts".to_string(),
+            name: "YouTube Shorts (1080×1920)".to_string(),
+            width: 1080,
+            height: 1920,
+            fps: 60,
+            codec: VideoCodec::H264,
+            bitrate_kbps: 14_000,
+            is_custom: false,
+        },
+        ExportPreset {
+            id: "preset_film_prores".to_string(),
+            name: "Film Master ProRes 422 (4K)".to_string(),
+            width: 3840,
+            height: 2160,
+            fps: 24,
+            codec: VideoCodec::ProRes,
+            bitrate_kbps: 140_000,
+            is_custom: false,
+        },
+        ExportPreset {
+            id: "preset_tv_broadcast".to_string(),
+            name: "Broadcast Rec.709 (1080p)".to_string(),
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            codec: VideoCodec::H264,
+            bitrate_kbps: 24_000,
+            is_custom: false,
+        },
     ]
 }
 

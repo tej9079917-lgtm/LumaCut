@@ -1,9 +1,13 @@
+use crate::ai_assistant::{run_ai_prompt_async, AiChatMessage, AiEditAction};
 use crate::catalog::{default_export_presets, find_effect, OutroTemplate};
-use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService};
+use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService, LoudnessReport};
 use crate::models::{
-    evaluate_clip_transform, new_id, AspectRatio, AudioClip, ChapterMarker, EasingCurve,
-    ExportPreset, KeyframeProperty, MediaAsset, MediaKind, ProjectDocument, TextOverlay,
-    TimelineSequence, TransformKeyframe, VideoClip, VideoCodec, WorkspaceSettings,
+    evaluate_clip_transform, new_id, ActiveWorkspace, AspectRatio, AudioClip, ChapterMarker,
+    ColorGradeGraph, ColorNode, ColorSpace, CompositeMode, ContainerFormat, EasingCurve, EditTool,
+    EncoderMode, ExportPreset, GalleryStill, KeyframeProperty, MediaAsset, MediaKind,
+    PerformanceMode, ProjectDocument, RenderJob, RenderJobStatus, RenderRangeMode, SubtitleCue,
+    TextOverlay, TimelineSequence, TransformKeyframe, VfxNodeGraph, VfxNodeKind, VideoClip,
+    VideoCodec, WorkspaceSettings,
 };
 use lumacut_mpv::{MpvGpuPlayer, MpvVisualParams};
 use std::collections::HashSet;
@@ -21,11 +25,29 @@ pub enum LibraryTab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InspectorTab {
-    Clip,
-    BrandOutro,
-    FxAndSfx,
-    AudioPro,
-    LocalAi,
+    Video,
+    Audio,
+    Effects,
+    Transition,
+    Subtitles,
+    File,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorToolTab {
+    PrimaryWheels,
+    LogHdr,
+    Curves,
+    QualifierHsl,
+    PowerWindows,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScopeKind {
+    Waveform,
+    RgbParade,
+    Vectorscope,
+    Histogram,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,33 +58,42 @@ pub enum Selection {
     Audio(String),
 }
 
-#[derive(Debug, Clone)]
-pub enum ExportUiStatus {
-    Idle,
-    Running { fraction: f32, message: String },
-    Done { output_path: String },
-    Error { message: String },
-}
-
 pub struct LumaCutState {
     pub project: ProjectDocument,
     pub settings: WorkspaceSettings,
     pub project_file_path: Option<PathBuf>,
     pub unsaved_changes: bool,
     pub show_welcome_hub: bool,
+    pub recovery_available: bool,
+
+    // Active 7-page workspace & panel visibility toggles
+    pub active_workspace: ActiveWorkspace,
+    pub active_tool: EditTool,
+    pub show_ai_drawer: bool,
+    pub show_inline_mixer: bool,
+    pub show_inspector: bool,
+    pub show_media_pool: bool,
+    pub show_toolbox: bool,
+    pub show_settings_modal: bool,
 
     // Playback & timeline navigation
     pub playhead_ms: u64,
     pub is_playing: bool,
     pub shuttle_rate: f32,
     pub dp_per_second: f32,
-    pub show_audio_meter: bool,
     pub show_keyframe_drawer: bool,
     pub selected_kf_property: KeyframeProperty,
     pub selected_kf_id: Option<String>,
     pub snap_guide_label: Option<String>,
 
-    // UI selection & tabs
+    // Media Workspace state
+    pub selected_bin_folder: String, // "all", "4k", "proxies", "video", "audio", "images", "duplicates", or folder id
+    pub media_search: String,
+    pub selected_media_asset_id: Option<String>,
+    pub new_bin_name: String,
+    pub new_tag_input: String,
+
+    // Edit Workspace library & inspector
     pub library_tab: LibraryTab,
     pub transition_category: String,
     pub effect_category: String,
@@ -70,24 +101,53 @@ pub struct LumaCutState {
     pub inspector_tab: InspectorTab,
     pub selection: Selection,
 
-    // Modals & status
-    pub show_export_modal: bool,
-    pub show_settings_modal: bool,
-    pub selected_export_preset_id: String,
-    pub new_preset_name: String,
-    pub new_preset_w: u32,
-    pub new_preset_h: u32,
-    pub new_preset_fps: u32,
-    pub new_preset_codec: VideoCodec,
-    pub export_status: ExportUiStatus,
-    pub status_banner: String,
+    // Color Workspace state
+    pub selected_color_node_idx: usize,
+    pub color_tool_tab: ColorToolTab,
+    pub active_scope: ScopeKind,
+    pub new_still_name: String,
 
-    // Background proxy tracking
+    // VFX Workspace state
+    pub selected_vfx_node_id: Option<String>,
+
+    // Fairlight Audio Workspace state
+    pub selected_audio_channel_idx: usize,
+    pub loudness_report: LoudnessReport,
+    pub scanned_vst3_plugins: Vec<String>,
+
+    // Deliver Workspace & Render Queue state
+    pub selected_export_preset_id: String,
+    pub deliver_file_name: String,
+    pub deliver_location: String,
+    pub deliver_format: ContainerFormat,
+    pub deliver_codec: VideoCodec,
+    pub deliver_encoder: EncoderMode,
+    pub deliver_width: u32,
+    pub deliver_height: u32,
+    pub deliver_fps: u32,
+    pub deliver_video_bitrate_kbps: u32,
+    pub deliver_audio_bitrate_kbps: u32,
+    pub deliver_audio_sample_rate: u32,
+    pub deliver_color_space: ColorSpace,
+    pub deliver_range_mode: RenderRangeMode,
+    pub deliver_subtab: usize, // 0 = Video, 1 = Audio, 2 = File
+    pub render_queue: Vec<RenderJob>,
+    pub batch_rendering_active: bool,
+    pub new_preset_name: String,
+
+    // AI Creative Assistant state
+    pub ai_prompt_input: String,
+    pub ai_busy: bool,
+    pub ai_messages: Vec<AiChatMessage>,
+
+    // Status & Background jobs
+    pub status_banner: String,
     pub proxy_generating: HashSet<String>,
 
-    // Undo / Redo snapshots
+    // Undo / Redo & Autosave
     undo_stack: Vec<ProjectDocument>,
     redo_stack: Vec<ProjectDocument>,
+    last_autosave: Instant,
 
     // Playback synchronization internals
     pub active_mpv_clip_id: Option<String>,
@@ -100,40 +160,88 @@ pub struct LumaCutState {
 impl LumaCutState {
     pub fn new() -> Self {
         let settings = load_workspace_settings();
+        let default_dir = directories::UserDirs::new()
+            .and_then(|u| u.video_dir().map(|p| p.to_path_buf()))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let recovery_available = autosave_file_path().exists();
+        let vst3_list = scan_vst3_directories();
+
         Self {
             project: ProjectDocument::default(),
             settings,
             project_file_path: None,
             unsaved_changes: false,
             show_welcome_hub: true,
+            recovery_available,
+            active_workspace: ActiveWorkspace::Edit,
+            active_tool: EditTool::Select,
+            show_ai_drawer: false,
+            show_inline_mixer: true,
+            show_inspector: true,
+            show_media_pool: true,
+            show_toolbox: true,
+            show_settings_modal: false,
             playhead_ms: 0,
             is_playing: false,
             shuttle_rate: 1.0,
             dp_per_second: 64.0,
-            show_audio_meter: true,
             show_keyframe_drawer: false,
             selected_kf_property: KeyframeProperty::Scale,
             selected_kf_id: None,
             snap_guide_label: None,
-            library_tab: LibraryTab::Media,
+            selected_bin_folder: "all".to_string(),
+            media_search: String::new(),
+            selected_media_asset_id: None,
+            new_bin_name: String::new(),
+            new_tag_input: String::new(),
+            library_tab: LibraryTab::Transitions,
             transition_category: "All".to_string(),
             effect_category: "All".to_string(),
             search_query: String::new(),
-            inspector_tab: InspectorTab::Clip,
+            inspector_tab: InspectorTab::Video,
             selection: Selection::None,
-            show_export_modal: false,
-            show_settings_modal: false,
+            selected_color_node_idx: 0,
+            color_tool_tab: ColorToolTab::PrimaryWheels,
+            active_scope: ScopeKind::RgbParade,
+            new_still_name: "Look 01".to_string(),
+            selected_vfx_node_id: None,
+            selected_audio_channel_idx: 0,
+            loudness_report: LoudnessReport {
+                integrated_lufs: -16.0,
+                loudness_range_lu: 6.4,
+                true_peak_db: -1.8,
+            },
+            scanned_vst3_plugins: vst3_list,
             selected_export_preset_id: "preset_yt_1080".to_string(),
-            new_preset_name: "Custom 1080p".to_string(),
-            new_preset_w: 1920,
-            new_preset_h: 1080,
-            new_preset_fps: 60,
-            new_preset_codec: VideoCodec::H264,
-            export_status: ExportUiStatus::Idle,
-            status_banner: "100% Local Rust Studio • Direct3D 11 / Vulkan GPU Ready".to_string(),
+            deliver_file_name: "LumaCut_Master".to_string(),
+            deliver_location: default_dir.to_string_lossy().to_string(),
+            deliver_format: ContainerFormat::Mp4,
+            deliver_codec: VideoCodec::H264,
+            deliver_encoder: EncoderMode::Auto,
+            deliver_width: 1920,
+            deliver_height: 1080,
+            deliver_fps: 30,
+            deliver_video_bitrate_kbps: 16_000,
+            deliver_audio_bitrate_kbps: 256,
+            deliver_audio_sample_rate: 48_000,
+            deliver_color_space: ColorSpace::Rec709,
+            deliver_range_mode: RenderRangeMode::EntireTimeline,
+            deliver_subtab: 0,
+            render_queue: Vec::new(),
+            batch_rendering_active: false,
+            new_preset_name: "Custom Studio 1080p".to_string(),
+            ai_prompt_input: String::new(),
+            ai_busy: false,
+            ai_messages: vec![AiChatMessage {
+                is_user: false,
+                text: "Ask me to grade footage, detect scenes, remove silences, build a vertical 9:16 Reel, clean dialogue audio, or generate subtitles. Every AI edit is non-destructive and undoable.".to_string(),
+                badge: Some("Local + BYOK".to_string()),
+            }],
+            status_banner: "LumaCut Studio Ready • Direct3D 11 / Vulkan GPU".to_string(),
             proxy_generating: HashSet::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
+            last_autosave: Instant::now(),
             active_mpv_clip_id: None,
             active_mpv_clip_start_ms: 0,
             active_mpv_trim_start_ms: 0,
@@ -177,18 +285,53 @@ impl LumaCutState {
         }
     }
 
+    /// Periodic background autosave every 45 seconds for crash recovery.
+    pub fn tick_autosave(&mut self) {
+        if !self.settings.autosave_enabled || !self.unsaved_changes {
+            return;
+        }
+        if self.last_autosave.elapsed().as_secs() >= 45 {
+            self.last_autosave = Instant::now();
+            if let Ok(json) = serde_json::to_string(&self.project) {
+                let _ = std::fs::write(autosave_file_path(), json);
+                self.recovery_available = true;
+            }
+        }
+    }
+
+    pub fn restore_autosave_recovery(&mut self) {
+        let p = autosave_file_path();
+        if p.exists() {
+            self.open_project_file(p);
+            self.status_banner = "Restored project from automatic crash recovery snapshot".to_string();
+        }
+    }
+
+    pub fn set_performance_mode(&mut self, mode: PerformanceMode) {
+        self.settings.performance_mode = mode;
+        self.settings.use_proxies_for_preview = !matches!(mode, PerformanceMode::MaxQuality);
+        self.persist_settings();
+        self.status_banner = format!("Performance profile set to {}", mode.label());
+    }
+
     pub fn all_export_presets(&self) -> Vec<ExportPreset> {
         let mut all = default_export_presets();
         all.extend(self.settings.custom_presets.clone());
         all
     }
 
-    pub fn active_export_preset(&self) -> ExportPreset {
-        let all = self.all_export_presets();
-        all.iter()
-            .find(|p| p.id == self.selected_export_preset_id)
-            .cloned()
-            .unwrap_or_else(|| all[0].clone())
+    pub fn apply_export_preset(&mut self, preset: &ExportPreset) {
+        self.selected_export_preset_id = preset.id.clone();
+        self.deliver_width = preset.width;
+        self.deliver_height = preset.height;
+        self.deliver_fps = preset.fps;
+        self.deliver_codec = preset.codec;
+        self.deliver_video_bitrate_kbps = preset.bitrate_kbps;
+        self.deliver_format = match preset.codec {
+            VideoCodec::ProRes | VideoCodec::DnxHr => ContainerFormat::Mov,
+            _ => ContainerFormat::Mp4,
+        };
+        self.status_banner = format!("Loaded Deliver preset: {}", preset.name);
     }
 
     pub fn save_custom_export_preset(&mut self) {
@@ -200,22 +343,78 @@ impl LumaCutState {
         let preset = ExportPreset {
             id: id.clone(),
             name: name.to_string(),
-            width: self.new_preset_w.clamp(320, 7680),
-            height: self.new_preset_h.clamp(240, 4320),
-            fps: self.new_preset_fps.clamp(24, 60),
-            codec: self.new_preset_codec,
-            bitrate_kbps: if self.new_preset_h >= 2160 { 36_000 } else { 14_000 },
+            width: self.deliver_width.clamp(320, 7680),
+            height: self.deliver_height.clamp(240, 4320),
+            fps: self.deliver_fps.clamp(24, 60),
+            codec: self.deliver_codec,
+            bitrate_kbps: self.deliver_video_bitrate_kbps.clamp(1_000, 200_000),
             is_custom: true,
         };
         self.settings.custom_presets.push(preset);
         self.selected_export_preset_id = id;
         save_workspace_settings(&self.settings);
-        self.status_banner = format!("Saved export preset '{}'", self.new_preset_name.trim());
+        self.status_banner = format!("Saved custom export preset '{}'", self.new_preset_name.trim());
     }
 
     pub fn delete_custom_export_preset(&mut self, id: &str) {
         self.settings.custom_presets.retain(|p| p.id != id);
         save_workspace_settings(&self.settings);
+    }
+
+    pub fn add_current_deliver_job_to_queue(&mut self) {
+        let file_base = if self.deliver_file_name.trim().is_empty() {
+            self.project.title.replace(' ', "_")
+        } else {
+            self.deliver_file_name.trim().to_string()
+        };
+        let ext = self.deliver_format.extension();
+        let full_path = PathBuf::from(&self.deliver_location)
+            .join(format!("{file_base}.{ext}"))
+            .to_string_lossy()
+            .to_string();
+        let seq = self.project.active_seq();
+        let in_ms = seq.in_point_ms.unwrap_or(0);
+        let out_ms = seq.out_point_ms.unwrap_or_else(|| seq.total_duration_ms());
+
+        let job = RenderJob {
+            id: format!("job_{}", &new_id()[..8]),
+            title: format!("{file_base}.{ext}"),
+            output_path: full_path,
+            format: self.deliver_format,
+            codec: self.deliver_codec,
+            encoder_mode: self.deliver_encoder,
+            width: self.deliver_width,
+            height: self.deliver_height,
+            fps: self.deliver_fps,
+            video_bitrate_kbps: self.deliver_video_bitrate_kbps,
+            audio_bitrate_kbps: self.deliver_audio_bitrate_kbps,
+            audio_sample_rate: self.deliver_audio_sample_rate,
+            color_space: self.deliver_color_space,
+            range_mode: self.deliver_range_mode,
+            in_ms,
+            out_ms,
+            status: RenderJobStatus::Queued,
+        };
+        self.render_queue.push(job);
+        self.status_banner = format!("Added '{file_base}.{ext}' to Deliver Render Queue");
+    }
+
+    pub fn start_next_queued_render(&mut self, ffmpeg: &FfmpegService) {
+        let next_idx = self
+            .render_queue
+            .iter()
+            .position(|j| matches!(j.status, RenderJobStatus::Queued));
+        if let Some(idx) = next_idx {
+            self.batch_rendering_active = true;
+            self.render_queue[idx].status = RenderJobStatus::Rendering {
+                fraction: 0.02,
+                status: "Preparing FFmpeg graph…".to_string(),
+            };
+            let job_clone = self.render_queue[idx].clone();
+            ffmpeg.start_render_job_async(self.project.clone(), job_clone);
+        } else {
+            self.batch_rendering_active = false;
+        }
     }
 
     pub fn persist_settings(&self) {
@@ -233,6 +432,7 @@ impl LumaCutState {
         self.project_file_path = None;
         self.unsaved_changes = false;
         self.show_welcome_hub = false;
+        self.active_workspace = ActiveWorkspace::Edit;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.active_mpv_clip_id = None;
@@ -244,7 +444,8 @@ impl LumaCutState {
             .map_err(|e| e.to_string())
             .and_then(|txt| serde_json::from_str::<ProjectDocument>(&txt).map_err(|e| e.to_string()))
         {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                doc.active_seq_mut().ensure_audio_channels();
                 self.is_playing = false;
                 self.project = doc;
                 self.playhead_ms = 0;
@@ -258,7 +459,7 @@ impl LumaCutState {
                 let path_s = path.to_string_lossy().to_string();
                 self.settings.recent_projects.retain(|p| p != &path_s);
                 self.settings.recent_projects.insert(0, path_s);
-                self.settings.recent_projects.truncate(8);
+                self.settings.recent_projects.truncate(12);
                 save_workspace_settings(&self.settings);
                 self.status_banner = format!("Opened '{}'", self.project.title);
             }
@@ -279,7 +480,7 @@ impl LumaCutState {
                 let path_s = path.to_string_lossy().to_string();
                 self.settings.recent_projects.retain(|p| p != &path_s);
                 self.settings.recent_projects.insert(0, path_s);
-                self.settings.recent_projects.truncate(8);
+                self.settings.recent_projects.truncate(12);
                 save_workspace_settings(&self.settings);
                 self.status_banner = format!("Saved project to {}", path.display());
             }
@@ -289,6 +490,202 @@ impl LumaCutState {
         }
     }
 
+    pub fn submit_ai_prompt(&mut self, prompt: String, ffmpeg: &FfmpegService) {
+        let trimmed = prompt.trim().to_string();
+        if trimmed.is_empty() || self.ai_busy {
+            return;
+        }
+        self.ai_messages.push(AiChatMessage {
+            is_user: true,
+            text: trimmed.clone(),
+            badge: None,
+        });
+        self.ai_busy = true;
+        let seq = self.project.active_seq();
+        let ctx_str = format!(
+            "{} video clips, {} audio clips, {} subtitles, aspect {}",
+            seq.video_clips.len(),
+            seq.audio_clips.len(),
+            seq.subtitle_cues.len(),
+            self.project.aspect_ratio.label()
+        );
+        run_ai_prompt_async(
+            trimmed,
+            self.settings.ai_config.clone(),
+            ctx_str,
+            ffmpeg.sender(),
+        );
+    }
+
+    pub fn apply_ai_actions(&mut self, actions: Vec<AiEditAction>, ffmpeg: &FfmpegService) {
+        if actions.is_empty() {
+            return;
+        }
+        self.push_undo_snapshot();
+        for action in actions {
+            match action {
+                AiEditAction::ApplyCinematicLook { .. } => {
+                    if let Some(c) = self.ensure_target_video_clip_mut() {
+                        let node = c
+                            .color_graph
+                            .nodes
+                            .first_mut()
+                            .expect("default primary node");
+                        node.contrast = 1.16;
+                        node.saturation = 1.14;
+                        node.temperature = 0.14;
+                        node.lift_rgb = [-0.04, 0.01, 0.06];
+                        node.gain_rgb = [0.08, 0.03, -0.05];
+                    }
+                }
+                AiEditAction::ApplyDarkThrillerLook => {
+                    if let Some(c) = self.ensure_target_video_clip_mut() {
+                        let node = c
+                            .color_graph
+                            .nodes
+                            .first_mut()
+                            .expect("default primary node");
+                        node.contrast = 1.32;
+                        node.saturation = 0.72;
+                        node.exposure = -0.22;
+                        node.temperature = -0.25;
+                        node.lift_rgb = [-0.06, -0.02, 0.09];
+                    }
+                }
+                AiEditAction::ApplyFilmLook => {
+                    if let Some(c) = self.ensure_target_video_clip_mut() {
+                        let node = c
+                            .color_graph
+                            .nodes
+                            .first_mut()
+                            .expect("default primary node");
+                        node.contrast = 1.14;
+                        node.saturation = 1.08;
+                        node.temperature = 0.10;
+                        node.master_curve = [0.04, 0.24, 0.50, 0.76, 0.96];
+                        c.vfx_graph.insert_node_before_output(VfxNodeKind::FilmGrain);
+                    }
+                }
+                AiEditAction::MatchClipColors => {
+                    let source_graph = self
+                        .selected_video_clip()
+                        .or_else(|| self.project.active_seq().video_clips.first())
+                        .map(|c| c.color_graph.clone());
+                    if let Some(g) = source_graph {
+                        for c in &mut self.project.active_seq_mut().video_clips {
+                            c.color_graph = g.clone();
+                        }
+                    }
+                }
+                AiEditAction::ConvertAspectRatio { aspect } => {
+                    self.project.aspect_ratio = match aspect.as_str() {
+                        "9:16" => AspectRatio::Portrait9x16,
+                        "1:1" => AspectRatio::Square1x1,
+                        "4:5" => AspectRatio::Social4x5,
+                        _ => AspectRatio::Landscape16x9,
+                    };
+                }
+                AiEditAction::AddSmoothTransitions { transition_id } => {
+                    for c in &mut self.project.active_seq_mut().video_clips {
+                        if c.track_index == 0 {
+                            c.transition_id = Some(transition_id.clone());
+                            c.transition_duration_ms = 650;
+                        }
+                    }
+                }
+                AiEditAction::CleanDialogueAudio => {
+                    let seq = self.project.active_seq_mut();
+                    seq.ensure_audio_channels();
+                    for ch in &mut seq.audio_channels {
+                        ch.noise_reduction_enabled = true;
+                        ch.compressor_enabled = true;
+                        ch.deesser_enabled = true;
+                        ch.loudnorm_enabled = true;
+                    }
+                    for v in &mut seq.video_clips {
+                        v.voice_cleanup = true;
+                    }
+                }
+                AiEditAction::DetectScenes => {
+                    if let Some(c) = self
+                        .selected_video_clip()
+                        .or_else(|| self.project.active_seq().video_clips.first())
+                        .cloned()
+                    {
+                        ffmpeg.detect_scenes_async(c.file_path, c.id);
+                    }
+                }
+                AiEditAction::DetectSilences => {
+                    if let Some(c) = self
+                        .selected_video_clip()
+                        .or_else(|| self.project.active_seq().video_clips.first())
+                        .cloned()
+                    {
+                        ffmpeg.detect_silences_async(c.file_path, c.id);
+                    }
+                }
+                AiEditAction::GenerateSmartSubtitles => {
+                    let placed = self.project.active_seq().placed_video_clips();
+                    let seq = self.project.active_seq_mut();
+                    if seq.subtitle_cues.is_empty() {
+                        for (idx, p) in placed.iter().enumerate() {
+                            seq.subtitle_cues.push(SubtitleCue {
+                                id: new_id(),
+                                start_ms: p.start_ms,
+                                end_ms: p.end_ms.min(p.start_ms + 3_500),
+                                text: format!("Scene {} — {}", idx + 1, p.clip.display_name),
+                                speaker: "Speaker 1".to_string(),
+                                language: "en".to_string(),
+                                font_size_px: 34.0,
+                                color_hex: "#FFFFFF".to_string(),
+                                background_plate: true,
+                            });
+                        }
+                    }
+                }
+                AiEditAction::AddAnimatedTitle { text } => {
+                    self.add_text_overlay(text);
+                }
+                AiEditAction::BlurBackground => {
+                    if let Some(c) = self.ensure_target_video_clip_mut() {
+                        c.vfx_graph
+                            .insert_node_before_output(VfxNodeKind::GaussianBlur);
+                        c.vfx_graph.insert_node_before_output(VfxNodeKind::Vignette);
+                    }
+                }
+                AiEditAction::BuildRoughCut { max_seconds } => {
+                    let bin_videos: Vec<_> = self
+                        .project
+                        .media_bin
+                        .iter()
+                        .filter(|a| a.kind == MediaKind::Video)
+                        .cloned()
+                        .collect();
+                    let mut budget_ms = max_seconds * 1000;
+                    for asset in bin_videos {
+                        if budget_ms < 1000 {
+                            break;
+                        }
+                        let take_ms = asset.duration_ms.min(budget_ms).min(6_000).max(1_500);
+                        self.add_asset_to_video_track(&asset, 0);
+                        if let Some(last) = self.project.active_seq_mut().video_clips.last_mut() {
+                            last.trim_end_ms = last.trim_start_ms + take_ms;
+                            last.transition_id = Some("tr_dissolve".to_string());
+                        }
+                        budget_ms = budget_ms.saturating_sub(take_ms);
+                    }
+                }
+            }
+        }
+    }
+
+    fn ensure_target_video_clip_mut(&mut self) -> Option<&mut VideoClip> {
+        if self.selected_video_id().is_some() {
+            return self.selected_video_clip_mut();
+        }
+        self.project.active_seq_mut().video_clips.first_mut()
+    }
+
     pub fn handle_background_events(&mut self, events: Vec<BackgroundEvent>, ffmpeg: &FfmpegService) {
         for ev in events {
             match ev {
@@ -296,18 +693,24 @@ impl LumaCutState {
                     let is_4k = asset.is_high_res_4k();
                     let src_path = asset.file_path.clone();
                     let name = asset.display_name.clone();
-                    if !self.project.media_bin.iter().any(|a| a.file_path == asset.file_path) {
+                    if !self
+                        .project
+                        .media_bin
+                        .iter()
+                        .any(|a| a.file_path == asset.file_path)
+                    {
+                        self.selected_media_asset_id = Some(asset.id.clone());
                         self.project.media_bin.push(asset);
                     }
                     self.unsaved_changes = true;
                     if is_4k && !self.proxy_generating.contains(&src_path) {
                         self.proxy_generating.insert(src_path.clone());
                         ffmpeg.generate_proxy_720p_async(src_path);
-                        self.status_banner =
-                            format!("Imported 4K '{name}' to Media Bin • Building 720p editing proxy…");
+                        self.status_banner = format!(
+                            "Imported 4K '{name}' to Media Pool • Building 720p editing proxy…"
+                        );
                     } else {
-                        self.status_banner =
-                            format!("Imported '{name}' to Media Bin • Click +V1/+V2/+A1 to add to timeline");
+                        self.status_banner = format!("Imported '{name}' to Media Pool");
                     }
                 }
                 BackgroundEvent::ProxyReady {
@@ -328,31 +731,163 @@ impl LumaCutState {
                         }
                     }
                     self.status_banner =
-                        "720p editing proxy ready • Smooth preview active, 4K export preserved".to_string();
+                        "720p editing proxy ready • Smooth preview active, 4K master preserved"
+                            .to_string();
                 }
                 BackgroundEvent::ProxyFailed { source_path } => {
                     self.proxy_generating.remove(&source_path);
                 }
-                BackgroundEvent::ExportProgress { fraction, status } => {
-                    self.export_status = ExportUiStatus::Running {
-                        fraction,
-                        message: status,
+                BackgroundEvent::ScenesDetected {
+                    clip_id,
+                    cut_times_ms,
+                } => {
+                    let clip_start = self
+                        .project
+                        .active_seq()
+                        .placed_video_clips()
+                        .into_iter()
+                        .find(|p| p.clip.id == clip_id)
+                        .map(|p| p.start_ms)
+                        .unwrap_or(0);
+                    let count = cut_times_ms.len();
+                    let seq = self.project.active_seq_mut();
+                    for (idx, ms) in cut_times_ms.into_iter().take(40).enumerate() {
+                        seq.chapter_markers.push(ChapterMarker {
+                            id: new_id(),
+                            time_ms: clip_start + ms,
+                            label: format!("Scene {}", idx + 1),
+                        });
+                    }
+                    self.status_banner = if count == 0 {
+                        "Scene detection finished — no hard cuts detected".to_string()
+                    } else {
+                        format!("Scene detection placed {count} scene cut markers on timeline")
                     };
                 }
-                BackgroundEvent::ExportFinished { output_path } => {
-                    self.export_status = ExportUiStatus::Done {
-                        output_path: output_path.clone(),
-                    };
-                    self.status_banner = format!("Export complete: {output_path}");
+                BackgroundEvent::SilencesDetected {
+                    clip_id,
+                    ranges_ms,
+                } => {
+                    let clip_start = self
+                        .project
+                        .active_seq()
+                        .placed_video_clips()
+                        .into_iter()
+                        .find(|p| p.clip.id == clip_id)
+                        .map(|p| p.start_ms)
+                        .unwrap_or(0);
+                    let count = ranges_ms.len();
+                    let seq = self.project.active_seq_mut();
+                    for (idx, (st, en)) in ranges_ms.into_iter().take(30).enumerate() {
+                        seq.chapter_markers.push(ChapterMarker {
+                            id: new_id(),
+                            time_ms: clip_start + st,
+                            label: format!("Silence {} ({:.1}s)", idx + 1, (en - st) as f32 / 1000.0),
+                        });
+                    }
+                    self.status_banner = format!(
+                        "Silence analysis found {count} dead-space intervals — marked on timeline"
+                    );
                 }
-                BackgroundEvent::ExportFailed { error } => {
-                    self.export_status = ExportUiStatus::Error {
-                        message: error.clone(),
-                    };
+                BackgroundEvent::LoudnessMeasured { report } => {
+                    self.status_banner = format!(
+                        "BS.1770 Loudness: {:.1} LUFS • LRA {:.1} LU • Peak {:.1} dBTP",
+                        report.integrated_lufs, report.loudness_range_lu, report.true_peak_db
+                    );
+                    self.loudness_report = report;
+                }
+                BackgroundEvent::AiCommandResult {
+                    prompt: _,
+                    summary,
+                    actions_json,
+                    used_cloud,
+                } => {
+                    self.ai_busy = false;
+                    if let Some(json) = actions_json {
+                        if let Ok(actions) = serde_json::from_str::<Vec<AiEditAction>>(&json) {
+                            self.apply_ai_actions(actions, ffmpeg);
+                        }
+                    }
+                    self.ai_messages.push(AiChatMessage {
+                        is_user: false,
+                        text: summary,
+                        badge: Some(if used_cloud {
+                            "Cloud AI + Editable".to_string()
+                        } else {
+                            "Local AI Engine".to_string()
+                        }),
+                    });
+                }
+                BackgroundEvent::RenderJobProgress {
+                    job_id,
+                    fraction,
+                    status,
+                } => {
+                    if let Some(j) = self.render_queue.iter_mut().find(|x| x.id == job_id) {
+                        j.status = RenderJobStatus::Rendering { fraction, status };
+                    }
+                }
+                BackgroundEvent::RenderJobCompleted {
+                    job_id,
+                    output_path,
+                    verified_bytes,
+                } => {
+                    if let Some(j) = self.render_queue.iter_mut().find(|x| x.id == job_id) {
+                        j.status = RenderJobStatus::Completed { verified_bytes };
+                    }
+                    self.status_banner = format!(
+                        "Validated render saved: {output_path} ({:.2} MB)",
+                        verified_bytes as f64 / (1024.0 * 1024.0)
+                    );
+                    if self.batch_rendering_active {
+                        self.start_next_queued_render(ffmpeg);
+                    }
+                }
+                BackgroundEvent::RenderJobFailed { job_id, error } => {
+                    if let Some(j) = self.render_queue.iter_mut().find(|x| x.id == job_id) {
+                        j.status = if error.contains("cancelled") {
+                            RenderJobStatus::Cancelled
+                        } else {
+                            RenderJobStatus::Failed {
+                                error: error.clone(),
+                            }
+                        };
+                    }
+                    self.batch_rendering_active = false;
                     self.status_banner = error;
                 }
             }
         }
+    }
+
+    pub fn relink_missing_asset(&mut self, asset_id: &str, new_path: PathBuf) {
+        let new_str = new_path.to_string_lossy().to_string();
+        let old_path = self
+            .project
+            .media_bin
+            .iter()
+            .find(|a| a.id == asset_id)
+            .map(|a| a.file_path.clone());
+        let Some(old_str) = old_path else { return };
+        self.push_undo_snapshot();
+        for a in &mut self.project.media_bin {
+            if a.id == asset_id {
+                a.file_path = new_str.clone();
+            }
+        }
+        for seq in &mut self.project.sequences {
+            for c in &mut seq.video_clips {
+                if c.file_path == old_str {
+                    c.file_path = new_str.clone();
+                }
+            }
+            for a in &mut seq.audio_clips {
+                if a.file_path == old_str {
+                    a.file_path = new_str.clone();
+                }
+            }
+        }
+        self.status_banner = format!("Relinked media to {new_str}");
     }
 
     pub fn add_asset_to_video_track(&mut self, asset: &MediaAsset, track_index: usize) {
@@ -402,6 +937,16 @@ impl LumaCutState {
             height: asset.height,
             has_audio_stream: asset.has_audio_stream,
             keyframes: Vec::new(),
+            crop_left: 0.0,
+            crop_right: 0.0,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            composite_mode: CompositeMode::Normal,
+            stabilize_enabled: false,
+            color_graph: ColorGradeGraph::default(),
+            vfx_graph: VfxNodeGraph::default(),
         };
         let seq = self.project.active_seq_mut();
         if track_index + 1 > seq.video_track_count {
@@ -409,7 +954,7 @@ impl LumaCutState {
         }
         seq.video_clips.push(clip);
         self.selection = Selection::Video(clip_id);
-        self.inspector_tab = InspectorTab::Clip;
+        self.inspector_tab = InspectorTab::Video;
         self.status_banner = format!("Placed '{}' on V{}", asset.display_name, track_index + 1);
     }
 
@@ -425,11 +970,14 @@ impl LumaCutState {
             duration_ms: asset.duration_ms.max(500),
             volume: 1.0,
             is_muted: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
         };
         let seq = self.project.active_seq_mut();
         if track_index + 1 > seq.audio_track_count {
             seq.audio_track_count = track_index + 1;
         }
+        seq.ensure_audio_channels();
         seq.audio_clips.push(clip);
         self.selection = Selection::Audio(id);
         self.status_banner = format!("Placed '{}' on A{}", asset.display_name, track_index + 1);
@@ -497,9 +1045,9 @@ impl LumaCutState {
         self.project.active_seq_mut().chapter_markers.push(ChapterMarker {
             id: new_id(),
             time_ms: t,
-            label: format!("Chapter {count}"),
+            label: format!("Marker {count}"),
         });
-        self.status_banner = format!("Added Chapter {count} marker");
+        self.status_banner = format!("Added Marker {count}");
     }
 
     pub fn add_sequence(&mut self) {
@@ -515,50 +1063,62 @@ impl LumaCutState {
 
     pub fn add_video_track_layer(&mut self) {
         let seq = self.project.active_seq_mut();
-        if seq.video_track_count < 8 {
+        if seq.video_track_count < 16 {
             seq.video_track_count += 1;
             let n = seq.video_track_count;
-            self.status_banner = format!("Added Video Layer V{n}");
+            self.status_banner = format!("Added Video Track V{n}");
         }
     }
 
     pub fn add_audio_track_layer(&mut self) {
         let seq = self.project.active_seq_mut();
-        if seq.audio_track_count < 8 {
+        if seq.audio_track_count < 16 {
             seq.audio_track_count += 1;
+            seq.ensure_audio_channels();
             let n = seq.audio_track_count;
             self.status_banner = format!("Added Audio Track A{n}");
         }
     }
 
-    pub fn split_at_playhead(&mut self) {
-        let ph = self.playhead_ms;
+    pub fn split_at_time(&mut self, cut_ms: u64) {
         let placed = self.project.active_seq().placed_video_clips();
+        let locked = self.project.active_seq().locked_video_tracks.clone();
         let target = match &self.selection {
             Selection::Video(id) => placed
                 .iter()
-                .find(|p| &p.clip.id == id && ph > p.start_ms + 120 && ph + 120 < p.end_ms)
+                .find(|p| {
+                    &p.clip.id == id
+                        && !locked.contains(&p.clip.track_index)
+                        && cut_ms > p.start_ms + 120
+                        && cut_ms + 120 < p.end_ms
+                })
                 .cloned(),
             _ => None,
         }
         .or_else(|| {
             placed
                 .into_iter()
-                .filter(|p| ph > p.start_ms + 120 && ph + 120 < p.end_ms)
+                .filter(|p| {
+                    !locked.contains(&p.clip.track_index)
+                        && cut_ms > p.start_ms + 120
+                        && cut_ms + 120 < p.end_ms
+                })
                 .max_by_key(|p| p.clip.track_index)
         });
 
         let Some(hit) = target else {
-            self.status_banner = "Move the center cursor inside a clip to split".to_string();
+            self.status_banner = "Place playhead inside an unlocked clip to split".to_string();
             return;
         };
 
         self.push_undo_snapshot();
-        let local_ms = ph.saturating_sub(hit.start_ms);
+        let local_ms = cut_ms.saturating_sub(hit.start_ms);
         let split_source_offset =
             ((local_ms as f64) * (hit.clip.speed.clamp(0.25, 4.0) as f64)).round() as u64;
-        let split_src = (hit.clip.trim_start_ms + split_source_offset)
-            .clamp(hit.clip.trim_start_ms + 100, hit.clip.trim_end_ms.saturating_sub(100));
+        let split_src = (hit.clip.trim_start_ms + split_source_offset).clamp(
+            hit.clip.trim_start_ms + 100,
+            hit.clip.trim_end_ms.saturating_sub(100),
+        );
 
         let seq = self.project.active_seq_mut();
         if let Some(pos) = seq.video_clips.iter().position(|c| c.id == hit.clip.id) {
@@ -566,15 +1126,19 @@ impl LumaCutState {
             right.id = new_id();
             right.trim_start_ms = split_src;
             if right.track_index > 0 {
-                right.start_time_ms = ph;
+                right.start_time_ms = cut_ms;
             }
             right.keyframes.clear();
 
             seq.video_clips[pos].trim_end_ms = split_src;
             seq.video_clips.insert(pos + 1, right.clone());
             self.selection = Selection::Video(right.id);
-            self.status_banner = "Split clip cleanly at center cursor".to_string();
+            self.status_banner = "Blade cut applied cleanly".to_string();
         }
+    }
+
+    pub fn split_at_playhead(&mut self) {
+        self.split_at_time(self.playhead_ms);
     }
 
     pub fn duplicate_selected(&mut self) {
@@ -661,6 +1225,38 @@ impl LumaCutState {
                 self.status_banner = "Deleted audio clip".to_string();
             }
             Selection::None => {}
+        }
+    }
+
+    pub fn save_current_grade_as_still(&mut self) {
+        let Some(clip) = self
+            .selected_video_clip()
+            .or_else(|| self.project.active_seq().video_clips.first())
+            .cloned()
+        else {
+            return;
+        };
+        let label = if self.new_still_name.trim().is_empty() {
+            format!("Still {}", self.project.gallery_stills.len() + 1)
+        } else {
+            self.new_still_name.trim().to_string()
+        };
+        self.project.gallery_stills.push(GalleryStill {
+            id: new_id(),
+            name: label.clone(),
+            graph: clip.color_graph,
+        });
+        self.status_banner = format!("Saved Color Gallery Still '{label}'");
+    }
+
+    pub fn add_serial_color_node(&mut self) {
+        if let Some(c) = self.ensure_target_video_clip_mut() {
+            let idx = c.color_graph.nodes.len();
+            c.color_graph
+                .nodes
+                .push(ColorNode::new_corrector(idx, format!("{:02} Serial", idx + 1)));
+            self.selected_color_node_idx = idx;
+            self.status_banner = format!("Added serial Color Node {:02}", idx + 1);
         }
     }
 
@@ -818,8 +1414,6 @@ impl LumaCutState {
         }
     }
 
-    /// Scrubs cleanly to `raw_ms` clamped to `0..=total_duration_ms`.
-    /// NEVER wraps or snaps back to 0 when reaching the end of the timeline!
     pub fn scrub_to(&mut self, raw_ms: u64, allow_snap: bool, mpv: Option<&mut MpvGpuPlayer>) {
         self.is_playing = false;
         self.shuttle_rate = 1.0;
@@ -858,7 +1452,7 @@ impl LumaCutState {
     pub fn toggle_play_pause(&mut self, mpv: Option<&mut MpvGpuPlayer>) {
         let max_ms = self.project.active_seq().total_duration_ms();
         if max_ms == 0 {
-            self.status_banner = "Add a clip from Media Bin to play".to_string();
+            self.status_banner = "Add a clip from Media Pool to play".to_string();
             return;
         }
         if self.is_playing {
@@ -892,7 +1486,6 @@ impl LumaCutState {
             }
             return;
         }
-
         if total_ms == 0 {
             self.is_playing = false;
             return;
@@ -926,7 +1519,6 @@ impl LumaCutState {
             self.playhead_ms = next;
         }
 
-        // Park cleanly at the end of the timeline — NEVER snap back to 0!
         if self.playhead_ms >= total_ms && self.shuttle_rate > 0.0 {
             self.playhead_ms = total_ms;
             self.is_playing = false;
@@ -994,11 +1586,37 @@ impl LumaCutState {
         if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
             vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
         }
+        // Live Color Grading Node Graph preview (unless Before/After Compare Split is toggled)
+        if !clip.color_graph.compare_split {
+            let color_vf = clip.color_graph.compile_vf();
+            if !color_vf.is_empty() {
+                vf_parts.push(format!("lavfi=[{}]", color_vf.join(",")));
+            }
+        }
+        // Live Fusion VFX Node Graph preview
+        let vfx_vf = clip.vfx_graph.compile_vf();
+        if !vfx_vf.is_empty() {
+            vf_parts.push(format!("lavfi=[{}]", vfx_vf.join(",")));
+        }
+
+        let seq = self.project.active_seq();
+        let master_lin = 10.0_f32.powf(seq.master_gain_db.clamp(-48.0, 12.0) / 20.0);
+        let ch0_lin = seq
+            .audio_channels
+            .first()
+            .map(|c| {
+                if c.muted {
+                    0.0
+                } else {
+                    10.0_f32.powf(c.gain_db.clamp(-48.0, 12.0) / 20.0)
+                }
+            })
+            .unwrap_or(1.0);
 
         let visuals = MpvVisualParams {
             speed: (clip.speed * self.shuttle_rate.abs()).clamp(0.25, 4.0),
-            muted: self.project.mute_all_imported_videos || clip.is_muted,
-            volume_pct: (clip.volume * 100.0).clamp(0.0, 150.0),
+            muted: self.project.mute_all_imported_videos || clip.is_muted || seq.master_muted,
+            volume_pct: (clip.volume * ch0_lin * master_lin * 100.0).clamp(0.0, 150.0),
             rotation_deg: eval.rotation_deg.round() as i32,
             brightness: (clip.brightness * 100.0).round() as i32,
             contrast: ((clip.contrast - 1.0) * 100.0).round() as i32,
@@ -1010,14 +1628,43 @@ impl LumaCutState {
     }
 }
 
-fn settings_file_path() -> PathBuf {
-    if let Some(dirs) = directories::ProjectDirs::from("com", "LumaCut", "LumaCutStudio") {
-        let dir = dirs.config_dir();
-        let _ = std::fs::create_dir_all(dir);
-        dir.join("workspace_settings.json")
-    } else {
-        PathBuf::from("lumacut_settings.json")
+fn scan_vst3_directories() -> Vec<String> {
+    let mut found = Vec::new();
+    let dirs = [
+        PathBuf::from(r"C:\Program Files\Common Files\VST3"),
+        PathBuf::from("/usr/lib/vst3"),
+        PathBuf::from("/Library/Audio/Plug-Ins/VST3"),
+    ];
+    for dir in dirs {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.to_ascii_lowercase().ends_with(".vst3") {
+                    found.push(name);
+                }
+            }
+        }
     }
+    found.sort();
+    found
+}
+
+fn config_dir() -> PathBuf {
+    if let Some(dirs) = directories::ProjectDirs::from("com", "LumaCut", "LumaCutStudio") {
+        let dir = dirs.config_dir().to_path_buf();
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    } else {
+        PathBuf::from(".")
+    }
+}
+
+fn settings_file_path() -> PathBuf {
+    config_dir().join("workspace_settings.json")
+}
+
+fn autosave_file_path() -> PathBuf {
+    config_dir().join("autosave_recovery.lumacut.json")
 }
 
 fn load_workspace_settings() -> WorkspaceSettings {

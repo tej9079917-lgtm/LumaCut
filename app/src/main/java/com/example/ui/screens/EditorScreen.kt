@@ -775,6 +775,58 @@ fun EditorScreen(
                         onExport = { viewModel.openExportSheet() }
                     )
 
+                    // Compact LumaCut Pro Workspace Mode Switcher (Edit | Color | VFX | Audio | Deliver)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StudioSlate)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val activeMode = when {
+                            state.showExportSheet -> "Deliver"
+                            state.activeInspector == InspectorTab.ADJUST || state.activeInspector == InspectorTab.FILTERS -> "Color"
+                            state.activeInspector == InspectorTab.VISUAL_FX || state.activeInspector == InspectorTab.MASK -> "VFX"
+                            state.activeInspector == InspectorTab.AUDIO -> "Audio"
+                            else -> "Edit"
+                        }
+                        listOf(
+                            "Edit" to { viewModel.openInspector(InspectorTab.NONE) },
+                            "Color" to { viewModel.openInspector(InspectorTab.ADJUST) },
+                            "VFX" to { viewModel.openInspector(InspectorTab.VISUAL_FX) },
+                            "Audio" to { viewModel.openInspector(InspectorTab.AUDIO) },
+                            "Deliver" to { viewModel.openExportSheet() }
+                        ).forEach { (label, onSelect) ->
+                            val isSelected = activeMode == label
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isSelected) InspectorCharcoal else Color.Transparent)
+                                    .clickable(onClick = onSelect)
+                                    .padding(vertical = 5.dp)
+                                    .testTag("workspace_pill_${label.lowercase()}"),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) ChalkWhite else SilverMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .width(24.dp)
+                                        .height(2.dp)
+                                        .background(if (isSelected) CinemaAmber else Color.Transparent)
+                                )
+                            }
+                        }
+                    }
+
                     // 2. Resizable Adaptive Vertical Workspace
                     val clampedRatio = customMonitorRatio.coerceIn(0.28f, 0.68f)
                     val monitorWeight = if (state.activeInspector == InspectorTab.NONE) {
