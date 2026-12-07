@@ -99,67 +99,110 @@ jobs:
           path: dist/LumaCut.apk
 
   build-windows:
-    name: Build Windows Installer (.exe) & Portable (.zip)
+    name: Build Native Rust Windows Installer (.exe) & Portable (.zip)
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "21"
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Set up Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
         with:
-          gradle-version: "9.3.1"
+          workspaces: rust-desktop
 
-      - name: Bundle Windows FFmpeg & FFprobe into desktop resources
+      - name: Run Rust NLE unit tests
+        shell: pwsh
+        run: cargo test --manifest-path rust-desktop/Cargo.toml
+
+      - name: Build native Rust Windows binary (LumaCut.exe)
+        shell: pwsh
+        run: cargo build --release --manifest-path rust-desktop/Cargo.toml
+
+      - name: Stage native binary and bundle libmpv-2.dll + FFmpeg + FFprobe
         shell: pwsh
         run: |
-          $resDir = "desktop/resources/windows"
-          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          $stageDir = "dist/windows-portable"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+
+          $binPath = "rust-desktop/target/release/LumaCut.exe"
+          if (-not (Test-Path $binPath)) {
+            throw "Expected native Rust executable was not produced at $binPath"
+          }
+          Copy-Item $binPath -Destination "$stageDir/LumaCut.exe" -Force
+
+          # 1. Download latest libmpv-2.dll (x86_64 baseline build for wide laptop compatibility)
+          try {
+            Write-Host "Querying latest libmpv Windows build from shinchiro/mpv-winbuild-cmake..."
+            $headers = @{ "User-Agent" = "LumaCut-CI" }
+            if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers -TimeoutSec 60
+            $mpvAsset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}.*\.7z$' } | Select-Object -First 1
+            if (-not $mpvAsset) {
+              $mpvAsset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64.*\.7z$' } | Select-Object -First 1
+            }
+            if (-not $mpvAsset) {
+              throw "No mpv-dev-x86_64 .7z asset found in latest release."
+            }
+            $mpvArchive = "$env:TEMP\mpv-dev.7z"
+            $mpvExtract = "$env:TEMP\mpv-dev-extracted"
+            Write-Host "Downloading $($mpvAsset.name)..."
+            Invoke-WebRequest -Uri $mpvAsset.browser_download_url -OutFile $mpvArchive -TimeoutSec 180
+            7z x $mpvArchive "-o$mpvExtract" -y | Out-Null
+            $libmpv = Get-ChildItem -Path $mpvExtract -Recurse -Filter "libmpv-2.dll" | Select-Object -First 1
+            if (-not $libmpv) {
+              $libmpv = Get-ChildItem -Path $mpvExtract -Recurse -Filter "*mpv*.dll" | Select-Object -First 1
+            }
+            if (-not $libmpv) {
+              throw "libmpv-2.dll not found inside extracted archive."
+            }
+            Copy-Item $libmpv.FullName -Destination "$stageDir/libmpv-2.dll" -Force
+            Write-Host "Bundled $($libmpv.Name) -> $stageDir/libmpv-2.dll"
+          } catch {
+            throw "Failed to bundle libmpv-2.dll: $($_.Exception.Message)"
+          }
+
+          # 2. Download static Windows FFmpeg & FFprobe essentials
           try {
             $zipPath = "$env:TEMP\ffmpeg-essentials.zip"
             $extractDir = "$env:TEMP\ffmpeg-extracted"
             Write-Host "Downloading static Windows FFmpeg essentials..."
-            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath -TimeoutSec 120
+            Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $zipPath -TimeoutSec 180
             Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
             $ffmpegExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
             $ffprobeExe = Get-ChildItem -Path $extractDir -Recurse -Filter "ffprobe.exe" | Select-Object -First 1
-            if ($ffmpegExe) { Copy-Item $ffmpegExe.FullName -Destination "$resDir/ffmpeg.exe" -Force }
-            if ($ffprobeExe) { Copy-Item $ffprobeExe.FullName -Destination "$resDir/ffprobe.exe" -Force }
+            if ($ffmpegExe) { Copy-Item $ffmpegExe.FullName -Destination "$stageDir/ffmpeg.exe" -Force }
+            if ($ffprobeExe) { Copy-Item $ffprobeExe.FullName -Destination "$stageDir/ffprobe.exe" -Force }
             Write-Host "Bundled ffmpeg.exe and ffprobe.exe successfully."
           } catch {
             Write-Warning "Could not download FFmpeg essentials automatically ($($_.Exception.Message)); continuing without bundled FFmpeg."
           }
 
-      - name: Run shared core unit tests
-        shell: pwsh
-        run: gradle :shared:test --no-daemon --no-configuration-cache
+          Get-ChildItem $stageDir | Format-Table Name, Length
 
-      - name: Package Windows .exe installer and portable distributable
+      - name: Package Windows Portable (.zip) and Setup Installer (.exe)
         shell: pwsh
         run: |
-          gradle :desktop:packageExe :desktop:createDistributable --no-daemon --no-configuration-cache
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path "dist/windows-portable/*" -DestinationPath "dist/LumaCut-Windows-Portable.zip" -Force
 
-          $exeFile = Get-ChildItem -Path "desktop/build/compose/binaries/main/exe" -Filter "*.exe" | Select-Object -First 1
-          if (-not $exeFile) {
-            throw "Expected Windows .exe installer was not produced."
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          Copy-Item $exeFile.FullName -Destination "dist/LumaCut-Windows-Setup.exe" -Force
-
-          $appImageDir = "desktop/build/compose/binaries/main/app/LumaCut"
-          if (-not (Test-Path $appImageDir)) {
-            throw "Expected Windows portable app image directory was not produced at $appImageDir."
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          Compress-Archive -Path "$appImageDir\*" -DestinationPath "dist/LumaCut-Windows-Portable.zip" -Force
 
-          Get-ChildItem dist | Format-Table Name, Length
+          & $iscc "rust-desktop/installer/lumacut.iss"
+          if (-not (Test-Path "dist/LumaCut-Windows-Setup.exe")) {
+            throw "Expected Windows installer dist/LumaCut-Windows-Setup.exe was not created."
+          }
+
+          Get-ChildItem dist -File | Format-Table Name, Length
 
       - name: Upload Windows Release artifacts
         uses: actions/upload-artifact@v4
@@ -191,10 +234,10 @@ jobs:
           ls -lh release-artifacts
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             TAG="${GITHUB_REF#refs/tags/}"
-            TITLE="LumaCut ${TAG} (Android + Windows)"
+            TITLE="LumaCut ${TAG} (Android + Native Rust Windows)"
           else
             TAG="latest"
-            TITLE="LumaCut Latest Release (Android + Windows)"
+            TITLE="LumaCut Latest Release (Android + Native Rust Windows)"
           fi
 
           ASSETS=()
@@ -210,8 +253,8 @@ jobs:
           NOTES=$(cat <<EOF
           ## LumaCut Studio Downloads
 
-          ### Windows (64-bit, Windows 10 / 11)
-          - **LumaCut-Windows-Setup.exe** — One-click Windows Installer (includes bundled runtime & FFmpeg, Start Menu & Desktop shortcuts).
+          ### Windows (Native Rust + GPU libmpv — 64-bit Windows 10 / 11)
+          - **LumaCut-Windows-Setup.exe** — One-click Windows Installer (native Rust binary + bundled GPU **libmpv-2.dll** + FFmpeg, Start Menu & Desktop shortcuts).
           - **LumaCut-Windows-Portable.zip** — Portable Windows bundle (extract and run **LumaCut.exe** with no installation required).
 
           ### Android (Android 7.0+ / API 24+)
