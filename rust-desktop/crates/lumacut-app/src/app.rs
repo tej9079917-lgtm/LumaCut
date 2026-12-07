@@ -1,6 +1,5 @@
 use crate::editor_state::LumaCutState;
 use crate::ffmpeg_engine::FfmpegService;
-use crate::mpv_engine::MpvGpuPlayer;
 use crate::theme::{apply_lumacut_theme, OBSIDIAN_BG};
 use crate::ui_panels::{
     render_center_preview_card, render_export_modal, render_left_library_card,
@@ -10,6 +9,7 @@ use crate::ui_panels::{
 use crate::ui_timeline::render_bottom_timeline_card;
 use eframe::egui::{self, Key};
 use eframe::glow;
+use lumacut_mpv::{MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ impl LumaCutApp {
 
         let (mpv_player, mpv_error) = match MpvGpuPlayer::initialize(
             cc.egui_ctx.clone(),
-            state.settings.hw_decode_enabled,
+            state.settings.hw_accel_profile,
         ) {
             Ok(player) => (Some(player), None),
             Err(err) => (None, Some(err)),
@@ -134,9 +134,16 @@ impl eframe::App for LumaCutApp {
         // 2. Global keyboard shortcuts (Space, S, Ctrl+Z/Y/D, J/K/L, Arrows, Del)
         self.handle_shortcuts(ctx);
 
-        // 3. Synchronize timeline playhead with libmpv's hardware audio/video clock
+        // 3. Synchronize timeline playhead with libmpv's hardware audio/video clock & sample telemetry
+        let mut mpv_source: Option<String> = None;
+        let mut mpv_telemetry: Option<MpvTelemetry> = None;
         if let Ok(mut guard) = self.mpv.lock() {
             self.state.tick_playback(guard.as_mut());
+            if let Some(ref mut player) = *guard {
+                player.refresh_telemetry();
+                mpv_source = Some(player.source_label.clone());
+                mpv_telemetry = Some(player.telemetry.clone());
+            }
         }
 
         // Keep UI smoothly ticking during playback or active background jobs
@@ -144,18 +151,19 @@ impl eframe::App for LumaCutApp {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        let mpv_source = self
-            .mpv
-            .lock()
-            .ok()
-            .and_then(|g| g.as_ref().map(|p| p.source_label.clone()));
         let ffmpeg_label = self.ffmpeg.paths.label.clone();
 
         // 4. Top Studio Header Bar
         egui::TopBottomPanel::top("lumacut_top_header")
             .frame(egui::Frame::new().fill(OBSIDIAN_BG))
             .show(ctx, |ui| {
-                render_top_header(ui, &mut self.state, mpv_source.as_deref(), &ffmpeg_label);
+                render_top_header(
+                    ui,
+                    &mut self.state,
+                    mpv_source.as_deref(),
+                    mpv_telemetry.as_ref(),
+                    &ffmpeg_label,
+                );
             });
 
         // 5. Bottom Resizable Multi-Track Timeline & Keyframe Curve Card
@@ -164,7 +172,11 @@ impl eframe::App for LumaCutApp {
             .default_height(285.0)
             .min_height(190.0)
             .max_height(460.0)
-            .frame(egui::Frame::new().fill(OBSIDIAN_BG).inner_margin(egui::Margin::symmetric(6, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(OBSIDIAN_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
             .show(ctx, |ui| {
                 render_bottom_timeline_card(ui, &mut self.state, &self.mpv);
             });
@@ -175,7 +187,11 @@ impl eframe::App for LumaCutApp {
             .default_width(305.0)
             .min_width(240.0)
             .max_width(440.0)
-            .frame(egui::Frame::new().fill(OBSIDIAN_BG).inner_margin(egui::Margin::symmetric(6, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(OBSIDIAN_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
             .show(ctx, |ui| {
                 render_left_library_card(ui, &mut self.state, &self.ffmpeg);
             });
@@ -186,19 +202,28 @@ impl eframe::App for LumaCutApp {
             .default_width(310.0)
             .min_width(245.0)
             .max_width(440.0)
-            .frame(egui::Frame::new().fill(OBSIDIAN_BG).inner_margin(egui::Margin::symmetric(6, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(OBSIDIAN_BG)
+                    .inner_margin(egui::Margin::symmetric(6, 4)),
+            )
             .show(ctx, |ui| {
                 render_right_inspector_card(ui, &mut self.state);
             });
 
         // 8. Center Dead-Centered GPU libmpv Video Preview Stage
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(OBSIDIAN_BG).inner_margin(egui::Margin::symmetric(2, 4)))
+            .frame(
+                egui::Frame::new()
+                    .fill(OBSIDIAN_BG)
+                    .inner_margin(egui::Margin::symmetric(2, 4)),
+            )
             .show(ctx, |ui| {
                 render_center_preview_card(
                     ui,
                     &mut self.state,
                     &self.mpv,
+                    mpv_telemetry.as_ref(),
                     self.mpv_error.as_deref(),
                 );
             });
@@ -206,7 +231,7 @@ impl eframe::App for LumaCutApp {
         // 9. Modals (Welcome Hub, Export & Presets, Engine Settings)
         render_welcome_hub_modal(ctx, &mut self.state);
         render_export_modal(ctx, &mut self.state, &self.ffmpeg);
-        render_settings_modal(ctx, &mut self.state);
+        render_settings_modal(ctx, &mut self.state, &self.mpv);
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {

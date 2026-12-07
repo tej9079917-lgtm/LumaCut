@@ -1,3 +1,4 @@
+use lumacut_mpv::HwAccelProfile;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -267,7 +268,8 @@ pub struct MediaAsset {
 
 impl MediaAsset {
     pub fn is_high_res_4k(&self) -> bool {
-        self.kind == MediaKind::Video && (self.width.max(self.height) >= 2560 || self.width.min(self.height) >= 1440)
+        self.kind == MediaKind::Video
+            && (self.width.max(self.height) >= 2560 || self.width.min(self.height) >= 1440)
     }
 }
 
@@ -344,14 +346,30 @@ pub struct VideoClip {
     pub keyframes: Vec<TransformKeyframe>,
 }
 
-fn default_one() -> f32 { 1.0 }
-fn default_half() -> f32 { 0.5 }
-fn default_transition_ms() -> u64 { 600 }
-fn default_green_hex() -> String { "#00FF00".to_string() }
-fn default_chroma_sim() -> f32 { 0.28 }
-fn default_1920() -> u32 { 1920 }
-fn default_1080() -> u32 { 1080 }
-fn default_true() -> bool { true }
+fn default_one() -> f32 {
+    1.0
+}
+fn default_half() -> f32 {
+    0.5
+}
+fn default_transition_ms() -> u64 {
+    600
+}
+fn default_green_hex() -> String {
+    "#00FF00".to_string()
+}
+fn default_chroma_sim() -> f32 {
+    0.28
+}
+fn default_1920() -> u32 {
+    1920
+}
+fn default_1080() -> u32 {
+    1080
+}
+fn default_true() -> bool {
+    true
+}
 
 impl VideoClip {
     pub fn duration_ms(&self) -> u64 {
@@ -531,7 +549,9 @@ pub struct TimelineSequence {
     pub audio_track_count: usize,
 }
 
-fn default_two() -> usize { 2 }
+fn default_two() -> usize {
+    2
+}
 
 impl TimelineSequence {
     pub fn new(name: impl Into<String>) -> Self {
@@ -548,12 +568,22 @@ impl TimelineSequence {
     }
 
     pub fn effective_video_tracks(&self) -> usize {
-        let max_used = self.video_clips.iter().map(|c| c.track_index + 1).max().unwrap_or(0);
+        let max_used = self
+            .video_clips
+            .iter()
+            .map(|c| c.track_index + 1)
+            .max()
+            .unwrap_or(0);
         self.video_track_count.max(max_used).max(2)
     }
 
     pub fn effective_audio_tracks(&self) -> usize {
-        let max_used = self.audio_clips.iter().map(|c| c.track_index + 1).max().unwrap_or(0);
+        let max_used = self
+            .audio_clips
+            .iter()
+            .map(|c| c.track_index + 1)
+            .max()
+            .unwrap_or(0);
         self.audio_track_count.max(max_used).max(2)
     }
 
@@ -585,7 +615,12 @@ impl TimelineSequence {
     }
 
     pub fn total_duration_ms(&self) -> u64 {
-        let max_v = self.placed_video_clips().iter().map(|p| p.end_ms).max().unwrap_or(0);
+        let max_v = self
+            .placed_video_clips()
+            .iter()
+            .map(|p| p.end_ms)
+            .max()
+            .unwrap_or(0);
         let max_t = self
             .text_overlays
             .iter()
@@ -609,7 +644,6 @@ impl TimelineSequence {
             .filter(|p| time_ms >= p.start_ms && time_ms < p.end_ms)
             .collect();
         if active.is_empty() {
-            // If playhead is parked right on the final frame (time_ms == total_duration_ms), keep showing last clip
             if time_ms > 0 {
                 let placed_end = self.placed_video_clips();
                 return placed_end
@@ -662,7 +696,9 @@ impl Default for ProjectDocument {
 
 impl ProjectDocument {
     pub fn active_seq(&self) -> &TimelineSequence {
-        let idx = self.active_sequence_index.min(self.sequences.len().saturating_sub(1));
+        let idx = self
+            .active_sequence_index
+            .min(self.sequences.len().saturating_sub(1));
         &self.sequences[idx]
     }
 
@@ -686,11 +722,17 @@ pub struct AiProviderConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WorkspaceSettings {
+    #[serde(default = "default_true")]
     pub use_proxies_for_preview: bool,
-    pub hw_decode_enabled: bool,
+    #[serde(default)]
+    pub hw_accel_profile: HwAccelProfile,
+    #[serde(default = "default_true")]
     pub hw_encode_enabled: bool,
+    #[serde(default)]
     pub custom_presets: Vec<ExportPreset>,
+    #[serde(default)]
     pub recent_projects: Vec<String>,
+    #[serde(default)]
     pub ai_config: AiProviderConfig,
 }
 
@@ -698,7 +740,7 @@ impl Default for WorkspaceSettings {
     fn default() -> Self {
         Self {
             use_proxies_for_preview: true,
-            hw_decode_enabled: true,
+            hw_accel_profile: HwAccelProfile::Direct3D11Priority,
             hw_encode_enabled: true,
             custom_presets: Vec::new(),
             recent_projects: Vec::new(),
@@ -821,4 +863,3 @@ mod tests {
         assert_eq!(doc, parsed);
     }
 }
-

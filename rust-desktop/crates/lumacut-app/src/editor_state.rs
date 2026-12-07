@@ -5,7 +5,7 @@ use crate::models::{
     ExportPreset, KeyframeProperty, MediaAsset, MediaKind, ProjectDocument, TextOverlay,
     TimelineSequence, TransformKeyframe, VideoClip, VideoCodec, WorkspaceSettings,
 };
-use crate::mpv_engine::{MpvGpuPlayer, MpvVisualParams};
+use lumacut_mpv::{MpvGpuPlayer, MpvVisualParams};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -130,7 +130,7 @@ impl LumaCutState {
             new_preset_fps: 60,
             new_preset_codec: VideoCodec::H264,
             export_status: ExportUiStatus::Idle,
-            status_banner: "100% Local Rust Studio • GPU libmpv Ready".to_string(),
+            status_banner: "100% Local Rust Studio • Direct3D 11 / Vulkan GPU Ready".to_string(),
             proxy_generating: HashSet::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -355,8 +355,6 @@ impl LumaCutState {
         }
     }
 
-    /// Manually adds a Media Bin video/image asset to any chosen video track (V1, V2, V3...)
-    /// Dead-centered (`0.5, 0.5`) with full scale on empty V1/V2 or clean 65% PiP when V1 has media.
     pub fn add_asset_to_video_track(&mut self, asset: &MediaAsset, track_index: usize) {
         self.push_undo_snapshot();
         let has_v1 = self
@@ -533,7 +531,6 @@ impl LumaCutState {
         }
     }
 
-    /// Splits the selected video clip (or any video clip under the fixed center cutting cursor) at `playhead_ms`.
     pub fn split_at_playhead(&mut self) {
         let ph = self.playhead_ms;
         let placed = self.project.active_seq().placed_video_clips();
@@ -883,8 +880,6 @@ impl LumaCutState {
         }
     }
 
-    /// Called once per frame on the UI thread to keep `libmpv`'s hardware clock & GPU preview
-    /// locked cleanly to the multi-track timeline without ever freezing or jumping to 0 at the end.
     pub fn tick_playback(&mut self, mpv: Option<&mut MpvGpuPlayer>) {
         let now = Instant::now();
         let dt_ms = now.duration_since(self.last_wall_tick).as_millis().min(100) as u64;
@@ -903,7 +898,6 @@ impl LumaCutState {
             return;
         }
 
-        // Prefer libmpv's hardware WASAPI audio clock when actively playing a clip at +1x!
         let mut advanced_from_mpv = false;
         if let Some(ref player) = mpv {
             if self.active_mpv_clip_id.is_some()
@@ -915,7 +909,9 @@ impl LumaCutState {
                     if mpv_ms >= self.active_mpv_trim_start_ms {
                         let local = mpv_ms - self.active_mpv_trim_start_ms;
                         let candidate = self.active_mpv_clip_start_ms + local;
-                        if candidate >= self.playhead_ms && candidate.saturating_sub(self.playhead_ms) < 2_500 {
+                        if candidate >= self.playhead_ms
+                            && candidate.saturating_sub(self.playhead_ms) < 2_500
+                        {
                             self.playhead_ms = candidate.min(total_ms);
                             advanced_from_mpv = true;
                         }
@@ -965,7 +961,9 @@ impl LumaCutState {
         };
 
         let clip = &placed.clip;
-        let path = clip.playable_path(self.settings.use_proxies_for_preview).to_string();
+        let path = clip
+            .playable_path(self.settings.use_proxies_for_preview)
+            .to_string();
         let local_ms = self.playhead_ms.saturating_sub(placed.start_ms);
         let src_offset_ms = clip.trim_start_ms
             + ((local_ms as f64) * (clip.speed.clamp(0.25, 4.0) as f64)).round() as u64;

@@ -5,7 +5,6 @@ mod catalog;
 mod editor_state;
 mod ffmpeg_engine;
 mod models;
-mod mpv_engine;
 mod theme;
 mod ui_panels;
 mod ui_timeline;

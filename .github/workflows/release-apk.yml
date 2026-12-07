@@ -114,13 +114,13 @@ jobs:
         with:
           workspaces: rust-desktop
 
-      - name: Run Rust NLE unit tests
+      - name: Run Rust Cargo workspace unit tests (lumacut-mpv + lumacut-app)
         shell: pwsh
-        run: cargo test --manifest-path rust-desktop/Cargo.toml
+        run: cargo test --workspace --manifest-path rust-desktop/Cargo.toml
 
       - name: Build native Rust Windows binary (LumaCut.exe)
         shell: pwsh
-        run: cargo build --release --manifest-path rust-desktop/Cargo.toml
+        run: cargo build --release --manifest-path rust-desktop/Cargo.toml -p lumacut-app
 
       - name: Stage native binary and bundle libmpv-2.dll + FFmpeg + FFprobe
         shell: pwsh

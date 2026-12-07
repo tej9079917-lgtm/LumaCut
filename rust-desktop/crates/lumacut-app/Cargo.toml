@@ -1,0 +1,19 @@
+[package]
+name = "lumacut-app"
+version.workspace = true
+edition.workspace = true
+description = "LumaCut Studio — Native Rust Windows Video Editor with Direct3D 11 / Vulkan GPU libmpv playback"
+
+[[bin]]
+name = "LumaCut"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { workspace = true }
+lumacut-mpv = { path = "../lumacut-mpv" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rfd = { workspace = true }
+uuid = { workspace = true }
+directories = { workspace = true }
+sha2 = { workspace = true }

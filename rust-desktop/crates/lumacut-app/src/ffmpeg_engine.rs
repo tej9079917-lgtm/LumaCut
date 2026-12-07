@@ -597,7 +597,6 @@ pub fn build_export_args(
     let mut current_v = if v1_labels.len() == 1 {
         v1_labels[0].clone()
     } else {
-        // Apply FFmpeg xfade transitions between consecutive V1 clips when any clip selects a transition
         let has_any_tr = base_clips
             .iter()
             .skip(1)
@@ -828,4 +827,3 @@ mod tests {
         assert!(joined.contains("xfade=transition=wipeleft"));
     }
 }
-

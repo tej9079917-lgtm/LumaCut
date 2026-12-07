@@ -1,0 +1,10 @@
+[package]
+name = "lumacut-mpv"
+version.workspace = true
+edition.workspace = true
+description = "Dynamic libmpv-2.dll OpenGL/Direct3D11/Vulkan GPU video playback bridge for eframe/egui"
+
+[dependencies]
+eframe = { workspace = true }
+libloading = { workspace = true }
+serde = { workspace = true }

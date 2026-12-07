@@ -6,7 +6,6 @@ use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
     evaluate_clip_transform, format_timecode, AspectRatio, MediaKind, VideoCodec, WatermarkPosition,
 };
-use crate::mpv_engine::MpvGpuPlayer;
 use crate::theme::{
     parse_hex_color, studio_card_frame, ACTIVE_RAIL, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
     ERROR_CRIMSON, OBSIDIAN_BG, ON_LIME, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_ROSE,
@@ -16,12 +15,14 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
 };
 use eframe::egui_glow;
+use lumacut_mpv::{HwAccelProfile, MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
 
 pub fn render_top_header(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
     mpv_source: Option<&str>,
+    mpv_telemetry: Option<&MpvTelemetry>,
     ffmpeg_label: &str,
 ) {
     egui::Frame::new()
@@ -75,12 +76,46 @@ pub fn render_top_header(
                 if state.unsaved_changes {
                     pill_badge(ui, "unsaved", SILVER_MUTED, ACTIVE_RAIL);
                 }
-                pill_badge(ui, "100% Local Rust", ELECTRIC_LIME, Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 28));
+                pill_badge(
+                    ui,
+                    "100% Local Rust",
+                    ELECTRIC_LIME,
+                    Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 28),
+                );
                 if let Some(src) = mpv_source {
-                    pill_badge(ui, "GPU libmpv", TRACK_OVERLAY_CYAN, Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 28))
-                        .on_hover_text(format!("Loaded: {src}"));
+                    let (badge_txt, fg) = if let Some(t) = mpv_telemetry {
+                        let col = if t.dropped_frames > 10 {
+                            ERROR_CRIMSON
+                        } else {
+                            TRACK_OVERLAY_CYAN
+                        };
+                        (t.short_badge(), col)
+                    } else {
+                        ("GPU libmpv".to_string(), TRACK_OVERLAY_CYAN)
+                    };
+                    let tip = if let Some(t) = mpv_telemetry {
+                        format!(
+                            "DLL: {src}\nProfile: {}\nBitrate: {:.1} Mbps",
+                            state.settings.hw_accel_profile.label(),
+                            t.video_bitrate_mbps
+                        )
+                    } else {
+                        format!("Loaded: {src}")
+                    };
+                    pill_badge(
+                        ui,
+                        &badge_txt,
+                        fg,
+                        Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 28),
+                    )
+                    .on_hover_text(tip);
                 } else {
-                    pill_badge(ui, "libmpv-2.dll Missing", ERROR_CRIMSON, Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 30));
+                    pill_badge(
+                        ui,
+                        "libmpv-2.dll Missing",
+                        ERROR_CRIMSON,
+                        Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 30),
+                    );
                 }
                 if !state.proxy_generating.is_empty() {
                     pill_badge(
@@ -129,7 +164,12 @@ pub fn render_left_library_card(
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Library & Media Bin").strong().color(CHALK_WHITE).size(13.0));
+            ui.label(
+                RichText::new("Library & Media Bin")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(13.0),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} Bin", state.project.media_bin.len()))
@@ -150,7 +190,11 @@ pub fn render_left_library_card(
             if tab_chip(ui, "Text", state.library_tab == LibraryTab::Text) {
                 state.library_tab = LibraryTab::Text;
             }
-            if tab_chip(ui, "Transitions (50)", state.library_tab == LibraryTab::Transitions) {
+            if tab_chip(
+                ui,
+                "Transitions (50)",
+                state.library_tab == LibraryTab::Transitions,
+            ) {
                 state.library_tab = LibraryTab::Transitions;
             }
             if tab_chip(ui, "Effects (60)", state.library_tab == LibraryTab::Effects) {
@@ -181,13 +225,20 @@ fn render_media_bin_tab(
     ui.horizontal(|ui| {
         if ui
             .add(
-                egui::Button::new(RichText::new("+ Import Video / Image").color(ELECTRIC_LIME).size(12.0))
-                    .fill(ACTIVE_RAIL),
+                egui::Button::new(
+                    RichText::new("+ Import Video / Image")
+                        .color(ELECTRIC_LIME)
+                        .size(12.0),
+                )
+                .fill(ACTIVE_RAIL),
             )
             .clicked()
         {
             if let Some(files) = rfd::FileDialog::new()
-                .add_filter("Video & Images", &["mp4", "mov", "mkv", "webm", "avi", "png", "jpg", "jpeg"])
+                .add_filter(
+                    "Video & Images",
+                    &["mp4", "mov", "mkv", "webm", "avi", "png", "jpg", "jpeg"],
+                )
                 .pick_files()
             {
                 for p in files {
@@ -235,9 +286,11 @@ fn render_media_bin_tab(
     if items.is_empty() {
         ui.add_space(16.0);
         ui.label(
-            RichText::new("Media Bin is empty.\nImported files stay here until you click +V1, +V2, or +A1.")
-                .color(SILVER_MUTED)
-                .size(11.5),
+            RichText::new(
+                "Media Bin is empty.\nImported files stay here until you click +V1, +V2, or +A1.",
+            )
+            .color(SILVER_MUTED)
+            .size(11.5),
         );
         return;
     }
@@ -254,7 +307,12 @@ fn render_media_bin_tab(
                 .inner_margin(egui::Margin::same(8))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&asset.display_name).strong().color(CHALK_WHITE).size(12.0));
+                        ui.label(
+                            RichText::new(&asset.display_name)
+                                .strong()
+                                .color(CHALK_WHITE)
+                                .size(12.0),
+                        );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if asset.is_high_res_4k() {
                                 if asset.proxy_file_path.is_some() {
@@ -280,7 +338,10 @@ fn render_media_bin_tab(
                         if asset.kind == MediaKind::Audio {
                             for a_idx in 0..a_tracks.min(4) {
                                 if ui
-                                    .small_button(RichText::new(format!("+A{}", a_idx + 1)).color(TRACK_AUDIO_ROSE))
+                                    .small_button(
+                                        RichText::new(format!("+A{}", a_idx + 1))
+                                            .color(TRACK_AUDIO_ROSE),
+                                    )
                                     .clicked()
                                 {
                                     state.add_asset_to_audio_track(&asset, a_idx);
@@ -288,9 +349,15 @@ fn render_media_bin_tab(
                             }
                         } else {
                             for v_idx in 0..v_tracks.min(4) {
-                                let col = if v_idx == 0 { TRACK_VIDEO_BLUE } else { TRACK_OVERLAY_CYAN };
+                                let col = if v_idx == 0 {
+                                    TRACK_VIDEO_BLUE
+                                } else {
+                                    TRACK_OVERLAY_CYAN
+                                };
                                 if ui
-                                    .small_button(RichText::new(format!("+V{}", v_idx + 1)).color(col))
+                                    .small_button(
+                                        RichText::new(format!("+V{}", v_idx + 1)).color(col),
+                                    )
                                     .clicked()
                                 {
                                     state.add_asset_to_video_track(&asset, v_idx);
@@ -329,8 +396,7 @@ fn render_text_presets_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
 fn render_transitions_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     ui.add(
-        egui::TextEdit::singleline(&mut state.search_query)
-            .hint_text("Search 50 transitions…"),
+        egui::TextEdit::singleline(&mut state.search_query).hint_text("Search 50 transitions…"),
     );
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -351,7 +417,10 @@ fn render_transitions_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             if state.transition_category != "All" && tr.category != state.transition_category {
                 continue;
             }
-            if !q.is_empty() && !tr.name.to_ascii_lowercase().contains(&q) && !tr.category.to_ascii_lowercase().contains(&q) {
+            if !q.is_empty()
+                && !tr.name.to_ascii_lowercase().contains(&q)
+                && !tr.category.to_ascii_lowercase().contains(&q)
+            {
                 continue;
             }
             let picked = active_tr.as_deref() == Some(tr.id);
@@ -379,8 +448,7 @@ fn render_transitions_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
 fn render_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     ui.add(
-        egui::TextEdit::singleline(&mut state.search_query)
-            .hint_text("Search 60 visual effects…"),
+        egui::TextEdit::singleline(&mut state.search_query).hint_text("Search 60 visual effects…"),
     );
     ui.add_space(4.0);
     ui.horizontal_wrapped(|ui| {
@@ -399,8 +467,12 @@ fn render_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     if ui
         .add_sized(
             [ui.available_width(), 24.0],
-            egui::Button::new(RichText::new("Clear Effect (Original)").color(SILVER_MUTED).size(11.0))
-                .fill(ACTIVE_RAIL),
+            egui::Button::new(
+                RichText::new("Clear Effect (Original)")
+                    .color(SILVER_MUTED)
+                    .size(11.0),
+            )
+            .fill(ACTIVE_RAIL),
         )
         .clicked()
     {
@@ -418,7 +490,10 @@ fn render_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             if state.effect_category != "All" && fx.category != state.effect_category {
                 continue;
             }
-            if !q.is_empty() && !fx.name.to_ascii_lowercase().contains(&q) && !fx.category.to_ascii_lowercase().contains(&q) {
+            if !q.is_empty()
+                && !fx.name.to_ascii_lowercase().contains(&q)
+                && !fx.category.to_ascii_lowercase().contains(&q)
+            {
                 continue;
             }
             let picked = active_fx.as_deref() == Some(fx.id);
@@ -448,6 +523,7 @@ pub fn render_center_preview_card(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
     mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
+    mpv_telemetry: Option<&MpvTelemetry>,
     mpv_error: Option<&str>,
 ) {
     studio_card_frame().show(ui, |ui| {
@@ -455,7 +531,22 @@ pub fn render_center_preview_card(
 
         // Preview Top Telemetry Bar
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Preview").strong().color(CHALK_WHITE).size(13.0));
+            ui.label(
+                RichText::new("Preview")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(13.0),
+            );
+            if let Some(t) = mpv_telemetry {
+                if t.video_bitrate_mbps > 0.1 {
+                    ui.label(
+                        RichText::new(format!("{:.1} Mbps", t.video_bitrate_mbps))
+                            .monospace()
+                            .color(SLATE_DIM)
+                            .size(10.5),
+                    );
+                }
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 for aspect in AspectRatio::ALL.iter().rev() {
                     let active = state.project.aspect_ratio == *aspect;
@@ -472,7 +563,8 @@ pub fn render_center_preview_card(
                     .small_button(RichText::new(proxy_lbl).color(ELECTRIC_LIME))
                     .clicked()
                 {
-                    state.settings.use_proxies_for_preview = !state.settings.use_proxies_for_preview;
+                    state.settings.use_proxies_for_preview =
+                        !state.settings.use_proxies_for_preview;
                     state.persist_settings();
                 }
             });
@@ -484,7 +576,8 @@ pub fn render_center_preview_card(
         let transport_h = 44.0;
         let avail = ui.available_size();
         let stage_area_h = (avail.y - transport_h).max(140.0);
-        let (outer_rect, _) = ui.allocate_exact_size(Vec2::new(avail.x, stage_area_h), egui::Sense::hover());
+        let (outer_rect, _) =
+            ui.allocate_exact_size(Vec2::new(avail.x, stage_area_h), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect(
             outer_rect,
@@ -503,7 +596,8 @@ pub fn render_center_preview_card(
         } else {
             (max_w, max_w / target_ratio)
         };
-        let canvas_rect = Rect::from_center_size(outer_rect.center(), Vec2::new(canvas_w, canvas_h));
+        let canvas_rect =
+            Rect::from_center_size(outer_rect.center(), Vec2::new(canvas_w, canvas_h));
         painter.rect_stroke(
             canvas_rect,
             CornerRadius::same(4),
@@ -511,12 +605,15 @@ pub fn render_center_preview_card(
             StrokeKind::Inside,
         );
 
-        let active_placed = state.project.active_seq().topmost_video_at(state.playhead_ms);
+        let active_placed = state
+            .project
+            .active_seq()
+            .topmost_video_at(state.playhead_ms);
         if let Some(placed) = active_placed {
             let local_ms = state.playhead_ms.saturating_sub(placed.start_ms);
             let eval = evaluate_clip_transform(&placed.clip, local_ms);
 
-            // Dead-center calculation: offset (0.5, 0.5) places the video DEAD CENTER inside canvas_rect!
+            // Dead-center calculation: offset (0.5, 0.5) places video DEAD CENTER inside canvas_rect
             let draw_w = (canvas_w * eval.scale.clamp(0.1, 2.5)).max(16.0);
             let draw_h = (canvas_h * eval.scale.clamp(0.1, 2.5)).max(16.0);
             let center = Pos2::new(
@@ -548,7 +645,6 @@ pub fn render_center_preview_card(
                 };
                 ui.painter().add(callback);
 
-                // Opacity fade scrim when clip opacity < 1.0
                 if eval.opacity < 0.99 {
                     let alpha = ((1.0 - eval.opacity.clamp(0.0, 1.0)) * 255.0).round() as u8;
                     ui.painter().rect_filled(
@@ -558,7 +654,6 @@ pub fn render_center_preview_card(
                     );
                 }
 
-                // Electric Lime selection border on active selected clip
                 if state.selected_video_id().as_deref() == Some(placed.clip.id.as_str()) {
                     ui.painter().rect_stroke(
                         clipped_rect,
@@ -570,7 +665,9 @@ pub fn render_center_preview_card(
             }
         } else {
             let msg = if let Some(err) = mpv_error {
-                format!("GPU Preview Standby\n({err})\nImport media into Media Bin and click +V1")
+                format!(
+                    "GPU Preview Standby\n({err})\nImport media into Media Bin and click +V1"
+                )
             } else {
                 "Import media into Media Bin, then click +V1 or +V2 to preview".to_string()
             };
@@ -598,7 +695,8 @@ pub fn render_center_preview_card(
                     FontId::proportional(scaled_sz),
                     col,
                 );
-                let text_rect = Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 8.0));
+                let text_rect =
+                    Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 8.0));
                 if ov.background_plate {
                     ui.painter().rect_filled(
                         text_rect,
@@ -607,7 +705,10 @@ pub fn render_center_preview_card(
                     );
                 }
                 ui.painter().galley(
-                    Pos2::new(pos.x - galley.size().x * 0.5, pos.y - galley.size().y * 0.5),
+                    Pos2::new(
+                        pos.x - galley.size().x * 0.5,
+                        pos.y - galley.size().y * 0.5,
+                    ),
                     galley,
                     col,
                 );
@@ -618,10 +719,22 @@ pub fn render_center_preview_card(
         if state.project.watermark.enabled && !state.project.watermark.text.trim().is_empty() {
             let wm = &state.project.watermark;
             let (align, pos) = match wm.position {
-                WatermarkPosition::TopLeft => (Align2::LEFT_TOP, Pos2::new(canvas_rect.left() + 14.0, canvas_rect.top() + 12.0)),
-                WatermarkPosition::TopRight => (Align2::RIGHT_TOP, Pos2::new(canvas_rect.right() - 14.0, canvas_rect.top() + 12.0)),
-                WatermarkPosition::BottomLeft => (Align2::LEFT_BOTTOM, Pos2::new(canvas_rect.left() + 14.0, canvas_rect.bottom() - 12.0)),
-                WatermarkPosition::BottomRight => (Align2::RIGHT_BOTTOM, Pos2::new(canvas_rect.right() - 14.0, canvas_rect.bottom() - 12.0)),
+                WatermarkPosition::TopLeft => (
+                    Align2::LEFT_TOP,
+                    Pos2::new(canvas_rect.left() + 14.0, canvas_rect.top() + 12.0),
+                ),
+                WatermarkPosition::TopRight => (
+                    Align2::RIGHT_TOP,
+                    Pos2::new(canvas_rect.right() - 14.0, canvas_rect.top() + 12.0),
+                ),
+                WatermarkPosition::BottomLeft => (
+                    Align2::LEFT_BOTTOM,
+                    Pos2::new(canvas_rect.left() + 14.0, canvas_rect.bottom() - 12.0),
+                ),
+                WatermarkPosition::BottomRight => (
+                    Align2::RIGHT_BOTTOM,
+                    Pos2::new(canvas_rect.right() - 14.0, canvas_rect.bottom() - 12.0),
+                ),
                 WatermarkPosition::Center => (Align2::CENTER_CENTER, canvas_rect.center()),
             };
             let alpha = (wm.opacity.clamp(0.1, 1.0) * 255.0).round() as u8;
@@ -650,43 +763,54 @@ pub fn render_center_preview_card(
                 .size(12.0),
             );
 
-            ui.with_layout(egui::Layout::centered_and_justified(egui::Direction::LeftToRight), |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("|◀").on_hover_text("Jump to Start").clicked() {
-                        if let Ok(mut g) = mpv_arc.lock() {
-                            state.scrub_to(0, false, g.as_mut());
+            ui.with_layout(
+                egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("|◀").on_hover_text("Jump to Start").clicked() {
+                            if let Ok(mut g) = mpv_arc.lock() {
+                                state.scrub_to(0, false, g.as_mut());
+                            }
                         }
-                    }
-                    if ui.button("◀").on_hover_text("Step Back 1 Frame").clicked() {
-                        let next = state.playhead_ms.saturating_sub(33);
-                        if let Ok(mut g) = mpv_arc.lock() {
-                            state.scrub_to(next, false, g.as_mut());
+                        if ui.button("◀").on_hover_text("Step Back 1 Frame").clicked() {
+                            let next = state.playhead_ms.saturating_sub(33);
+                            if let Ok(mut g) = mpv_arc.lock() {
+                                state.scrub_to(next, false, g.as_mut());
+                            }
                         }
-                    }
-                    let play_label = if state.is_playing { " ⏸ Pause " } else { " ▶ Play " };
-                    let play_btn = egui::Button::new(
-                        RichText::new(play_label).strong().color(ON_LIME).size(12.5),
-                    )
-                    .fill(ELECTRIC_LIME)
-                    .corner_radius(CornerRadius::same(16));
-                    if ui.add(play_btn).clicked() {
-                        if let Ok(mut g) = mpv_arc.lock() {
-                            state.toggle_play_pause(g.as_mut());
+                        let play_label = if state.is_playing {
+                            " ⏸ Pause "
+                        } else {
+                            " ▶ Play "
+                        };
+                        let play_btn = egui::Button::new(
+                            RichText::new(play_label).strong().color(ON_LIME).size(12.5),
+                        )
+                        .fill(ELECTRIC_LIME)
+                        .corner_radius(CornerRadius::same(16));
+                        if ui.add(play_btn).clicked() {
+                            if let Ok(mut g) = mpv_arc.lock() {
+                                state.toggle_play_pause(g.as_mut());
+                            }
                         }
-                    }
-                    if ui.button("▶").on_hover_text("Step Forward 1 Frame").clicked() {
-                        let next = state.playhead_ms + 33;
-                        if let Ok(mut g) = mpv_arc.lock() {
-                            state.scrub_to(next, false, g.as_mut());
+                        if ui
+                            .button("▶")
+                            .on_hover_text("Step Forward 1 Frame")
+                            .clicked()
+                        {
+                            let next = state.playhead_ms + 33;
+                            if let Ok(mut g) = mpv_arc.lock() {
+                                state.scrub_to(next, false, g.as_mut());
+                            }
                         }
-                    }
-                    if ui.button("▶|").on_hover_text("Jump to End").clicked() {
-                        if let Ok(mut g) = mpv_arc.lock() {
-                            state.scrub_to(total_ms, false, g.as_mut());
+                        if ui.button("▶|").on_hover_text("Jump to End").clicked() {
+                            if let Ok(mut g) = mpv_arc.lock() {
+                                state.scrub_to(total_ms, false, g.as_mut());
+                            }
                         }
-                    }
-                });
-            });
+                    });
+                },
+            );
         });
     });
 }
@@ -694,20 +818,37 @@ pub fn render_center_preview_card(
 pub fn render_right_inspector_card(ui: &mut egui::Ui, state: &mut LumaCutState) {
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        ui.label(RichText::new("Inspector").strong().color(CHALK_WHITE).size(13.0));
+        ui.label(
+            RichText::new("Inspector")
+                .strong()
+                .color(CHALK_WHITE)
+                .size(13.0),
+        );
         ui.add_space(6.0);
 
         ui.horizontal_wrapped(|ui| {
             if tab_chip(ui, "Clip", state.inspector_tab == InspectorTab::Clip) {
                 state.inspector_tab = InspectorTab::Clip;
             }
-            if tab_chip(ui, "Brand & Outro", state.inspector_tab == InspectorTab::BrandOutro) {
+            if tab_chip(
+                ui,
+                "Brand & Outro",
+                state.inspector_tab == InspectorTab::BrandOutro,
+            ) {
                 state.inspector_tab = InspectorTab::BrandOutro;
             }
-            if tab_chip(ui, "FX & Color", state.inspector_tab == InspectorTab::FxAndSfx) {
+            if tab_chip(
+                ui,
+                "FX & Color",
+                state.inspector_tab == InspectorTab::FxAndSfx,
+            ) {
                 state.inspector_tab = InspectorTab::FxAndSfx;
             }
-            if tab_chip(ui, "Audio Pro", state.inspector_tab == InspectorTab::AudioPro) {
+            if tab_chip(
+                ui,
+                "Audio Pro",
+                state.inspector_tab == InspectorTab::AudioPro,
+            ) {
                 state.inspector_tab = InspectorTab::AudioPro;
             }
             if tab_chip(ui, "AI Keys", state.inspector_tab == InspectorTab::LocalAi) {
@@ -739,7 +880,12 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .iter_mut()
                 .find(|c| c.id == id)
             {
-                ui.label(RichText::new(&clip.display_name).strong().color(ELECTRIC_LIME).size(12.5));
+                ui.label(
+                    RichText::new(&clip.display_name)
+                        .strong()
+                        .color(ELECTRIC_LIME)
+                        .size(12.5),
+                );
                 ui.label(
                     RichText::new(format!(
                         "Track V{} • {}×{} • Keyframes: {}",
@@ -755,8 +901,14 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
                 ui.add(egui::Slider::new(&mut clip.scale, 0.15..=2.5).text("Scale"));
                 ui.add(egui::Slider::new(&mut clip.rotation_deg, -180.0..=180.0).text("Rotation°"));
-                ui.add(egui::Slider::new(&mut clip.offset_x_norm, 0.0..=1.0).text("Pos X (0.5 = Center)"));
-                ui.add(egui::Slider::new(&mut clip.offset_y_norm, 0.0..=1.0).text("Pos Y (0.5 = Center)"));
+                ui.add(
+                    egui::Slider::new(&mut clip.offset_x_norm, 0.0..=1.0)
+                        .text("Pos X (0.5 = Center)"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut clip.offset_y_norm, 0.0..=1.0)
+                        .text("Pos Y (0.5 = Center)"),
+                );
                 ui.add(egui::Slider::new(&mut clip.opacity, 0.0..=1.0).text("Opacity"));
                 ui.add(egui::Slider::new(&mut clip.speed, 0.25..=4.0).text("Speed ×"));
 
@@ -788,8 +940,10 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(RichText::new("+ ◆ Add Keyframe").strong().color(ON_LIME))
-                            .fill(ELECTRIC_LIME),
+                        egui::Button::new(
+                            RichText::new("+ ◆ Add Keyframe").strong().color(ON_LIME),
+                        )
+                        .fill(ELECTRIC_LIME),
                     )
                     .clicked()
                 {
@@ -814,7 +968,11 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .iter_mut()
                 .find(|t| t.id == id)
             {
-                ui.label(RichText::new("Title Overlay").strong().color(TRACK_TITLE_EMERALD));
+                ui.label(
+                    RichText::new("Title Overlay")
+                        .strong()
+                        .color(TRACK_TITLE_EMERALD),
+                );
                 ui.text_edit_singleline(&mut ov.text);
                 ui.add(egui::Slider::new(&mut ov.font_size_px, 16.0..=96.0).text("Font Size"));
                 ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
@@ -836,7 +994,11 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .iter_mut()
                 .find(|x| x.id == id)
             {
-                ui.label(RichText::new(&a.display_name).strong().color(TRACK_AUDIO_ROSE));
+                ui.label(
+                    RichText::new(&a.display_name)
+                        .strong()
+                        .color(TRACK_AUDIO_ROSE),
+                );
                 ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).text("Volume"));
                 ui.checkbox(&mut a.is_muted, "Mute Track Clip");
             }
@@ -858,8 +1020,15 @@ fn render_clip_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
 }
 
 fn render_brand_outro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.label(RichText::new("Brand Watermark Overlay").strong().color(ELECTRIC_LIME));
-    ui.checkbox(&mut state.project.watermark.enabled, "Show Watermark on Preview & Export");
+    ui.label(
+        RichText::new("Brand Watermark Overlay")
+            .strong()
+            .color(ELECTRIC_LIME),
+    );
+    ui.checkbox(
+        &mut state.project.watermark.enabled,
+        "Show Watermark on Preview & Export",
+    );
     ui.horizontal(|ui| {
         ui.label("Text:");
         ui.text_edit_singleline(&mut state.project.watermark.text);
@@ -877,13 +1046,19 @@ fn render_brand_outro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
     ui.add_space(10.0);
     ui.separator();
     ui.add_space(6.0);
-    ui.label(RichText::new("Outro Templates (Drop at End)").strong().color(CHALK_WHITE));
+    ui.label(
+        RichText::new("Outro Templates (Drop at End)")
+            .strong()
+            .color(CHALK_WHITE),
+    );
     for tpl in OUTRO_TEMPLATES {
         if ui
             .add_sized(
                 [ui.available_width(), 28.0],
-                egui::Button::new(RichText::new(format!("+ Drop: {}", tpl.name)).color(CHALK_WHITE))
-                    .fill(OBSIDIAN_BG),
+                egui::Button::new(
+                    RichText::new(format!("+ Drop: {}", tpl.name)).color(CHALK_WHITE),
+                )
+                .fill(OBSIDIAN_BG),
             )
             .clicked()
         {
@@ -895,21 +1070,34 @@ fn render_brand_outro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
 fn render_fx_color_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
     if let Some(clip) = state.selected_video_clip_mut() {
-        ui.label(RichText::new("Live GPU Color Grading").strong().color(ELECTRIC_LIME));
+        ui.label(
+            RichText::new("Live GPU Color Grading")
+                .strong()
+                .color(ELECTRIC_LIME),
+        );
         ui.add(egui::Slider::new(&mut clip.brightness, -0.5..=0.5).text("Brightness"));
         ui.add(egui::Slider::new(&mut clip.contrast, 0.2..=2.2).text("Contrast"));
         ui.add(egui::Slider::new(&mut clip.saturation, 0.0..=2.2).text("Saturation"));
         ui.add_space(6.0);
-        ui.label(RichText::new("Chroma Key (Green Screen)").strong().color(TRACK_TITLE_EMERALD));
+        ui.label(
+            RichText::new("Chroma Key (Green Screen)")
+                .strong()
+                .color(TRACK_TITLE_EMERALD),
+        );
         ui.checkbox(&mut clip.chroma_key_enabled, "Enable Chroma Key on Export");
-        ui.add(egui::Slider::new(&mut clip.chroma_key_similarity, 0.05..=0.70).text("Key Tolerance"));
+        ui.add(
+            egui::Slider::new(&mut clip.chroma_key_similarity, 0.05..=0.70).text("Key Tolerance"),
+        );
         if ui.small_button("Reset Color").clicked() {
             clip.brightness = 0.0;
             clip.contrast = 1.0;
             clip.saturation = 1.0;
         }
     } else {
-        ui.label(RichText::new("Select a video clip to adjust color grading & chroma key.").color(SILVER_MUTED));
+        ui.label(
+            RichText::new("Select a video clip to adjust color grading & chroma key.")
+                .color(SILVER_MUTED),
+        );
     }
 }
 
@@ -920,25 +1108,45 @@ fn render_audio_pro_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
     );
     ui.add_space(6.0);
     if let Some(clip) = state.selected_video_clip_mut() {
-        ui.label(RichText::new("Clip Audio & Voice Cleanup").strong().color(TRACK_AUDIO_ROSE));
+        ui.label(
+            RichText::new("Clip Audio & Voice Cleanup")
+                .strong()
+                .color(TRACK_AUDIO_ROSE),
+        );
         ui.add(egui::Slider::new(&mut clip.volume, 0.0..=2.0).text("Clip Gain"));
         ui.checkbox(&mut clip.is_muted, "Mute Selected Clip");
-        ui.checkbox(&mut clip.voice_cleanup, "One-Switch Voice Denoise + Loudnorm");
+        ui.checkbox(
+            &mut clip.voice_cleanup,
+            "One-Switch Voice Denoise + Loudnorm",
+        );
     } else {
-        ui.label(RichText::new("Select a video clip for per-clip gain & voice cleanup.").color(SILVER_MUTED));
+        ui.label(
+            RichText::new("Select a video clip for per-clip gain & voice cleanup.")
+                .color(SILVER_MUTED),
+        );
     }
 }
 
 fn render_ai_keys_inspector(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    ui.label(RichText::new("Optional AI Provider Keys (TTS & Multilingual Captions)").strong().color(ELECTRIC_LIME));
-    ui.label(RichText::new("Stored locally on your PC. Core editing works 100% offline.").color(SILVER_MUTED).size(11.0));
+    ui.label(
+        RichText::new("Optional AI Provider Keys (TTS & Multilingual Captions)")
+            .strong()
+            .color(ELECTRIC_LIME),
+    );
+    ui.label(
+        RichText::new("Stored locally on your PC. Core editing works 100% offline.")
+            .color(SILVER_MUTED)
+            .size(11.0),
+    );
     ui.add_space(6.0);
     ui.label("Gemini API Key:");
     ui.add(egui::TextEdit::singleline(&mut state.settings.ai_config.gemini_api_key).password(true));
     ui.label("OpenAI API Key:");
     ui.add(egui::TextEdit::singleline(&mut state.settings.ai_config.openai_api_key).password(true));
     ui.label("ElevenLabs API Key:");
-    ui.add(egui::TextEdit::singleline(&mut state.settings.ai_config.elevenlabs_api_key).password(true));
+    ui.add(
+        egui::TextEdit::singleline(&mut state.settings.ai_config.elevenlabs_api_key).password(true),
+    );
     ui.add_space(6.0);
     ui.label("Auto-Caption Output Mode:");
     for mode in [
@@ -968,13 +1176,13 @@ pub fn render_welcome_hub_modal(ctx: &egui::Context, state: &mut LumaCutState) {
         .fixed_size(Vec2::new(560.0, 340.0))
         .show(ctx, |ui| {
             ui.label(
-                RichText::new("100% Local Native Rust Video Editor • GPU libmpv Engine")
+                RichText::new("100% Local Native Rust Video Editor • Direct3D 11 / Vulkan GPU")
                     .color(ELECTRIC_LIME)
                     .strong()
                     .size(14.0),
             );
             ui.label(
-                RichText::new("Zero-lag hardware-accelerated playback, multi-track layering, 50 transitions, 60 effects, keyframes with visual easing curves, and automatic 4K proxies.")
+                RichText::new("Zero-lag hardware-accelerated libmpv playback, multi-track layering, 50 transitions, 60 effects, keyframes with visual easing curves, and automatic 4K proxies.")
                     .color(SILVER_MUTED)
                     .size(11.5),
             );
@@ -984,8 +1192,12 @@ pub fn render_welcome_hub_modal(ctx: &egui::Context, state: &mut LumaCutState) {
                 for aspect in AspectRatio::ALL {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(format!("New {}", aspect.label())).color(ON_LIME).strong())
-                                .fill(ELECTRIC_LIME),
+                            egui::Button::new(
+                                RichText::new(format!("New {}", aspect.label()))
+                                    .color(ON_LIME)
+                                    .strong(),
+                            )
+                            .fill(ELECTRIC_LIME),
                         )
                         .clicked()
                     {
@@ -1061,7 +1273,16 @@ pub fn render_export_modal(ctx: &egui::Context, state: &mut LumaCutState, ffmpeg
                             .color(if selected { ON_LIME } else { CHALK_WHITE }),
                         )
                         .fill(if selected { ELECTRIC_LIME } else { OBSIDIAN_BG });
-                        if ui.add_sized([ui.available_width() - if p.is_custom { 34.0 } else { 0.0 }, 26.0], btn).clicked() {
+                        if ui
+                            .add_sized(
+                                [
+                                    ui.available_width() - if p.is_custom { 34.0 } else { 0.0 },
+                                    26.0,
+                                ],
+                                btn,
+                            )
+                            .clicked()
+                        {
                             state.selected_export_preset_id = p.id.clone();
                         }
                         if p.is_custom && ui.small_button("✕").clicked() {
@@ -1074,7 +1295,12 @@ pub fn render_export_modal(ctx: &egui::Context, state: &mut LumaCutState, ffmpeg
 
             ui.add_space(6.0);
             ui.separator();
-            ui.label(RichText::new("Save New Custom Preset").strong().color(CHALK_WHITE).size(12.0));
+            ui.label(
+                RichText::new("Save New Custom Preset")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(12.0),
+            );
             ui.horizontal(|ui| {
                 ui.text_edit_singleline(&mut state.new_preset_name);
                 ui.add(egui::DragValue::new(&mut state.new_preset_w).range(320..=7680).prefix("W:"));
@@ -1097,12 +1323,17 @@ pub fn render_export_modal(ctx: &egui::Context, state: &mut LumaCutState, ffmpeg
                 ExportUiStatus::Idle => {}
                 ExportUiStatus::Running { fraction, message } => {
                     ui.add(egui::ProgressBar::new(*fraction).text(message.as_str()));
-                    if ui.button(RichText::new("Cancel Export").color(ERROR_CRIMSON)).clicked() {
+                    if ui
+                        .button(RichText::new("Cancel Export").color(ERROR_CRIMSON))
+                        .clicked()
+                    {
                         ffmpeg.cancel_export();
                     }
                 }
                 ExportUiStatus::Done { output_path } => {
-                    ui.label(RichText::new(format!("✓ Saved: {output_path}")).color(ELECTRIC_LIME));
+                    ui.label(
+                        RichText::new(format!("✓ Saved: {output_path}")).color(ELECTRIC_LIME),
+                    );
                 }
                 ExportUiStatus::Error { message } => {
                     ui.label(RichText::new(message).color(ERROR_CRIMSON));
@@ -1141,22 +1372,47 @@ pub fn render_export_modal(ctx: &egui::Context, state: &mut LumaCutState, ffmpeg
     state.show_export_modal = open;
 }
 
-pub fn render_settings_modal(ctx: &egui::Context, state: &mut LumaCutState) {
+pub fn render_settings_modal(
+    ctx: &egui::Context,
+    state: &mut LumaCutState,
+    mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
+) {
     if !state.show_settings_modal {
         return;
     }
     let mut open = state.show_settings_modal;
-    egui::Window::new("LumaCut Studio — Performance & Engine Settings")
+    egui::Window::new("LumaCut Studio — Windows GPU & Performance Settings")
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(430.0, 240.0))
+        .fixed_size(Vec2::new(470.0, 290.0))
         .show(ctx, |ui| {
-            ui.checkbox(
-                &mut state.settings.hw_decode_enabled,
-                "GPU Hardware Video Decoding (libmpv D3D11/OpenGL)",
+            ui.label(
+                RichText::new("Windows Hardware Video Decoding (libmpv)")
+                    .strong()
+                    .color(ELECTRIC_LIME),
             );
+            ui.add_space(4.0);
+            for profile in HwAccelProfile::ALL {
+                let active = state.settings.hw_accel_profile == profile;
+                if tab_chip(ui, profile.label(), active) {
+                    state.settings.hw_accel_profile = profile;
+                    if let Ok(mut guard) = mpv_arc.lock() {
+                        if let Some(ref mut player) = *guard {
+                            player.set_hw_accel_profile(profile);
+                        }
+                    }
+                    state.persist_settings();
+                    state.status_banner = format!("GPU decode switched to {}", profile.label());
+                }
+                ui.add_space(3.0);
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
+
             ui.checkbox(
                 &mut state.settings.hw_encode_enabled,
                 "GPU Hardware Export Encoding (NVENC / AMF / QSV)",
