@@ -40,10 +40,22 @@ impl ActiveWorkspace {
             ActiveWorkspace::Media => "Media",
             ActiveWorkspace::Cut => "Cut",
             ActiveWorkspace::Edit => "Edit",
-            ActiveWorkspace::Vfx => "VFX",
+            ActiveWorkspace::Vfx => "Fusion",
             ActiveWorkspace::Color => "Color",
-            ActiveWorkspace::Audio => "Audio",
+            ActiveWorkspace::Audio => "Fairlight",
             ActiveWorkspace::Deliver => "Deliver",
+        }
+    }
+
+    pub fn shortcut_hint(self) -> &'static str {
+        match self {
+            ActiveWorkspace::Media => "Alt+1 / Shift+2",
+            ActiveWorkspace::Cut => "Alt+2 / Shift+3",
+            ActiveWorkspace::Edit => "Alt+3 / Shift+4",
+            ActiveWorkspace::Vfx => "Alt+4 / Shift+5",
+            ActiveWorkspace::Color => "Alt+5 / Shift+6",
+            ActiveWorkspace::Audio => "Alt+6 / Shift+7",
+            ActiveWorkspace::Deliver => "Alt+7 / Shift+8",
         }
     }
 

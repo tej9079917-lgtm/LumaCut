@@ -109,7 +109,7 @@ fn render_vfx_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
             canvas_rect,
             CornerRadius::same(4),
             Color32::from_rgb(0x10, 0x11, 0x15),
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
@@ -119,7 +119,7 @@ fn render_vfx_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
         while gx < canvas_rect.right() {
             painter.line_segment(
                 [Pos2::new(gx, canvas_rect.top()), Pos2::new(gx, canvas_rect.bottom())],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x2E, 0x36, 55)),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x2A, 0x2E, 0x36, 55)),
             );
             gx += step;
         }
@@ -127,7 +127,7 @@ fn render_vfx_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
         while gy < canvas_rect.bottom() {
             painter.line_segment(
                 [Pos2::new(canvas_rect.left(), gy), Pos2::new(canvas_rect.right(), gy)],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2A, 0x2E, 0x36, 55)),
+                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x2A, 0x2E, 0x36, 55)),
             );
             gy += step;
         }
@@ -163,9 +163,9 @@ fn render_vfx_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     Pos2::new(mid_x, p1.y),
                     p1,
                 ];
-                painter.line_segment([pts[0], pts[1]], Stroke::new(2.0, TRACK_VFX_VIOLET));
-                painter.line_segment([pts[1], pts[2]], Stroke::new(2.0, TRACK_VFX_VIOLET));
-                painter.line_segment([pts[2], pts[3]], Stroke::new(2.0, TRACK_VFX_VIOLET));
+                painter.line_segment([pts[0], pts[1]], Stroke::new(2.0_f32, TRACK_VFX_VIOLET));
+                painter.line_segment([pts[1], pts[2]], Stroke::new(2.0_f32, TRACK_VFX_VIOLET));
+                painter.line_segment([pts[2], pts[3]], Stroke::new(2.0_f32, TRACK_VFX_VIOLET));
             }
         }
 
@@ -196,7 +196,7 @@ fn render_vfx_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 rect,
                 CornerRadius::same(5),
                 if node.enabled { ELEVATED_CTRL } else { GRAPHITE_CANVAS },
-                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { ELECTRIC_LIME } else { accent }),
+                Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, if selected { ELECTRIC_LIME } else { accent }),
                 StrokeKind::Inside,
             );
             painter.rect_filled(
@@ -389,7 +389,7 @@ pub fn render_color_workspace(
         .frame(
             egui::Frame::new()
                 .fill(PANEL_SURFACE)
-                .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
                 .inner_margin(egui::Margin::symmetric(8, 5)),
         )
         .show(ctx, |ui| {
@@ -658,7 +658,7 @@ fn render_color_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
             rect,
             CornerRadius::same(4),
             Color32::from_rgb(0x10, 0x11, 0x14),
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
@@ -679,7 +679,7 @@ fn render_color_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
             let nr = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(node_w, node_h));
             let in_pt = Pos2::new(nr.left(), nr.center().y);
             let out_pt = Pos2::new(nr.right(), nr.center().y);
-            p.line_segment([prev_out, in_pt], Stroke::new(1.8, SILVER_MUTED));
+            p.line_segment([prev_out, in_pt], Stroke::new(1.8_f32, SILVER_MUTED));
             prev_out = out_pt;
 
             let resp = ui.interact(
@@ -696,7 +696,7 @@ fn render_color_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 CornerRadius::same(4),
                 if node.enabled { ELEVATED_CTRL } else { GRAPHITE_CANVAS },
                 Stroke::new(
-                    if is_sel { 2.0 } else { 1.0 },
+                    if is_sel { 2.0_f32 } else { 1.0_f32 },
                     if is_sel { PRO_CRIMSON } else { BORDER_HAIRLINE },
                 ),
                 StrokeKind::Inside,
@@ -716,7 +716,7 @@ fn render_color_node_graph_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 if node.enabled { SILVER_MUTED } else { PRO_CRIMSON },
             );
         }
-        p.line_segment([prev_out, dst_pt], Stroke::new(1.8, SILVER_MUTED));
+        p.line_segment([prev_out, dst_pt], Stroke::new(1.8_f32, SILVER_MUTED));
 
         ui.add_space(4.0);
         ui.horizontal(|ui| {
@@ -774,7 +774,7 @@ fn render_color_clip_filmstrip(
                     )
                     .fill(if sel { ELEVATED_CTRL } else { GRAPHITE_CANVAS })
                     .stroke(Stroke::new(
-                        if sel { 1.6 } else { 1.0 },
+                        if sel { 1.6_f32 } else { 1.0_f32 },
                         if sel { PRO_CRIMSON } else { BORDER_HAIRLINE },
                     ))
                     .corner_radius(CornerRadius::same(4));
@@ -834,7 +834,8 @@ fn render_color_bottom_deck(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         .nodes
                         .push(ColorNode::new_corrector(0, "01 Primary"));
                 }
-                let node = &mut clip.color_graph.nodes[node_idx.min(clip.color_graph.nodes.len() - 1)];
+                let clamped_idx = node_idx.min(clip.color_graph.nodes.len() - 1);
+                let node = &mut clip.color_graph.nodes[clamped_idx];
 
                 egui::ScrollArea::vertical()
                     .id_salt("color_tools_scroll")
@@ -931,7 +932,7 @@ fn render_color_wheel_widget(ui: &mut egui::Ui, label: &str, rgb: &mut [f32; 3])
             center,
             rad,
             Color32::from_rgb(0x14, 0x16, 0x1B),
-            Stroke::new(1.5, BORDER_HAIRLINE),
+            Stroke::new(1.5_f32, BORDER_HAIRLINE),
         );
         // Subtle RGB color ring dots around perimeter
         for deg in (0..360).step_by(15) {
@@ -943,11 +944,11 @@ fn render_color_wheel_widget(ui: &mut egui::Ui, label: &str, rgb: &mut [f32; 3])
         // Crosshairs
         painter.line_segment(
             [Pos2::new(center.x - rad, center.y), Pos2::new(center.x + rad, center.y)],
-            Stroke::new(0.8, Color32::from_rgba_unmultiplied(0x5E, 0x65, 0x73, 90)),
+            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(0x5E, 0x65, 0x73, 90)),
         );
         painter.line_segment(
             [Pos2::new(center.x, center.y - rad), Pos2::new(center.x, center.y + rad)],
-            Stroke::new(0.8, Color32::from_rgba_unmultiplied(0x5E, 0x65, 0x73, 90)),
+            Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(0x5E, 0x65, 0x73, 90)),
         );
 
         if resp.dragged() || resp.clicked() {
@@ -967,7 +968,7 @@ fn render_color_wheel_widget(ui: &mut egui::Ui, label: &str, rgb: &mut [f32; 3])
             Pos2::new(dot_x, dot_y),
             5.0,
             ELECTRIC_LIME,
-            Stroke::new(1.5, Color32::BLACK),
+            Stroke::new(1.5_f32, Color32::BLACK),
         );
         ui.label(
             RichText::new(format!("R{:+.2} G{:+.2} B{:+.2}", rgb[0], rgb[1], rgb[2]))
@@ -986,19 +987,19 @@ fn render_interactive_curve_editor(ui: &mut egui::Ui, node: &mut ColorNode) {
             rect,
             CornerRadius::same(4),
             Color32::from_rgb(0x10, 0x11, 0x14),
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
         // 4x4 grid + diagonal reference
         for i in 1..4 {
             let fx = rect.left() + rect.width() * (i as f32 / 4.0);
             let fy = rect.top() + rect.height() * (i as f32 / 4.0);
-            p.line_segment([Pos2::new(fx, rect.top()), Pos2::new(fx, rect.bottom())], Stroke::new(0.7, BORDER_HAIRLINE));
-            p.line_segment([Pos2::new(rect.left(), fy), Pos2::new(rect.right(), fy)], Stroke::new(0.7, BORDER_HAIRLINE));
+            p.line_segment([Pos2::new(fx, rect.top()), Pos2::new(fx, rect.bottom())], Stroke::new(0.7_f32, BORDER_HAIRLINE));
+            p.line_segment([Pos2::new(rect.left(), fy), Pos2::new(rect.right(), fy)], Stroke::new(0.7_f32, BORDER_HAIRLINE));
         }
         p.line_segment(
             [Pos2::new(rect.left(), rect.bottom()), Pos2::new(rect.right(), rect.top())],
-            Stroke::new(1.0, SLATE_DIM),
+            Stroke::new(1.0_f32, SLATE_DIM),
         );
 
         let pts: Vec<Pos2> = (0..5)
@@ -1009,10 +1010,10 @@ fn render_interactive_curve_editor(ui: &mut egui::Ui, node: &mut ColorNode) {
             })
             .collect();
         for w in pts.windows(2) {
-            p.line_segment([w[0], w[1]], Stroke::new(2.0, ELECTRIC_LIME));
+            p.line_segment([w[0], w[1]], Stroke::new(2.0_f32, ELECTRIC_LIME));
         }
         for pt in &pts {
-            p.circle(*pt, 4.5, CHALK_WHITE, Stroke::new(1.5, PRO_CRIMSON));
+            p.circle(*pt, 4.5, CHALK_WHITE, Stroke::new(1.5_f32, PRO_CRIMSON));
         }
 
         if resp.dragged() || resp.clicked() {
@@ -1104,7 +1105,7 @@ fn draw_gradient_bar(ui: &mut egui::Ui, title: &str, rainbow: bool) {
             col,
         );
     }
-    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, BORDER_HAIRLINE), StrokeKind::Inside);
+    p.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0_f32, BORDER_HAIRLINE), StrokeKind::Inside);
 }
 
 /// Live Video Scopes Panel (RGB Parade, Waveform, Vectorscope, Histogram) reflecting live ColorNode grading.
@@ -1139,14 +1140,14 @@ fn render_live_video_scopes(ui: &mut egui::Ui, state: &mut LumaCutState) {
             rect,
             CornerRadius::same(4),
             Color32::from_rgb(0x0B, 0x0C, 0x0F),
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
         // IRE graticule lines (0, 25, 50, 75, 100)
         for i in 1..4 {
             let y = rect.top() + rect.height() * (i as f32 / 4.0);
-            p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(0.8, Color32::from_rgba_unmultiplied(0x3B, 0x41, 0x4E, 100)));
+            p.line_segment([Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)], Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(0x3B, 0x41, 0x4E, 100)));
         }
 
         let phase = (state.playhead_ms as f32) * 0.002;
@@ -1177,7 +1178,7 @@ fn render_live_video_scopes(ui: &mut egui::Ui, state: &mut LumaCutState) {
                                 Pos2::new(x, rect.bottom() - lo * rect.height()),
                                 Pos2::new(x, rect.bottom() - hi * rect.height()),
                             ],
-                            Stroke::new(2.0, col),
+                            Stroke::new(2.0_f32, col),
                         );
                     }
                 }
@@ -1197,20 +1198,20 @@ fn render_live_video_scopes(ui: &mut egui::Ui, state: &mut LumaCutState) {
                             Pos2::new(x, rect.bottom() - lo * rect.height()),
                             Pos2::new(x, rect.bottom() - hi * rect.height()),
                         ],
-                        Stroke::new(1.8, Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 175)),
+                        Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 175)),
                     );
                 }
             }
             ScopeKind::Vectorscope => {
                 let c = rect.center();
                 let rad = rect.height().min(rect.width()) * 0.43;
-                p.circle_stroke(c, rad, Stroke::new(1.0, BORDER_HAIRLINE));
-                p.circle_stroke(c, rad * 0.5, Stroke::new(0.8, Color32::from_rgba_unmultiplied(0x3B, 0x41, 0x4E, 100)));
+                p.circle_stroke(c, rad, Stroke::new(1.0_f32, BORDER_HAIRLINE));
+                p.circle_stroke(c, rad * 0.5, Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(0x3B, 0x41, 0x4E, 100)));
                 // Skin-tone line
                 let skin_a = (-123.0_f32).to_radians();
                 p.line_segment(
                     [c, Pos2::new(c.x + skin_a.cos() * rad, c.y + skin_a.sin() * rad)],
-                    Stroke::new(1.0, TRACK_TITLE_AMBER),
+                    Stroke::new(1.0_f32, TRACK_TITLE_AMBER),
                 );
                 let sat = node.saturation.clamp(0.0, 2.2) * 0.45;
                 for i in 0..36 {

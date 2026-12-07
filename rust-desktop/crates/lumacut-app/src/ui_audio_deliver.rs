@@ -160,7 +160,7 @@ fn render_peak_meter_bridge(ui: &mut egui::Ui, state: &LumaCutState) {
             rect,
             CornerRadius::same(4),
             Color32::from_rgb(0x0F, 0x10, 0x13),
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
@@ -371,7 +371,7 @@ fn render_fairlight_mixer_and_dsp(ui: &mut egui::Ui, state: &mut LumaCutState) {
                             egui::Frame::new()
                                 .fill(if is_sel { ELEVATED_CTRL } else { GRAPHITE_CANVAS })
                                 .stroke(Stroke::new(
-                                    if is_sel { 1.5 } else { 1.0 },
+                                    if is_sel { 1.5_f32 } else { 1.0_f32 },
                                     if is_sel { ELECTRIC_LIME } else { BORDER_HAIRLINE },
                                 ))
                                 .corner_radius(CornerRadius::same(4))
@@ -482,7 +482,7 @@ fn render_fairlight_mixer_and_dsp(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     // Master Bus 1 Strip
                     egui::Frame::new()
                         .fill(GRAPHITE_CANVAS)
-                        .stroke(Stroke::new(1.2, ELECTRIC_LIME))
+                        .stroke(Stroke::new(1.2_f32, ELECTRIC_LIME))
                         .corner_radius(CornerRadius::same(4))
                         .inner_margin(egui::Margin::same(5))
                         .show(ui, |ui| {

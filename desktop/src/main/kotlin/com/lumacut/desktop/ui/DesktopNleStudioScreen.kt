@@ -136,103 +136,28 @@ fun DesktopNleStudioScreen(
                     onExport = onPickExportDestination
                 )
 
-                // 2. Modular 4-Card Workspace Body with 8dp outer gutters
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
-                ) {
-                    val panels = state.panelVisibility
-                    val showUpperRow = panels.library || panels.preview || panels.inspector
+                // 2. State-Managed 7-Workspace View Switcher (preserves live engine & playback across switches)
+                DesktopWorkspaceViewSwitcher(
+                    state = state,
+                    controller = controller,
+                    onPickVideoFiles = onPickVideoFiles,
+                    onPickAudioFiles = onPickAudioFiles,
+                    onPickLogoFile = onPickLogoFile,
+                    onPickExportDestination = onPickExportDestination,
+                    onRevealInExplorer = onRevealInExplorer,
+                    onCopyToClipboard = onCopyToClipboard,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                )
 
-                    if (showUpperRow) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(if (panels.timeline) upperWorkspaceWeight else 1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            // Card 1: Media & Assets Library
-                            if (panels.library) {
-                                DesktopMediaLibraryCard(
-                                    state = state,
-                                    controller = controller,
-                                    onPickVideoFiles = onPickVideoFiles,
-                                    onPickAudioFiles = onPickAudioFiles,
-                                    modifier = Modifier
-                                        .weight(0.26f)
-                                        .fillMaxHeight()
-                                )
-                            }
-
-                            // Card 2: Preview Monitor Card
-                            if (panels.preview) {
-                                DesktopPreviewCard(
-                                    state = state,
-                                    controller = controller,
-                                    onPickVideoFiles = onPickVideoFiles,
-                                    modifier = Modifier
-                                        .weight(0.47f)
-                                        .fillMaxHeight()
-                                )
-                            }
-
-                            // Card 3: DETAILS / Docked Inspector Card
-                            if (panels.inspector) {
-                                DesktopDetailsOrInspectorCard(
-                                    state = state,
-                                    controller = controller,
-                                    onPickAudioFiles = onPickAudioFiles,
-                                    onPickLogoFile = onPickLogoFile,
-                                    onPickExportDestination = onPickExportDestination,
-                                    onRevealInExplorer = onRevealInExplorer,
-                                    onCopyToClipboard = onCopyToClipboard,
-                                    modifier = Modifier
-                                        .weight(0.27f)
-                                        .fillMaxHeight()
-                                )
-                            }
-                        }
-                    }
-
-                    // Interactive Split Handle between Upper 3 Cards and Lower Timeline 1 Card
-                    if (showUpperRow && panels.timeline) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .pointerInput(Unit) {
-                                    detectVerticalDragGestures { change, dragAmount ->
-                                        change.consume()
-                                        upperWorkspaceWeight = (upperWorkspaceWeight + dragAmount / 840f).coerceIn(0.32f, 0.74f)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(46.dp)
-                                    .height(3.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(BorderHairline)
-                            )
-                        }
-                    }
-
-                    // Card 4: Full-Width Timeline 1 Card (+ Docked Right Stereo dB Meter)
-                    if (panels.timeline) {
-                        DesktopTimelineCard(
-                            state = state,
-                            controller = controller,
-                            onPickVideoFiles = onPickVideoFiles,
-                            onPickAudioFiles = onPickAudioFiles,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(if (showUpperRow) (1f - upperWorkspaceWeight) else 1f)
-                        )
-                    }
-                }
+                // 3. Persistent 7-Workspace Bottom Switcher Dock (Media | Cut | Edit | Fusion | Color | Fairlight | Deliver)
+                DesktopWorkspaceSwitcherBar(
+                    activeWorkspace = state.activeWorkspace,
+                    engineSessionId = state.engineSessionId,
+                    isPlaying = state.isPlaying,
+                    onSelectWorkspace = { page -> controller.switchWorkspace(page) },
+                    onOpenWelcomeHub = { controller.returnToWelcomeHub() },
+                    onOpenSettings = { controller.openSettings(DesktopSettingsSection.GENERAL) }
+                )
             }
         }
 
@@ -487,7 +412,7 @@ private fun DesktopMenuTopBar(
 }
 
 @Composable
-private fun DesktopPreviewCard(
+internal fun DesktopPreviewCard(
     state: DesktopEditorUiState,
     controller: DesktopEditorController,
     onPickVideoFiles: () -> Unit,
@@ -882,7 +807,7 @@ private fun DesktopPreviewCard(
 }
 
 @Composable
-private fun DesktopDetailsOrInspectorCard(
+internal fun DesktopDetailsOrInspectorCard(
     state: DesktopEditorUiState,
     controller: DesktopEditorController,
     onPickAudioFiles: () -> Unit,

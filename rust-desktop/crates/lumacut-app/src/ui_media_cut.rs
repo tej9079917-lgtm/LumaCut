@@ -386,7 +386,7 @@ pub fn render_media_workspace(
                                 };
                                 egui::Frame::new()
                                     .fill(GRAPHITE_CANVAS)
-                                    .stroke(Stroke::new(if is_sel { 1.6 } else { 1.0 }, frame_stroke))
+                                    .stroke(Stroke::new(if is_sel { 1.6_f32 } else { 1.0_f32 }, frame_stroke))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(egui::Margin::same(8))
                                     .show(ui, |ui| {
@@ -410,14 +410,15 @@ pub fn render_media_workspace(
                                                 TRACK_VIDEO_FILL
                                             },
                                         );
+                                        let thumb_label = if asset.kind == MediaKind::Audio {
+                                            "♫ AUDIO WAVE".to_string()
+                                        } else {
+                                            format!("{}×{}", asset.width, asset.height)
+                                        };
                                         p.text(
                                             thumb_rect.center(),
                                             Align2::CENTER_CENTER,
-                                            if asset.kind == MediaKind::Audio {
-                                                "♫ AUDIO WAVE"
-                                            } else {
-                                                &format!("{}×{}", asset.width, asset.height)
-                                            },
+                                            thumb_label,
                                             FontId::monospace(10.5),
                                             kind_col,
                                         );
@@ -558,7 +559,7 @@ pub fn render_cut_workspace(
                     + (state.playhead_ms.min(total_ms) as f32 / total_ms as f32) * rect.width();
                 p.line_segment(
                     [Pos2::new(ph_x, rect.top()), Pos2::new(ph_x, rect.bottom())],
-                    Stroke::new(2.0, PRO_CRIMSON),
+                    Stroke::new(2.0_f32, PRO_CRIMSON),
                 );
 
                 if (resp.clicked() || resp.dragged()) && resp.interact_pointer_pos().is_some() {
@@ -686,7 +687,7 @@ fn bin_row(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     )
     .fill(if active { ELEVATED_CTRL } else { Color32::TRANSPARENT })
     .stroke(Stroke::new(
-        1.0,
+        1.0_f32,
         if active { PRO_CRIMSON } else { Color32::TRANSPARENT },
     ));
     ui.add_sized([ui.available_width(), 24.0], btn).clicked()

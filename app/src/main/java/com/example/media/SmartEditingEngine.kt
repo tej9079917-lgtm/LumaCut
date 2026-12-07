@@ -356,4 +356,52 @@ object SmartEditingEngine {
         val safe = amplitude.coerceAtLeast(1e-4f)
         return (20.0 * log10(safe.toDouble())).toFloat().coerceIn(-80f, 0f)
     }
+
+    /**
+     * Runs the shared FFmpeg-kit [com.lumacut.shared.media.LocalMediaAnalysisEngine] on an Android
+     * media URI to extract codec metadata, scene cuts, audio waveform peaks, and silence intervals.
+     */
+    suspend fun analyzeLocalMediaWithFfmpegKit(
+        context: Context,
+        mediaUri: Uri,
+        sceneThreshold: Float = 0.32f,
+        waveformBuckets: Int = 160
+    ): com.lumacut.shared.media.LocalMediaAnalysisReport = withContext(Dispatchers.IO) {
+        val engine = AndroidLocalMediaAnalysisService.getEngine(context)
+        val path = AndroidLocalMediaAnalysisService.resolveReadablePath(context, mediaUri)
+        engine.analyzeMedia(
+            mediaPath = path,
+            sceneThreshold = sceneThreshold,
+            waveformBuckets = waveformBuckets
+        )
+    }
+
+    /**
+     * Converts detected FFmpeg-kit scene cuts into timeline chapter markers for automated editing.
+     */
+    fun sceneCutsToChapterMarkers(
+        report: com.lumacut.shared.media.LocalMediaAnalysisReport,
+        clipOffsetMs: Long = 0L
+    ): List<TimelineChapterMarker> {
+        return report.scenes.mapIndexed { idx, cut ->
+            TimelineChapterMarker(
+                id = UUID.randomUUID().toString(),
+                timeMs = (clipOffsetMs + cut.timestampMs).coerceAtLeast(0L),
+                title = "Scene ${idx + 1}"
+            )
+        }
+    }
+
+    /**
+     * Converts FFmpeg-kit silence ranges directly into a jump-cut plan for [clip].
+     */
+    fun planJumpCutsFromAnalysis(
+        clip: MainClip,
+        report: com.lumacut.shared.media.LocalMediaAnalysisReport
+    ): List<MainClip> {
+        val silences = report.waveform.silenceRanges.map {
+            SilenceRangeMs(startMs = it.startMs, endMs = it.endMs)
+        }
+        return planJumpCutClips(clip, silences)
+    }
 }

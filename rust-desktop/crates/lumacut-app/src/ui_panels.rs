@@ -26,7 +26,7 @@ pub fn render_top_header(
 ) {
     egui::Frame::new()
         .fill(GRAPHITE_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .inner_margin(egui::Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -187,7 +187,7 @@ pub fn render_top_header(
 pub fn render_bottom_workspace_dock(ui: &mut egui::Ui, state: &mut LumaCutState) {
     egui::Frame::new()
         .fill(Color32::from_rgb(0x11, 0x12, 0x15))
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .inner_margin(egui::Margin::symmetric(12, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -202,14 +202,14 @@ pub fn render_bottom_workspace_dock(ui: &mut egui::Ui, state: &mut LumaCutState)
 
                 // Right Home & Settings docked icons
                 let avail_w = ui.available_width();
-                let dock_w = 540.0_f32.min((avail_w - 110.0).max(260.0));
+                let dock_w = 590.0_f32.min((avail_w - 110.0).max(280.0));
                 let left_pad = ((avail_w - dock_w - 90.0) * 0.5).max(8.0);
                 ui.add_space(left_pad);
 
                 for ws in ActiveWorkspace::ALL {
                     let active = state.active_workspace == ws;
                     let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(72.0, 26.0), egui::Sense::click());
+                        ui.allocate_exact_size(Vec2::new(82.0, 26.0), egui::Sense::click());
                     let painter = ui.painter_at(rect);
                     if active {
                         painter.rect_filled(
@@ -222,7 +222,7 @@ pub fn render_bottom_workspace_dock(ui: &mut egui::Ui, state: &mut LumaCutState)
                                 Pos2::new(rect.left() + 6.0, rect.bottom() - 1.5),
                                 Pos2::new(rect.right() - 6.0, rect.bottom() - 1.5),
                             ],
-                            Stroke::new(2.5, PRO_CRIMSON),
+                            Stroke::new(2.5_f32, PRO_CRIMSON),
                         );
                     } else if resp.hovered() {
                         painter.rect_filled(rect, CornerRadius::same(4), ELEVATED_CTRL);
@@ -234,7 +234,10 @@ pub fn render_bottom_workspace_dock(ui: &mut egui::Ui, state: &mut LumaCutState)
                         FontId::proportional(11.5),
                         if active { CHALK_WHITE } else { SILVER_MUTED },
                     );
-                    if resp.clicked() {
+                    if resp
+                        .on_hover_text(format!("{} Workspace ({})", ws.label(), ws.shortcut_hint()))
+                        .clicked()
+                    {
                         state.active_workspace = ws;
                         state.show_welcome_hub = false;
                     }
@@ -324,7 +327,7 @@ pub fn render_center_preview_card(
             outer_rect,
             CornerRadius::same(4),
             Color32::BLACK,
-            Stroke::new(1.0, BORDER_HAIRLINE),
+            Stroke::new(1.0_f32, BORDER_HAIRLINE),
             StrokeKind::Inside,
         );
 
@@ -342,7 +345,7 @@ pub fn render_center_preview_card(
         painter.rect_stroke(
             canvas_rect,
             CornerRadius::same(2),
-            Stroke::new(1.0, Color32::from_rgb(0x2A, 0x2E, 0x36)),
+            Stroke::new(1.0_f32, Color32::from_rgb(0x2A, 0x2E, 0x36)),
             StrokeKind::Inside,
         );
 
@@ -657,7 +660,7 @@ pub fn render_project_manager_modal(ctx: &egui::Context, state: &mut LumaCutStat
                         } else {
                             PANEL_SURFACE
                         },
-                        Stroke::new(if aspect == AspectRatio::Landscape16x9 { 1.6 } else { 1.0 }, border),
+                        Stroke::new(if aspect == AspectRatio::Landscape16x9 { 1.6_f32 } else { 1.0_f32 }, border),
                         StrokeKind::Inside,
                     );
                     p.text(
@@ -830,7 +833,7 @@ pub fn render_ai_assistant_drawer(
                     };
                     egui::Frame::new()
                         .fill(bg)
-                        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
                         .corner_radius(CornerRadius::same(6))
                         .inner_margin(egui::Margin::same(7))
                         .show(ui, |ui| {
@@ -999,7 +1002,7 @@ pub fn render_settings_modal(
 pub fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) -> egui::Response {
     egui::Frame::new()
         .fill(bg)
-        .stroke(Stroke::new(1.0, fg.linear_multiply(0.45)))
+        .stroke(Stroke::new(1.0_f32, fg.linear_multiply(0.45)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(7, 2))
         .show(ui, |ui| {

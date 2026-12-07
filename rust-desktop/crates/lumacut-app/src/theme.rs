@@ -57,33 +57,33 @@ pub fn apply_lumacut_theme(ctx: &egui::Context) {
     visuals.window_fill = PANEL_SURFACE;
     visuals.faint_bg_color = ELEVATED_CTRL;
     visuals.extreme_bg_color = Color32::from_rgb(0x0E, 0x0F, 0x12);
-    visuals.window_stroke = Stroke::new(1.0, BORDER_HAIRLINE);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
     visuals.window_corner_radius = CornerRadius::same(6);
     visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0xC8, 0xFF, 0x00, 42);
-    visuals.selection.stroke = Stroke::new(1.0, ELECTRIC_LIME);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ELECTRIC_LIME);
 
     visuals.widgets.noninteractive.bg_fill = PANEL_SURFACE;
     visuals.widgets.noninteractive.weak_bg_fill = PANEL_SURFACE;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER_HAIRLINE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, CHALK_WHITE);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, CHALK_WHITE);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(4);
 
     visuals.widgets.inactive.bg_fill = ELEVATED_CTRL;
     visuals.widgets.inactive.weak_bg_fill = ELEVATED_CTRL;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_HAIRLINE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, CHALK_WHITE);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, CHALK_WHITE);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
 
     visuals.widgets.hovered.bg_fill = HOVER_CTRL;
     visuals.widgets.hovered.weak_bg_fill = HOVER_CTRL;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4E, 0x55, 0x64));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, CHALK_WHITE);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x4E, 0x55, 0x64));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, CHALK_WHITE);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(4);
 
     visuals.widgets.active.bg_fill = ELECTRIC_LIME;
     visuals.widgets.active.weak_bg_fill = ELECTRIC_LIME;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ELECTRIC_LIME);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5, ON_LIME);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ELECTRIC_LIME);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, ON_LIME);
     visuals.widgets.active.corner_radius = CornerRadius::same(4);
 
     ctx.set_visuals(visuals);
@@ -92,7 +92,7 @@ pub fn apply_lumacut_theme(ctx: &egui::Context) {
 pub fn studio_card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(PANEL_SURFACE)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(5))
         .inner_margin(Margin::same(8))
 }
@@ -100,7 +100,7 @@ pub fn studio_card_frame() -> egui::Frame {
 pub fn inset_panel_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(GRAPHITE_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::same(6))
 }

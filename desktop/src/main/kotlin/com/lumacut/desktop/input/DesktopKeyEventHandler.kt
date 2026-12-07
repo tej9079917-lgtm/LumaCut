@@ -40,7 +40,14 @@ enum class DesktopShortcutAction {
     REDO,
     SAVE_PROJECT,
     OPEN_PROJECT,
-    TOGGLE_CHEATSHEET
+    TOGGLE_CHEATSHEET,
+    SWITCH_WORKSPACE_MEDIA,
+    SWITCH_WORKSPACE_CUT,
+    SWITCH_WORKSPACE_EDIT,
+    SWITCH_WORKSPACE_FUSION,
+    SWITCH_WORKSPACE_COLOR,
+    SWITCH_WORKSPACE_FAIRLIGHT,
+    SWITCH_WORKSPACE_DELIVER
 }
 
 data class ShortcutSpec(
@@ -101,8 +108,35 @@ class DesktopKeyEventHandler(
 
             if (combo.key == Key.F1) return DesktopShortcutAction.TOGGLE_CHEATSHEET
 
+            // Workspace switcher shortcuts (Alt+1..7 works globally; Shift+2..8 matches pro NLE page keys)
+            if (combo.alt && !combo.ctrlOrMeta) {
+                return when (combo.key) {
+                    Key.One -> DesktopShortcutAction.SWITCH_WORKSPACE_MEDIA
+                    Key.Two -> DesktopShortcutAction.SWITCH_WORKSPACE_CUT
+                    Key.Three -> DesktopShortcutAction.SWITCH_WORKSPACE_EDIT
+                    Key.Four -> DesktopShortcutAction.SWITCH_WORKSPACE_FUSION
+                    Key.Five -> DesktopShortcutAction.SWITCH_WORKSPACE_COLOR
+                    Key.Six -> DesktopShortcutAction.SWITCH_WORKSPACE_FAIRLIGHT
+                    Key.Seven -> DesktopShortcutAction.SWITCH_WORKSPACE_DELIVER
+                    else -> null
+                }
+            }
+
             // Never hijack bare keys while the user is typing in a text input field
-            if (isTextInputFocused || combo.alt) return null
+            if (isTextInputFocused) return null
+
+            if (combo.shift && !combo.ctrlOrMeta) {
+                when (combo.key) {
+                    Key.Two -> return DesktopShortcutAction.SWITCH_WORKSPACE_MEDIA
+                    Key.Three -> return DesktopShortcutAction.SWITCH_WORKSPACE_CUT
+                    Key.Four -> return DesktopShortcutAction.SWITCH_WORKSPACE_EDIT
+                    Key.Five -> return DesktopShortcutAction.SWITCH_WORKSPACE_FUSION
+                    Key.Six -> return DesktopShortcutAction.SWITCH_WORKSPACE_COLOR
+                    Key.Seven -> return DesktopShortcutAction.SWITCH_WORKSPACE_FAIRLIGHT
+                    Key.Eight -> return DesktopShortcutAction.SWITCH_WORKSPACE_DELIVER
+                    else -> Unit
+                }
+            }
 
             return when {
                 combo.key == Key.Spacebar -> DesktopShortcutAction.TOGGLE_PLAY_PAUSE
@@ -156,6 +190,7 @@ class DesktopKeyEventHandler(
 
             ShortcutSpec("History & Project", "Ctrl + Z / Ctrl + Y", "Undo / Redo", DesktopShortcutAction.UNDO),
             ShortcutSpec("History & Project", "Ctrl + S / Ctrl + O", "Save / Open .lumacut.json Project", DesktopShortcutAction.SAVE_PROJECT),
+            ShortcutSpec("Workspaces", "Shift+2..8 / Alt+1..7", "Switch Media, Cut, Edit, Fusion, Color, Fairlight, Deliver", DesktopShortcutAction.SWITCH_WORKSPACE_EDIT),
             ShortcutSpec("History & Project", "? or F1", "Toggle Keyboard Shortcuts Cheatsheet", DesktopShortcutAction.TOGGLE_CHEATSHEET)
         )
     }

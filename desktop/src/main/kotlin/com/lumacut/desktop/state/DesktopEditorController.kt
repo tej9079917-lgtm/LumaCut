@@ -31,7 +31,11 @@ import com.lumacut.shared.SharedTimelineState
 import com.lumacut.shared.SharedTrackKind
 import com.lumacut.shared.SharedTransformKeyframe
 import com.lumacut.shared.SharedVideoClip
+import com.lumacut.shared.SharedWorkspacePage
 import com.lumacut.shared.TimelineZoomState
+import com.lumacut.shared.media.JvmProcessFfmpegExecutor
+import com.lumacut.shared.media.LocalMediaAnalysisEngine
+import com.lumacut.shared.media.LocalMediaAnalysisReport
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +123,10 @@ sealed interface DesktopExportState {
 
 data class DesktopEditorUiState(
     val activeScreen: DesktopScreenMode = DesktopScreenMode.WELCOME_HUB,
+    val activeWorkspace: SharedWorkspacePage = SharedWorkspacePage.EDIT,
+    val engineSessionId: String = "",
+    val mediaAnalysisReports: Map<String, LocalMediaAnalysisReport> = emptyMap(),
+    val analyzingMediaPaths: Set<String> = emptySet(),
     val showSettingsOverlay: Boolean = false,
     val activeSettingsSection: DesktopSettingsSection = DesktopSettingsSection.GENERAL,
     val desktopSettings: DesktopAppSettings = DesktopAppSettings(),
@@ -209,11 +217,19 @@ data class DesktopEditorUiState(
 }
 
 class DesktopEditorController(
-    private val mediaEngine: DesktopMediaEngine = DesktopMediaEngine()
+    private val mediaEngine: DesktopMediaEngine = DesktopMediaEngine(),
+    val analysisEngine: LocalMediaAnalysisEngine = LocalMediaAnalysisEngine(
+        executor = JvmProcessFfmpegExecutor(
+            ffmpegExecutable = mediaEngine.availability.ffmpegPath,
+            ffprobeExecutable = mediaEngine.availability.ffprobePath,
+            isAvailable = mediaEngine.availability.isAvailable
+        )
+    )
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val commandStack = SharedCommandStack()
     private val thumbnailGenerator = DesktopThumbnailGenerator(mediaEngine)
+    val coreEngineSessionId: String = java.util.UUID.randomUUID().toString()
 
     private val initialSettings = DesktopWorkspaceStore.loadSettings()
     private val initialRecents = DesktopWorkspaceStore.loadRecentProjects()
@@ -222,6 +238,7 @@ class DesktopEditorController(
 
     private val _uiState = MutableStateFlow(
         DesktopEditorUiState(
+            engineSessionId = coreEngineSessionId,
             ffmpegAvailability = mediaEngine.availability,
             desktopSettings = initialSettings,
             recentProjects = initialRecents,
@@ -720,7 +737,136 @@ class DesktopEditorController(
             DesktopShortcutAction.SAVE_PROJECT -> onSaveProjectDialog()
             DesktopShortcutAction.OPEN_PROJECT -> onOpenProjectDialog()
             DesktopShortcutAction.TOGGLE_CHEATSHEET -> toggleShortcutsCheatsheet()
+            DesktopShortcutAction.SWITCH_WORKSPACE_MEDIA -> switchWorkspace(SharedWorkspacePage.MEDIA)
+            DesktopShortcutAction.SWITCH_WORKSPACE_CUT -> switchWorkspace(SharedWorkspacePage.CUT)
+            DesktopShortcutAction.SWITCH_WORKSPACE_EDIT -> switchWorkspace(SharedWorkspacePage.EDIT)
+            DesktopShortcutAction.SWITCH_WORKSPACE_FUSION -> switchWorkspace(SharedWorkspacePage.FUSION)
+            DesktopShortcutAction.SWITCH_WORKSPACE_COLOR -> switchWorkspace(SharedWorkspacePage.COLOR)
+            DesktopShortcutAction.SWITCH_WORKSPACE_FAIRLIGHT -> switchWorkspace(SharedWorkspacePage.FAIRLIGHT)
+            DesktopShortcutAction.SWITCH_WORKSPACE_DELIVER -> switchWorkspace(SharedWorkspacePage.DELIVER)
         }
+    }
+
+    /**
+     * Switches between the 7 studio workspaces (Media, Cut, Edit, Fusion, Color, Fairlight, Deliver)
+     * purely via state updates — never stopping playback, never dropping the preview frame or timeline,
+     * and never re-initializing [mediaEngine] or [analysisEngine].
+     */
+    fun switchWorkspace(page: SharedWorkspacePage) {
+        _uiState.update { current ->
+            val contextualInspector = when (page) {
+                SharedWorkspacePage.MEDIA -> current.activeInspector
+                SharedWorkspacePage.CUT -> DesktopInspectorTab.CLIP
+                SharedWorkspacePage.EDIT -> current.activeInspector
+                SharedWorkspacePage.FUSION -> DesktopInspectorTab.PRO_FX
+                SharedWorkspacePage.COLOR -> DesktopInspectorTab.COLOR
+                SharedWorkspacePage.FAIRLIGHT -> DesktopInspectorTab.AUDIO
+                SharedWorkspacePage.DELIVER -> DesktopInspectorTab.EXPORT
+            }
+            val contextualLibrary = when (page) {
+                SharedWorkspacePage.MEDIA -> DesktopLibraryTab.MEDIA
+                SharedWorkspacePage.FUSION -> DesktopLibraryTab.EFFECTS
+                SharedWorkspacePage.COLOR -> DesktopLibraryTab.FILTERS
+                SharedWorkspacePage.FAIRLIGHT -> DesktopLibraryTab.AUDIO
+                else -> current.activeLibraryTab
+            }
+            current.copy(
+                activeScreen = DesktopScreenMode.STUDIO_WORKSPACE,
+                activeWorkspace = page,
+                activeInspector = contextualInspector,
+                activeLibraryTab = contextualLibrary,
+                statusBanner = "Workspace: ${page.label} (${page.shortcutHint})"
+            )
+        }
+    }
+
+    /**
+     * Runs the shared local FFmpeg analysis engine (codec metadata, scene detection,
+     * waveform generation, and silence intervals) for [filePath] without blocking UI rendering.
+     */
+    fun analyzeMediaAsset(filePath: String, forceRefresh: Boolean = false) {
+        if (filePath.isBlank()) return
+        if (!forceRefresh && _uiState.value.mediaAnalysisReports.containsKey(filePath)) return
+        if (filePath in _uiState.value.analyzingMediaPaths) return
+
+        _uiState.update {
+            it.copy(
+                analyzingMediaPaths = it.analyzingMediaPaths + filePath,
+                statusBanner = "Analyzing media locally with FFmpeg…"
+            )
+        }
+
+        scope.launch {
+            val report = runCatching {
+                analysisEngine.analyzeMedia(
+                    mediaPath = filePath,
+                    forceRefresh = forceRefresh
+                )
+            }.getOrNull()
+
+            _uiState.update { cur ->
+                val updatedReports = if (report != null) {
+                    cur.mediaAnalysisReports + (filePath to report)
+                } else {
+                    cur.mediaAnalysisReports
+                }
+                val summary = report?.let {
+                    "Analysis complete: ${it.metadata.summaryLine} • ${it.scenes.size} scenes • ${it.waveform.silenceRanges.size} silences"
+                } ?: "Local media analysis failed — check FFmpeg installation"
+                cur.copy(
+                    mediaAnalysisReports = updatedReports,
+                    analyzingMediaPaths = cur.analyzingMediaPaths - filePath,
+                    statusBanner = summary
+                )
+            }
+        }
+    }
+
+    /**
+     * Applies detected scene-cut timestamps from [mediaAnalysisReports] as undoable
+     * blade splits on the selected video clip.
+     */
+    fun applyAutoSceneSplits(clipId: String) {
+        val current = _uiState.value
+        val clip = current.timeline.videoClips.firstOrNull { it.id == clipId } ?: return
+        val report = current.mediaAnalysisReports[clip.filePath] ?: return
+        val cutPointsMs = report.scenes
+            .map { it.timestampMs }
+            .filter { ts -> ts > clip.trimStartMs + 350L && ts < clip.trimEndMs - 350L }
+            .sorted()
+        if (cutPointsMs.isEmpty()) {
+            _uiState.update { it.copy(statusBanner = "No interior scene cuts found inside trimmed clip bounds") }
+            return
+        }
+
+        commit("Auto-Split ${cutPointsMs.size} Scenes") { tl ->
+            val idx = tl.videoClips.indexOfFirst { it.id == clipId }
+            if (idx < 0) return@commit tl
+            val target = tl.videoClips[idx]
+            val boundaries = listOf(target.trimStartMs) + cutPointsMs + listOf(target.trimEndMs)
+            val pieces = mutableListOf<SharedVideoClip>()
+            var runningStart = target.timelineStartMs
+            for (i in 0 until boundaries.lastIndex) {
+                val segIn = boundaries[i]
+                val segOut = boundaries[i + 1]
+                if (segOut - segIn < 200L) continue
+                val piece = target.copy(
+                    id = if (i == 0) target.id else java.util.UUID.randomUUID().toString(),
+                    displayName = "${target.displayName} [${i + 1}]",
+                    trimStartMs = segIn,
+                    trimEndMs = segOut,
+                    timelineStartMs = runningStart
+                )
+                pieces += piece
+                runningStart += piece.durationMs
+            }
+            if (pieces.size <= 1) return@commit tl
+            val updated = tl.videoClips.toMutableList()
+            updated.removeAt(idx)
+            updated.addAll(idx, pieces)
+            tl.copy(videoClips = updated)
+        }
+        _uiState.update { it.copy(statusBanner = "Applied ${cutPointsMs.size} automated scene splits") }
     }
 
     fun updateProjectTitle(title: String) {

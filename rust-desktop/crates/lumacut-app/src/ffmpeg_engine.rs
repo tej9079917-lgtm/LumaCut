@@ -1202,15 +1202,16 @@ fn hidden_command(program: &str) -> Command {
 }
 
 fn kill_process_by_pid(pid: u32) {
+    let pid_str = pid.to_string();
     #[cfg(windows)]
     {
         let _ = hidden_command("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .args(["/F", "/T", "/PID", &pid_str])
             .output();
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+        let _ = Command::new("kill").args(["-9", &pid_str]).output();
     }
 }
 

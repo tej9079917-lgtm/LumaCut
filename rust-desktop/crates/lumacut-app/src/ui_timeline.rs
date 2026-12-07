@@ -239,7 +239,7 @@ fn render_keyframe_curve_drawer(
 
     egui::Frame::new()
         .fill(GRAPHITE_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(5))
         .inner_margin(egui::Margin::same(7))
         .show(ui, |ui| {
@@ -319,7 +319,7 @@ fn render_keyframe_curve_drawer(
                     rect,
                     CornerRadius::same(4),
                     Color32::from_rgb(0x10, 0x11, 0x14),
-                    Stroke::new(1.0, BORDER_HAIRLINE),
+                    Stroke::new(1.0_f32, BORDER_HAIRLINE),
                     StrokeKind::Inside,
                 );
 
@@ -327,7 +327,7 @@ fn render_keyframe_curve_drawer(
                     let y = rect.top() + rect.height() * (i as f32 / 4.0);
                     painter.line_segment(
                         [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0x2E, 0x32, 0x3A, 110)),
+                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0x2E, 0x32, 0x3A, 110)),
                     );
                 }
 
@@ -351,7 +351,7 @@ fn render_keyframe_curve_drawer(
                     let ev = evaluate_clip_transform(&clip, sample_ms);
                     let pt = map_pt(sample_ms, ev.normalized_value(active_prop));
                     if let Some(p0) = prev {
-                        painter.line_segment([p0, pt], Stroke::new(2.0, ELECTRIC_LIME));
+                        painter.line_segment([p0, pt], Stroke::new(2.0_f32, ELECTRIC_LIME));
                     }
                     prev = Some(pt);
                 }
@@ -365,7 +365,7 @@ fn render_keyframe_curve_drawer(
                         c,
                         if is_near { 5.8 } else { 4.5 },
                         if is_near { CHALK_WHITE } else { ELECTRIC_LIME },
-                        Stroke::new(1.2, ON_LIME),
+                        Stroke::new(1.2_f32, ON_LIME),
                     );
                 }
 
@@ -376,7 +376,7 @@ fn render_keyframe_curve_drawer(
                         Pos2::new(now_pt.x, rect.top()),
                         Pos2::new(now_pt.x, rect.bottom()),
                     ],
-                    Stroke::new(1.5, PRO_CRIMSON),
+                    Stroke::new(1.5_f32, PRO_CRIMSON),
                 );
                 painter.circle_filled(now_pt, 3.8, PRO_CRIMSON);
 
@@ -437,7 +437,7 @@ fn render_easing_mini_button(ui: &mut egui::Ui, curve: EasingCurve, active: bool
         rect,
         CornerRadius::same(4),
         bg,
-        Stroke::new(1.0, if active { ELECTRIC_LIME } else { BORDER_HAIRLINE }),
+        Stroke::new(1.0_f32, if active { ELECTRIC_LIME } else { BORDER_HAIRLINE }),
         StrokeKind::Inside,
     );
 
@@ -455,7 +455,7 @@ fn render_easing_mini_button(ui: &mut egui::Ui, curve: EasingCurve, active: bool
             icon_rect.bottom() - mapped_y * icon_rect.height(),
         );
         if let Some(p0) = prev {
-            painter.line_segment([p0, p], Stroke::new(1.4, fg));
+            painter.line_segment([p0, p], Stroke::new(1.4_f32, fg));
         }
         prev = Some(p);
     }
@@ -629,7 +629,7 @@ fn render_centered_multitrack_canvas(
                         canvas_rect,
                         CornerRadius::same(4),
                         Color32::from_rgb(0x11, 0x12, 0x15),
-                        Stroke::new(1.0, BORDER_HAIRLINE),
+                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         StrokeKind::Inside,
                     );
 
@@ -687,7 +687,7 @@ fn render_centered_multitrack_canvas(
                             Pos2::new(ruler_rect.left(), ruler_rect.bottom()),
                             Pos2::new(ruler_rect.right(), ruler_rect.bottom()),
                         ],
-                        Stroke::new(1.0, BORDER_HAIRLINE),
+                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
                     );
 
                     // In/Out Range Highlight Bar
@@ -733,7 +733,7 @@ fn render_centered_multitrack_canvas(
                                     Pos2::new(x, ruler_rect.bottom() - 6.0),
                                     Pos2::new(x, ruler_rect.bottom()),
                                 ],
-                                Stroke::new(1.0, SLATE_DIM),
+                                Stroke::new(1.0_f32, SLATE_DIM),
                             );
                             painter.text(
                                 Pos2::new(x + 3.0, ruler_rect.top() + 9.0),
@@ -756,7 +756,7 @@ fn render_centered_multitrack_canvas(
                                     Pos2::new(mx, canvas_rect.bottom()),
                                 ],
                                 Stroke::new(
-                                    1.0,
+                                    1.0_f32,
                                     Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 100),
                                 ),
                             );
@@ -765,7 +765,7 @@ fn render_centered_multitrack_canvas(
                                 Pos2::new(mx, ruler_rect.center().y),
                                 4.0,
                                 TRACK_OVERLAY_CYAN,
-                                Stroke::new(1.0, CHALK_WHITE),
+                                Stroke::new(1.0_f32, CHALK_WHITE),
                             );
                         }
                     }
@@ -790,7 +790,7 @@ fn render_centered_multitrack_canvas(
                                 Pos2::new(row_rect.left(), row_rect.bottom()),
                                 Pos2::new(row_rect.right(), row_rect.bottom()),
                             ],
-                            Stroke::new(1.0, BORDER_HAIRLINE),
+                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         );
 
                         let is_disabled = seq.disabled_video_tracks.contains(&v_idx);
@@ -834,7 +834,7 @@ fn render_centered_multitrack_canvas(
                                 CornerRadius::same(4),
                                 fill,
                                 Stroke::new(
-                                    if is_sel { 1.8 } else { 1.0 },
+                                    if is_sel { 1.8_f32 } else { 1.0_f32 },
                                     if is_sel { ELECTRIC_LIME } else { accent },
                                 ),
                                 StrokeKind::Inside,
@@ -860,7 +860,7 @@ fn render_centered_multitrack_canvas(
                                         Pos2::new(wx, wave_y_base - amp),
                                     ],
                                     Stroke::new(
-                                        1.2,
+                                        1.2_f32,
                                         Color32::from_rgba_unmultiplied(0x2D, 0x9A, 0x6F, 140),
                                     ),
                                 );
@@ -898,7 +898,7 @@ fn render_centered_multitrack_canvas(
                                         Pos2::new(kx, clip_rect.center().y),
                                         4.0,
                                         ELECTRIC_LIME,
-                                        Stroke::new(1.0, ON_LIME),
+                                        Stroke::new(1.0_f32, ON_LIME),
                                     );
                                 }
                             }
@@ -913,7 +913,7 @@ fn render_centered_multitrack_canvas(
                             Pos2::new(canvas_rect.left(), row_y + title_row_h),
                             Pos2::new(canvas_rect.right(), row_y + title_row_h),
                         ],
-                        Stroke::new(1.0, BORDER_HAIRLINE),
+                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
                     );
                     for ov in &seq.text_overlays {
                         let x0 = time_to_x(ov.start_time_ms);
@@ -940,7 +940,7 @@ fn render_centered_multitrack_canvas(
                             CornerRadius::same(3),
                             Color32::from_rgb(0x42, 0x2E, 0x10),
                             Stroke::new(
-                                if is_sel { 1.8 } else { 1.0 },
+                                if is_sel { 1.8_f32 } else { 1.0_f32 },
                                 if is_sel { ELECTRIC_LIME } else { TRACK_TITLE_AMBER },
                             ),
                             StrokeKind::Inside,
@@ -963,7 +963,7 @@ fn render_centered_multitrack_canvas(
                             Pos2::new(canvas_rect.left(), row_y + sub_row_h),
                             Pos2::new(canvas_rect.right(), row_y + sub_row_h),
                         ],
-                        Stroke::new(1.0, BORDER_HAIRLINE),
+                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
                     );
                     for cue in &seq.subtitle_cues {
                         let x0 = time_to_x(cue.start_ms);
@@ -979,7 +979,7 @@ fn render_centered_multitrack_canvas(
                             r,
                             CornerRadius::same(3),
                             Color32::from_rgb(0x10, 0x35, 0x36),
-                            Stroke::new(1.0, TRACK_SUBTITLE_TEAL),
+                            Stroke::new(1.0_f32, TRACK_SUBTITLE_TEAL),
                             StrokeKind::Inside,
                         );
                         if r.width() > 24.0 {
@@ -1002,7 +1002,7 @@ fn render_centered_multitrack_canvas(
                                 Pos2::new(canvas_rect.left(), row_y + audio_row_h),
                                 Pos2::new(canvas_rect.right(), row_y + audio_row_h),
                             ],
-                            Stroke::new(1.0, BORDER_HAIRLINE),
+                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         );
                         for ac in seq.audio_clips.iter().filter(|a| a.track_index == a_idx) {
                             let x0 = time_to_x(ac.start_time_ms);
@@ -1029,7 +1029,7 @@ fn render_centered_multitrack_canvas(
                                 CornerRadius::same(3),
                                 TRACK_AUDIO_FILL,
                                 Stroke::new(
-                                    if is_sel { 1.8 } else { 1.0 },
+                                    if is_sel { 1.8_f32 } else { 1.0_f32 },
                                     if is_sel { ELECTRIC_LIME } else { a_accent },
                                 ),
                                 StrokeKind::Inside,
@@ -1091,7 +1091,7 @@ fn render_centered_multitrack_canvas(
                             Pos2::new(center_x, ruler_rect.top() + 14.0),
                             Pos2::new(center_x, canvas_rect.bottom()),
                         ],
-                        Stroke::new(2.0, PRO_CRIMSON),
+                        Stroke::new(2.0_f32, PRO_CRIMSON),
                     );
                     if let Some(ref snap_txt) = state.snap_guide_label {
                         painter.text(
@@ -1152,7 +1152,7 @@ fn draw_mini_toggle(
         rect,
         CornerRadius::same(3),
         if active { active_col } else { ELEVATED_CTRL },
-        Stroke::new(1.0, BORDER_HAIRLINE),
+        Stroke::new(1.0_f32, BORDER_HAIRLINE),
         StrokeKind::Inside,
     );
     painter.text(
@@ -1176,7 +1176,7 @@ fn draw_track_header_row(
             Pos2::new(rect.left(), rect.bottom()),
             Pos2::new(rect.right(), rect.bottom()),
         ],
-        Stroke::new(1.0, BORDER_HAIRLINE),
+        Stroke::new(1.0_f32, BORDER_HAIRLINE),
     );
     let strip = Rect::from_min_size(
         Pos2::new(rect.left() + 2.0, rect.top() + 4.0),
@@ -1219,7 +1219,7 @@ fn draw_diamond(
 fn render_compact_inline_mixer(ui: &mut egui::Ui, state: &mut LumaCutState, height: f32) {
     egui::Frame::new()
         .fill(GRAPHITE_CANVAS)
-        .stroke(Stroke::new(1.0, BORDER_HAIRLINE))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(4))
         .inner_margin(egui::Margin::same(6))
         .show(ui, |ui| {

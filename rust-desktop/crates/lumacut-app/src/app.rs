@@ -59,10 +59,46 @@ impl LumaCutApp {
         let mut mark_in = false;
         let mut mark_out = false;
         let mut tool_switch: Option<EditTool> = None;
+        let mut workspace_switch: Option<ActiveWorkspace> = None;
         let mut step_delta_ms: i64 = 0;
 
         ctx.input(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            let alt = i.modifiers.alt;
+            let shift = i.modifiers.shift;
+            if alt && !ctrl {
+                if i.key_pressed(Key::Num1) {
+                    workspace_switch = Some(ActiveWorkspace::Media);
+                } else if i.key_pressed(Key::Num2) {
+                    workspace_switch = Some(ActiveWorkspace::Cut);
+                } else if i.key_pressed(Key::Num3) {
+                    workspace_switch = Some(ActiveWorkspace::Edit);
+                } else if i.key_pressed(Key::Num4) {
+                    workspace_switch = Some(ActiveWorkspace::Vfx);
+                } else if i.key_pressed(Key::Num5) {
+                    workspace_switch = Some(ActiveWorkspace::Color);
+                } else if i.key_pressed(Key::Num6) {
+                    workspace_switch = Some(ActiveWorkspace::Audio);
+                } else if i.key_pressed(Key::Num7) {
+                    workspace_switch = Some(ActiveWorkspace::Deliver);
+                }
+            } else if shift && !ctrl && !alt {
+                if i.key_pressed(Key::Num2) {
+                    workspace_switch = Some(ActiveWorkspace::Media);
+                } else if i.key_pressed(Key::Num3) {
+                    workspace_switch = Some(ActiveWorkspace::Cut);
+                } else if i.key_pressed(Key::Num4) {
+                    workspace_switch = Some(ActiveWorkspace::Edit);
+                } else if i.key_pressed(Key::Num5) {
+                    workspace_switch = Some(ActiveWorkspace::Vfx);
+                } else if i.key_pressed(Key::Num6) {
+                    workspace_switch = Some(ActiveWorkspace::Color);
+                } else if i.key_pressed(Key::Num7) {
+                    workspace_switch = Some(ActiveWorkspace::Audio);
+                } else if i.key_pressed(Key::Num8) {
+                    workspace_switch = Some(ActiveWorkspace::Deliver);
+                }
+            }
             if i.key_pressed(Key::Space) {
                 toggle_play = true;
             }
@@ -116,6 +152,11 @@ impl LumaCutApp {
             }
         });
 
+        if let Some(ws) = workspace_switch {
+            self.state.active_workspace = ws;
+            self.state.show_welcome_hub = false;
+            self.state.status_banner = format!("Workspace: {}", ws.label());
+        }
         if let Some(tool) = tool_switch {
             self.state.active_tool = tool;
             self.state.status_banner = format!("Tool: {}", tool.label());
