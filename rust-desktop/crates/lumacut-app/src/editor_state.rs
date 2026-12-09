@@ -869,7 +869,7 @@ impl LumaCutState {
                 (
                     c.file_path.clone(),
                     c.display_name.clone(),
-                    c.effective_duration_ms(),
+                    c.duration_ms(),
                 )
             })
             .or_else(|| {
