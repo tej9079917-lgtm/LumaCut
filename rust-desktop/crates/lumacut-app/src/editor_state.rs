@@ -1,4 +1,8 @@
-use crate::ai_assistant::{run_ai_prompt_async, AiChatMessage, AiEditAction};
+use crate::ai_assistant::{
+    run_ai_prompt_async, run_ai_script_to_captions_async, run_ai_transcribe_clip_async,
+    run_ai_translate_captions_async, AiCaptionStylePreset, AiChatMessage, AiEditAction,
+    AiSubtitleRequest,
+};
 use crate::catalog::{default_export_presets, find_effect, OutroTemplate};
 use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService, LoudnessReport};
 use crate::models::{
@@ -37,6 +41,12 @@ pub enum SettingsTab {
     Hardware,
     CloudAiKeys,
     OfflineModels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiStudioTab {
+    Assistant,
+    Subtitles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,10 +203,21 @@ pub struct LumaCutState {
     pub batch_rendering_active: bool,
     pub new_preset_name: String,
 
-    // AI Creative Assistant state
+    // AI Studio (Assistant + Subtitles & Captions) state
+    pub ai_studio_tab: AiStudioTab,
     pub ai_prompt_input: String,
     pub ai_busy: bool,
     pub ai_messages: Vec<AiChatMessage>,
+    pub ai_sub_busy: bool,
+    pub ai_sub_status: String,
+    pub ai_sub_script_input: String,
+    pub ai_sub_language: String,
+    pub ai_sub_translate_lang: String,
+    pub ai_sub_max_words: usize,
+    pub ai_sub_style: AiCaptionStylePreset,
+    pub ai_sub_uppercase: bool,
+    pub ai_sub_include_speaker: bool,
+    pub ai_sub_replace_layer: bool,
 
     // Status & Background jobs
     pub status_banner: String,
@@ -305,13 +326,24 @@ impl LumaCutState {
             render_queue: Vec::new(),
             batch_rendering_active: false,
             new_preset_name: "Custom Studio 1080p".to_string(),
+            ai_studio_tab: AiStudioTab::Assistant,
             ai_prompt_input: String::new(),
             ai_busy: false,
             ai_messages: vec![AiChatMessage {
                 is_user: false,
-                text: "Ask me to grade footage, detect scenes, remove silences, build a vertical 9:16 Reel, clean dialogue audio, or generate subtitles. Every AI edit is non-destructive and undoable.".to_string(),
+                text: "Ask me to grade footage, detect scenes, remove silences, build a vertical 9:16 Reel, clean dialogue audio, or generate AI subtitles & captions. Every AI edit is non-destructive and undoable.".to_string(),
                 badge: Some("Local + BYOK".to_string()),
             }],
+            ai_sub_busy: false,
+            ai_sub_status: "Ready — Auto-transcribe timeline audio, convert a script to timed captions, or translate layers.".to_string(),
+            ai_sub_script_input: String::new(),
+            ai_sub_language: "Auto-Detect".to_string(),
+            ai_sub_translate_lang: "English".to_string(),
+            ai_sub_max_words: 6,
+            ai_sub_style: AiCaptionStylePreset::YoutubeClean,
+            ai_sub_uppercase: false,
+            ai_sub_include_speaker: false,
+            ai_sub_replace_layer: true,
             status_banner: "LumaCut Studio Ready • Direct3D 11 / Vulkan GPU".to_string(),
             proxy_generating: HashSet::new(),
             undo_stack: Vec::new(),
@@ -826,6 +858,174 @@ impl LumaCutState {
         }
     }
 
+    pub fn trigger_ai_auto_transcribe(&mut self, ffmpeg: &FfmpegService) {
+        if self.ai_sub_busy {
+            return;
+        }
+        let target: Option<(String, String, u64)> = self
+            .selected_video_clip()
+            .or_else(|| self.project.active_seq().video_clips.first())
+            .map(|c| {
+                (
+                    c.file_path.clone(),
+                    c.display_name.clone(),
+                    c.effective_duration_ms(),
+                )
+            })
+            .or_else(|| {
+                self.project.active_seq().audio_clips.first().map(|a| {
+                    (
+                        a.file_path.clone(),
+                        a.display_name.clone(),
+                        a.duration_ms.max(4_000),
+                    )
+                })
+            });
+
+        let Some((path, name, dur_ms)) = target else {
+            self.ai_sub_status =
+                "Place a video or audio clip on the timeline first to auto-transcribe.".to_string();
+            self.status_banner = self.ai_sub_status.clone();
+            return;
+        };
+
+        let req = AiSubtitleRequest {
+            source_media_path: Some(path),
+            clip_display_name: name.clone(),
+            timeline_duration_ms: self.project.active_seq().total_duration_ms().max(dur_ms),
+            script_text: String::new(),
+            language: self.ai_sub_language.clone(),
+            max_words_per_cue: self.ai_sub_max_words,
+            style: self.ai_sub_style,
+            uppercase: self.ai_sub_uppercase,
+            include_speaker: self.ai_sub_include_speaker,
+            track_index: self.active_subtitle_track,
+            replace_layer: self.ai_sub_replace_layer,
+        };
+        self.ai_sub_busy = true;
+        self.ai_sub_status = format!(
+            "Transcribing '{name}' → Sub{} ({})…",
+            self.active_subtitle_track + 1,
+            self.ai_sub_language
+        );
+        self.status_banner = self.ai_sub_status.clone();
+        run_ai_transcribe_clip_async(
+            req,
+            self.settings.ai_config.clone(),
+            ffmpeg.paths.ffmpeg.clone(),
+            ffmpeg.paths.available,
+            ffmpeg.sender(),
+        );
+    }
+
+    pub fn trigger_ai_script_captions(&mut self, ffmpeg: &FfmpegService) {
+        if self.ai_sub_busy {
+            return;
+        }
+        if self.ai_sub_script_input.trim().is_empty() {
+            self.ai_sub_status =
+                "Paste a voiceover script, dialogue lines, or video topic first.".to_string();
+            return;
+        }
+        let duration_ms = self.project.active_seq().total_duration_ms().max(8_000);
+        let req = AiSubtitleRequest {
+            source_media_path: None,
+            clip_display_name: self.project.title.clone(),
+            timeline_duration_ms: duration_ms,
+            script_text: self.ai_sub_script_input.clone(),
+            language: self.ai_sub_language.clone(),
+            max_words_per_cue: self.ai_sub_max_words,
+            style: self.ai_sub_style,
+            uppercase: self.ai_sub_uppercase,
+            include_speaker: self.ai_sub_include_speaker,
+            track_index: self.active_subtitle_track,
+            replace_layer: self.ai_sub_replace_layer,
+        };
+        self.ai_sub_busy = true;
+        self.ai_sub_status = format!(
+            "Generating timed AI captions on Sub{}…",
+            self.active_subtitle_track + 1
+        );
+        self.status_banner = self.ai_sub_status.clone();
+        run_ai_script_to_captions_async(req, self.settings.ai_config.clone(), ffmpeg.sender());
+    }
+
+    pub fn trigger_ai_translate_captions(&mut self, to_new_layer: bool, ffmpeg: &FfmpegService) {
+        if self.ai_sub_busy {
+            return;
+        }
+        let source_track = self.active_subtitle_track;
+        let mut source_cues: Vec<SubtitleCue> = self
+            .project
+            .active_seq()
+            .subtitle_cues
+            .iter()
+            .filter(|c| c.track_index == source_track)
+            .cloned()
+            .collect();
+        if source_cues.is_empty() {
+            source_cues = self.project.active_seq().subtitle_cues.clone();
+        }
+        if source_cues.is_empty() {
+            self.ai_sub_status =
+                "No subtitles to translate yet. Auto-transcribe or generate captions first."
+                    .to_string();
+            return;
+        }
+        let target_track = if to_new_layer {
+            let next = (source_track + 1).min(7);
+            let seq = self.project.active_seq_mut();
+            if seq.subtitle_track_count <= next {
+                seq.subtitle_track_count = (next + 1).min(8);
+            }
+            next
+        } else {
+            source_track
+        };
+        self.ai_sub_busy = true;
+        self.ai_sub_status = format!(
+            "Translating {} cues to {} on Sub{}…",
+            source_cues.len(),
+            self.ai_sub_translate_lang,
+            target_track + 1
+        );
+        self.status_banner = self.ai_sub_status.clone();
+        run_ai_translate_captions_async(
+            source_cues,
+            self.ai_sub_translate_lang.clone(),
+            target_track,
+            true,
+            self.ai_sub_style,
+            self.settings.ai_config.clone(),
+            ffmpeg.sender(),
+        );
+    }
+
+    pub fn apply_caption_style_preset_to_layer(
+        &mut self,
+        style: AiCaptionStylePreset,
+        track_index: usize,
+    ) {
+        self.push_undo_snapshot();
+        let upper = self.ai_sub_uppercase;
+        let mut updated = 0usize;
+        for cue in &mut self.project.active_seq_mut().subtitle_cues {
+            if cue.track_index == track_index {
+                style.apply_to_cue(cue);
+                if upper {
+                    cue.text = cue.text.to_uppercase();
+                }
+                updated += 1;
+            }
+        }
+        self.status_banner = format!(
+            "Applied '{}' caption style to {updated} cue(s) on Sub{}",
+            style.label(),
+            track_index + 1
+        );
+        self.ai_sub_status = self.status_banner.clone();
+    }
+
     fn ensure_target_video_clip_mut(&mut self) -> Option<&mut VideoClip> {
         if self.selected_video_id().is_some() {
             return self.selected_video_clip_mut();
@@ -1008,6 +1208,33 @@ impl LumaCutState {
                             "Local AI Engine".to_string()
                         }),
                     });
+                }
+                BackgroundEvent::AiSubtitlesReady {
+                    cues,
+                    track_index,
+                    replace_layer,
+                    summary,
+                    engine_badge,
+                } => {
+                    self.ai_sub_busy = false;
+                    self.push_undo_snapshot();
+                    let seq = self.project.active_seq_mut();
+                    if seq.subtitle_track_count <= track_index {
+                        seq.subtitle_track_count = (track_index + 1).min(8);
+                    }
+                    if replace_layer {
+                        seq.subtitle_cues.retain(|c| c.track_index != track_index);
+                    }
+                    seq.subtitle_cues.extend(cues);
+                    seq.subtitle_cues.sort_by_key(|c| c.start_ms);
+                    self.active_subtitle_track = track_index;
+                    self.ai_sub_status = format!("[{engine_badge}] {summary}");
+                    self.status_banner = summary;
+                }
+                BackgroundEvent::AiSubtitlesFailed { error } => {
+                    self.ai_sub_busy = false;
+                    self.ai_sub_status = format!("Error: {error}");
+                    self.status_banner = format!("AI Subtitles: {error}");
                 }
                 BackgroundEvent::RenderJobProgress {
                     job_id,

@@ -133,6 +133,10 @@ jobs:
             throw "Expected native Rust executable was not produced at $binPath"
           }
           Copy-Item $binPath -Destination "$stageDir/LumaCut.exe" -Force
+          $icoPath = "rust-desktop/crates/lumacut-app/assets/lumacut.ico"
+          if (Test-Path $icoPath) {
+            Copy-Item $icoPath -Destination "$stageDir/lumacut.ico" -Force
+          }
 
           # 1. Download latest libmpv-2.dll (x86_64 baseline build for wide laptop compatibility)
           try {

@@ -1,7 +1,7 @@
 use crate::catalog::find_effect;
 use crate::models::{
     evaluate_clip_transform, ContainerFormat, EncoderMode, MediaAsset, MediaKind, ProjectDocument,
-    RenderJob, RenderRangeMode, VideoCodec, WatermarkPosition,
+    RenderJob, RenderRangeMode, SubtitleCue, VideoCodec, WatermarkPosition,
 };
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -93,6 +93,16 @@ pub enum BackgroundEvent {
     },
     ModelDownloadFailed {
         model_id: String,
+        error: String,
+    },
+    AiSubtitlesReady {
+        cues: Vec<SubtitleCue>,
+        track_index: usize,
+        replace_layer: bool,
+        summary: String,
+        engine_badge: String,
+    },
+    AiSubtitlesFailed {
         error: String,
     },
 }

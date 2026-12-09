@@ -235,6 +235,7 @@ impl eframe::App for LumaCutApp {
         if self.state.is_playing
             || !self.state.proxy_generating.is_empty()
             || self.state.ai_busy
+            || self.state.ai_sub_busy
             || any_rendering
             || self.state.offline_models.any_downloading()
         {
@@ -276,9 +277,9 @@ impl eframe::App for LumaCutApp {
         if self.state.show_ai_drawer {
             egui::SidePanel::right("lumacut_ai_assistant_drawer")
                 .resizable(true)
-                .default_width(310.0)
-                .min_width(260.0)
-                .max_width(420.0)
+                .default_width(340.0)
+                .min_width(290.0)
+                .max_width(480.0)
                 .frame(
                     egui::Frame::new()
                         .fill(GRAPHITE_CANVAS)

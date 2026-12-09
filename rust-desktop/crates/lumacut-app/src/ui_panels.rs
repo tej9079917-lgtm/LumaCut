@@ -1,4 +1,5 @@
-use crate::editor_state::{LumaCutState, RightDockMode, SettingsTab};
+use crate::ai_assistant::{AiCaptionStylePreset, AI_CAPTION_LANGUAGES};
+use crate::editor_state::{AiStudioTab, LumaCutState, RightDockMode, SettingsTab};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
     evaluate_clip_transform, format_timecode, ActiveWorkspace, AiProviderKind, AspectRatio,
@@ -7,11 +8,12 @@ use crate::models::{
 use crate::offline_models::{
     format_bytes_human, OfflineModelCategory, OfflineModelStatus, OFFLINE_MODEL_CATALOG,
 };
+use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
     inset_panel_frame, parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE,
     ELECTRIC_LIME, ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE,
     PRO_CRIMSON, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_OVERLAY_CYAN,
-    TRACK_VFX_VIOLET,
+    TRACK_SUBTITLE_TEAL, TRACK_TITLE_AMBER, TRACK_VFX_VIOLET,
 };
 use crate::ui_outro_builder::render_animated_overlay_on_canvas;
 use eframe::egui::{
@@ -787,7 +789,9 @@ pub fn render_project_manager_modal(ctx: &egui::Context, state: &mut LumaCutStat
         });
 }
 
-/// Slide-over LumaCut AI Creative Assistant Panel (Local FFmpeg + Optional Gemini/OpenAI BYOK).
+/// Slide-over LumaCut AI Studio Panel:
+/// Tab 1: AI Creative Assistant (Local FFmpeg + Cloud/Offline BYOK LLMs)
+/// Tab 2: AI Subtitles & Captions (Auto-Transcribe, Script->Timed Captions, Style Presets, AI Translate, Live Editor & SRT)
 pub fn render_ai_assistant_drawer(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
@@ -797,7 +801,7 @@ pub fn render_ai_assistant_drawer(
         ui.set_min_size(ui.available_size());
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("✦ LumaCut AI Creative Assistant")
+                RichText::new("✦ LumaCut AI Studio")
                     .strong()
                     .color(ELECTRIC_LIME)
                     .size(12.5),
@@ -808,130 +812,665 @@ pub fn render_ai_assistant_drawer(
                 }
             });
         });
-        ui.label(
-            RichText::new("Non-destructive & undoable (Ctrl+Z). Runs locally via FFmpeg + optional Gemini/OpenAI key.")
-                .color(SILVER_MUTED)
-                .size(10.5),
-        );
-        ui.add_space(6.0);
 
-        // Quick One-Click AI Post-Production Actions
-        ui.horizontal_wrapped(|ui| {
-            let quick = [
-                ("Cinematic Look", "Make this video cinematic with teal and orange grade"),
-                ("Dark Thriller", "Give this footage a dark thriller look"),
-                ("Detect Scenes", "Detect scene cuts in my active clip"),
-                ("Remove Silences", "Detect silences and dead space for jump cuts"),
-                ("Clean Audio", "Remove background noise and clean dialogue voice"),
-                ("Auto Subtitles", "Create subtitles for this timeline"),
-                ("9:16 Reel", "Convert this landscape video into a vertical 9:16 Reel"),
-                ("Build Rough Cut", "Generate a 30-second rough cut with smooth transitions"),
-            ];
-            for (lbl, cmd) in quick {
-                if ui
-                    .small_button(RichText::new(lbl).color(TRACK_OVERLAY_CYAN))
-                    .clicked()
-                {
-                    state.submit_ai_prompt(cmd.to_string(), ffmpeg);
+        ui.add_space(4.0);
+        // 2-Tab AI Studio Switcher: Assistant | Subtitles & Captions
+        ui.horizontal(|ui| {
+            let sub_count = state.project.active_seq().subtitle_cues.len();
+            let sub_label = if sub_count > 0 {
+                format!("💬 Subtitles & Captions ({sub_count})")
+            } else {
+                "💬 Subtitles & Captions".to_string()
+            };
+            for (tab, lbl) in [
+                (AiStudioTab::Assistant, "✦ Assistant".to_string()),
+                (AiStudioTab::Subtitles, sub_label),
+            ] {
+                let active = state.ai_studio_tab == tab;
+                let btn = egui::Button::new(
+                    RichText::new(lbl)
+                        .size(11.0)
+                        .strong()
+                        .color(if active { ON_LIME } else { CHALK_WHITE }),
+                )
+                .fill(if active { ELECTRIC_LIME } else { ELEVATED_CTRL })
+                .corner_radius(CornerRadius::same(5));
+                if ui.add(btn).clicked() {
+                    state.ai_studio_tab = tab;
                 }
             }
         });
-
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
 
-        let chat_h = (ui.available_height() - 88.0).max(120.0);
-        egui::ScrollArea::vertical()
-            .id_salt("ai_chat_scroll")
-            .max_height(chat_h)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                for msg in &state.ai_messages {
-                    let bg = if msg.is_user {
-                        Color32::from_rgb(0x23, 0x2A, 0x36)
-                    } else {
-                        GRAPHITE_CANVAS
-                    };
-                    egui::Frame::new()
-                        .fill(bg)
-                        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(egui::Margin::same(7))
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(if msg.is_user { "You" } else { "LumaCut AI" })
-                                        .strong()
-                                        .color(if msg.is_user {
-                                            CHALK_WHITE
-                                        } else {
-                                            ELECTRIC_LIME
-                                        })
-                                        .size(10.5),
-                                );
-                                if let Some(ref b) = msg.badge {
-                                    pill_badge(ui, b, TRACK_VFX_VIOLET, ELEVATED_CTRL);
-                                }
-                            });
-                            ui.label(RichText::new(&msg.text).color(CHALK_WHITE).size(11.0));
+        match state.ai_studio_tab {
+            AiStudioTab::Assistant => render_ai_assistant_tab(ui, state, ffmpeg),
+            AiStudioTab::Subtitles => render_ai_subtitles_tab(ui, state, ffmpeg),
+        }
+    });
+}
+
+fn render_ai_assistant_tab(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    ui.label(
+        RichText::new("Non-destructive & undoable (Ctrl+Z). Runs locally via FFmpeg + optional Cloud/Offline AI models.")
+            .color(SILVER_MUTED)
+            .size(10.5),
+    );
+    ui.add_space(6.0);
+
+    // Quick One-Click AI Post-Production Actions
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add(
+                egui::Button::new(
+                    RichText::new("💬 AI Subtitles & Captions →")
+                        .size(10.5)
+                        .strong()
+                        .color(TRACK_SUBTITLE_TEAL),
+                )
+                .fill(ELEVATED_CTRL)
+                .stroke(Stroke::new(1.0_f32, TRACK_SUBTITLE_TEAL)),
+            )
+            .clicked()
+        {
+            state.ai_studio_tab = AiStudioTab::Subtitles;
+        }
+        let quick = [
+            ("Cinematic Look", "Make this video cinematic with teal and orange grade"),
+            ("Dark Thriller", "Give this footage a dark thriller look"),
+            ("Detect Scenes", "Detect scene cuts in my active clip"),
+            ("Remove Silences", "Detect silences and dead space for jump cuts"),
+            ("Clean Audio", "Remove background noise and clean dialogue voice"),
+            ("9:16 Reel", "Convert this landscape video into a vertical 9:16 Reel"),
+            ("Build Rough Cut", "Generate a 30-second rough cut with smooth transitions"),
+        ];
+        for (lbl, cmd) in quick {
+            if ui
+                .small_button(RichText::new(lbl).color(TRACK_OVERLAY_CYAN))
+                .clicked()
+            {
+                state.submit_ai_prompt(cmd.to_string(), ffmpeg);
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(4.0);
+
+    let chat_h = (ui.available_height() - 88.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("ai_chat_scroll")
+        .max_height(chat_h)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for msg in &state.ai_messages {
+                let bg = if msg.is_user {
+                    Color32::from_rgb(0x23, 0x2A, 0x36)
+                } else {
+                    GRAPHITE_CANVAS
+                };
+                egui::Frame::new()
+                    .fill(bg)
+                    .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(egui::Margin::same(7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(if msg.is_user { "You" } else { "LumaCut AI" })
+                                    .strong()
+                                    .color(if msg.is_user {
+                                        CHALK_WHITE
+                                    } else {
+                                        ELECTRIC_LIME
+                                    })
+                                    .size(10.5),
+                            );
+                            if let Some(ref b) = msg.badge {
+                                pill_badge(ui, b, TRACK_VFX_VIOLET, ELEVATED_CTRL);
+                            }
                         });
-                    ui.add_space(4.0);
-                }
-                if state.ai_busy {
-                    ui.label(
-                        RichText::new("Analyzing timeline & executing AI plan…")
-                            .color(ELECTRIC_LIME)
-                            .size(11.0),
-                    );
+                        ui.label(RichText::new(&msg.text).color(CHALK_WHITE).size(11.0));
+                    });
+                ui.add_space(4.0);
+            }
+            if state.ai_busy {
+                ui.label(
+                    RichText::new("Analyzing timeline & executing AI plan…")
+                        .color(ELECTRIC_LIME)
+                        .size(11.0),
+                );
+            }
+        });
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut state.ai_prompt_input)
+                .desired_width((ui.available_width() - 62.0).max(120.0))
+                .hint_text("e.g. Make it cinematic and clean audio…"),
+        );
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if (ui
+            .add_enabled(
+                !state.ai_busy,
+                egui::Button::new(RichText::new("Run").strong().color(ON_LIME))
+                    .fill(ELECTRIC_LIME),
+            )
+            .clicked()
+            || enter)
+            && !state.ai_prompt_input.trim().is_empty()
+        {
+            let prompt = std::mem::take(&mut state.ai_prompt_input);
+            state.submit_ai_prompt(prompt, ffmpeg);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.small_button("↶ Undo Last AI Edit").clicked() {
+            state.undo();
+        }
+        if ui
+            .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
+            .clicked()
+        {
+            state.settings_tab = SettingsTab::CloudAiKeys;
+            state.show_settings_modal = true;
+        }
+        if ui
+            .small_button(RichText::new("⬇ Offline Models").color(TRACK_OVERLAY_CYAN))
+            .clicked()
+        {
+            state.settings_tab = SettingsTab::OfflineModels;
+            state.show_settings_modal = true;
+        }
+    });
+}
+
+fn render_ai_subtitles_tab(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    // Active Transcription Engine Status Row
+    let engine_label = if !state.settings.ai_config.gemini_api_key.trim().is_empty() {
+        ("Gemini Audio STT", ELECTRIC_LIME)
+    } else if !state.settings.ai_config.openai_api_key.trim().is_empty() {
+        ("OpenAI Whisper", TRACK_OVERLAY_CYAN)
+    } else if state.offline_models.downloaded_count() > 0 {
+        ("Offline AI + FFmpeg", TRACK_SUBTITLE_TEAL)
+    } else {
+        ("Local FFmpeg Speech", TRACK_TITLE_AMBER)
+    };
+
+    ui.horizontal_wrapped(|ui| {
+        pill_badge(ui, engine_label.0, engine_label.1, ELEVATED_CTRL);
+        if ui
+            .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
+            .clicked()
+        {
+            state.settings_tab = SettingsTab::CloudAiKeys;
+            state.show_settings_modal = true;
+        }
+        if ui
+            .small_button(RichText::new("⬇ Whisper").color(TRACK_OVERLAY_CYAN))
+            .clicked()
+        {
+            state.settings_tab = SettingsTab::OfflineModels;
+            state.show_settings_modal = true;
+        }
+    });
+
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(GRAPHITE_CANVAS)
+        .stroke(Stroke::new(
+            1.0_f32,
+            if state.ai_sub_busy {
+                ELECTRIC_LIME
+            } else {
+                BORDER_HAIRLINE
+            },
+        ))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(7, 5))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(&state.ai_sub_status)
+                    .size(10.5)
+                    .color(if state.ai_sub_busy {
+                        ELECTRIC_LIME
+                    } else {
+                        SILVER_MUTED
+                    }),
+            );
+        });
+    ui.add_space(5.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt("ai_subtitles_studio_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // 1. AUTO-TRANSCRIBE CLIP AUDIO CARD
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("1. Auto-Transcribe Timeline Audio")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                );
+                let target_clip_name = state
+                    .selected_video_clip()
+                    .or_else(|| state.project.active_seq().video_clips.first())
+                    .map(|c| c.display_name.clone())
+                    .or_else(|| {
+                        state
+                            .project
+                            .active_seq()
+                            .audio_clips
+                            .first()
+                            .map(|a| a.display_name.clone())
+                    });
+                ui.label(
+                    RichText::new(match &target_clip_name {
+                        Some(name) => format!("Target clip: {name}"),
+                        None => "No video/audio clip on timeline yet.".to_string(),
+                    })
+                    .size(10.0)
+                    .color(SILVER_MUTED),
+                );
+                ui.add_space(4.0);
+                let transcribe_btn = egui::Button::new(
+                    RichText::new(if state.ai_sub_busy {
+                        "⏳ Generating AI Subtitles…"
+                    } else {
+                        "🎙 Auto-Generate Subtitles from Audio"
+                    })
+                    .strong()
+                    .size(11.0)
+                    .color(ON_LIME),
+                )
+                .fill(ELECTRIC_LIME)
+                .min_size(Vec2::new(ui.available_width(), 28.0));
+                if ui
+                    .add_enabled(!state.ai_sub_busy, transcribe_btn)
+                    .clicked()
+                {
+                    state.trigger_ai_auto_transcribe(ffmpeg);
                 }
             });
 
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut state.ai_prompt_input)
-                    .desired_width((ui.available_width() - 62.0).max(120.0))
-                    .hint_text("e.g. Make it cinematic and clean audio…"),
-            );
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (ui
-                .add_enabled(
-                    !state.ai_busy,
-                    egui::Button::new(RichText::new("Run").strong().color(ON_LIME))
-                        .fill(ELECTRIC_LIME),
-                )
-                .clicked()
-                || enter)
-                && !state.ai_prompt_input.trim().is_empty()
-            {
-                let prompt = std::mem::take(&mut state.ai_prompt_input);
-                state.submit_ai_prompt(prompt, ffmpeg);
-            }
+            ui.add_space(6.0);
+
+            // 2. CAPTION STYLE, LAYER & LANGUAGE SETTINGS CARD
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("2. Caption Style, Language & Layer")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                );
+                ui.add_space(3.0);
+
+                // Target Subtitle Track Layer Picker
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Layer:").size(10.5).color(SILVER_MUTED));
+                    let track_count = state.project.active_seq().subtitle_track_count.max(1);
+                    for idx in 0..track_count {
+                        let active = state.active_subtitle_track == idx;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(format!("Sub{}", idx + 1))
+                                        .size(10.0)
+                                        .strong()
+                                        .color(if active { ON_LIME } else { CHALK_WHITE }),
+                                )
+                                .fill(if active {
+                                    TRACK_SUBTITLE_TEAL
+                                } else {
+                                    ELEVATED_CTRL
+                                }),
+                            )
+                            .clicked()
+                        {
+                            state.active_subtitle_track = idx;
+                        }
+                    }
+                    if ui
+                        .small_button(RichText::new("+Sub").color(ELECTRIC_LIME))
+                        .clicked()
+                    {
+                        state.add_subtitle_track_layer();
+                    }
+                });
+
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Language:").size(10.5).color(SILVER_MUTED));
+                    egui::ComboBox::from_id_salt("ai_sub_lang_combo")
+                        .selected_text(&state.ai_sub_language)
+                        .width(135.0)
+                        .show_ui(ui, |ui| {
+                            for &lang in AI_CAPTION_LANGUAGES {
+                                ui.selectable_value(
+                                    &mut state.ai_sub_language,
+                                    lang.to_string(),
+                                    lang,
+                                );
+                            }
+                        });
+                });
+
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Words/Cue:").size(10.5).color(SILVER_MUTED));
+                    let mut w = state.ai_sub_max_words as u32;
+                    if ui.add(egui::Slider::new(&mut w, 3..=14)).changed() {
+                        state.ai_sub_max_words = w as usize;
+                    }
+                });
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut state.ai_sub_uppercase, "UPPERCASE");
+                    ui.checkbox(&mut state.ai_sub_include_speaker, "Speaker");
+                    ui.checkbox(&mut state.ai_sub_replace_layer, "Replace Layer");
+                });
+
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Caption Style Preset:")
+                        .size(10.5)
+                        .color(SILVER_MUTED),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for preset in AiCaptionStylePreset::ALL {
+                        let active = state.ai_sub_style == preset;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(preset.label())
+                                        .size(10.0)
+                                        .color(if active { ON_LIME } else { CHALK_WHITE }),
+                                )
+                                .fill(if active { ELECTRIC_LIME } else { ELEVATED_CTRL }),
+                            )
+                            .clicked()
+                        {
+                            state.ai_sub_style = preset;
+                        }
+                    }
+                });
+                ui.add_space(3.0);
+                if ui
+                    .small_button(
+                        RichText::new(format!(
+                            "🎨 Apply '{}' to Sub{}",
+                            state.ai_sub_style.label(),
+                            state.active_subtitle_track + 1
+                        ))
+                        .color(TRACK_OVERLAY_CYAN),
+                    )
+                    .clicked()
+                {
+                    let style = state.ai_sub_style;
+                    let track = state.active_subtitle_track;
+                    state.apply_caption_style_preset_to_layer(style, track);
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // 3. SCRIPT / TOPIC -> TIMED CAPTIONS CARD
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("3. Script / Topic → Timed Captions")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.ai_sub_script_input)
+                        .desired_rows(3)
+                        .desired_width(ui.available_width())
+                        .hint_text(
+                            "Paste voiceover dialogue (e.g. 'Host: Welcome back!') or a video topic…",
+                        ),
+                );
+                ui.add_space(4.0);
+                if ui
+                    .add_enabled(
+                        !state.ai_sub_busy && !state.ai_sub_script_input.trim().is_empty(),
+                        egui::Button::new(
+                            RichText::new("✨ Generate Timed Captions from Script")
+                                .strong()
+                                .size(10.5)
+                                .color(CHALK_WHITE),
+                        )
+                        .fill(Color32::from_rgb(0x1F, 0x4E, 0x4A))
+                        .min_size(Vec2::new(ui.available_width(), 24.0)),
+                    )
+                    .clicked()
+                {
+                    state.trigger_ai_script_captions(ffmpeg);
+                }
+            });
+
+            ui.add_space(6.0);
+
+            // 4. AI TRANSLATE CAPTIONS CARD
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("4. AI Translate Captions")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                );
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Translate to:").size(10.5).color(SILVER_MUTED));
+                    egui::ComboBox::from_id_salt("ai_sub_translate_combo")
+                        .selected_text(&state.ai_sub_translate_lang)
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for &lang in AI_CAPTION_LANGUAGES.iter().skip(1) {
+                                ui.selectable_value(
+                                    &mut state.ai_sub_translate_lang,
+                                    lang.to_string(),
+                                    lang,
+                                );
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+                let next_sub = (state.active_subtitle_track + 1).min(7) + 1;
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            !state.ai_sub_busy,
+                            egui::Button::new(
+                                RichText::new(format!("🌍 Translate → Sub{next_sub}"))
+                                    .size(10.5)
+                                    .color(TRACK_OVERLAY_CYAN),
+                            )
+                            .fill(ELEVATED_CTRL),
+                        )
+                        .clicked()
+                    {
+                        state.trigger_ai_translate_captions(true, ffmpeg);
+                    }
+                    if ui
+                        .add_enabled(
+                            !state.ai_sub_busy,
+                            egui::Button::new(
+                                RichText::new(format!(
+                                    "Replace Sub{}",
+                                    state.active_subtitle_track + 1
+                                ))
+                                .size(10.5)
+                                .color(SILVER_MUTED),
+                            )
+                            .fill(ELEVATED_CTRL),
+                        )
+                        .clicked()
+                    {
+                        state.trigger_ai_translate_captions(false, ffmpeg);
+                    }
+                });
+            });
+
+            ui.add_space(6.0);
+
+            // 5. LIVE CUE EDITOR & SRT IMPORT/EXPORT CARD
+            inset_panel_frame().show(ui, |ui| {
+                let active_track = state.active_subtitle_track;
+                let layer_cue_count = state
+                    .project
+                    .active_seq()
+                    .subtitle_cues
+                    .iter()
+                    .filter(|c| c.track_index == active_track)
+                    .count();
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "5. Sub{} Cues ({layer_cue_count})",
+                            active_track + 1
+                        ))
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button(RichText::new("Export .SRT").color(ELECTRIC_LIME))
+                            .clicked()
+                        {
+                            let cues: Vec<_> = state
+                                .project
+                                .active_seq()
+                                .subtitle_cues
+                                .iter()
+                                .filter(|c| c.track_index == active_track)
+                                .cloned()
+                                .collect();
+                            if !cues.is_empty() {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .set_file_name(format!("Sub{}_captions.srt", active_track + 1))
+                                    .add_filter("SubRip Subtitles", &["srt"])
+                                    .save_file()
+                                {
+                                    let srt = format_srt(&cues);
+                                    if std::fs::write(&path, srt).is_ok() {
+                                        state.status_banner = format!(
+                                            "Exported {} cues to {}",
+                                            cues.len(),
+                                            path.display()
+                                        );
+                                        state.ai_sub_status = state.status_banner.clone();
+                                    }
+                                }
+                            } else {
+                                state.ai_sub_status =
+                                    format!("Sub{} has no cues to export yet.", active_track + 1);
+                            }
+                        }
+                        if ui
+                            .small_button(RichText::new("Import .SRT").color(TRACK_OVERLAY_CYAN))
+                            .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new()
+                                .add_filter("Subtitles", &["srt", "vtt"])
+                                .pick_file()
+                            {
+                                if let Ok(raw) = std::fs::read_to_string(&path) {
+                                    let mut parsed = parse_subtitles(&raw);
+                                    let style = state.ai_sub_style;
+                                    for c in &mut parsed {
+                                        c.track_index = active_track;
+                                        style.apply_to_cue(c);
+                                    }
+                                    let imported = parsed.len();
+                                    state.push_undo_snapshot();
+                                    let seq = state.project.active_seq_mut();
+                                    seq.subtitle_cues.extend(parsed);
+                                    seq.subtitle_cues.sort_by_key(|c| c.start_ms);
+                                    state.status_banner = format!(
+                                        "Imported {imported} cues into Sub{}",
+                                        active_track + 1
+                                    );
+                                    state.ai_sub_status = state.status_banner.clone();
+                                }
+                            }
+                        }
+                    });
+                });
+
+                ui.add_space(4.0);
+                if layer_cue_count == 0 {
+                    ui.label(
+                        RichText::new("No captions on this layer yet. Use Auto-Transcribe, Script Generator, or Import .SRT above.")
+                            .size(10.0)
+                            .color(SLATE_DIM),
+                    );
+                } else {
+                    let mut remove_id: Option<String> = None;
+                    let mut seek_to_ms: Option<u64> = None;
+                    let fps = state.project.active_seq().fps;
+                    for cue in &mut state.project.active_seq_mut().subtitle_cues {
+                        if cue.track_index != active_track {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            let tc = format!(
+                                "{}–{}",
+                                format_timecode(cue.start_ms, fps),
+                                format_timecode(cue.end_ms, fps)
+                            );
+                            if ui
+                                .small_button(RichText::new(tc).size(9.5).color(TRACK_SUBTITLE_TEAL))
+                                .on_hover_text("Jump playhead to caption")
+                                .clicked()
+                            {
+                                seek_to_ms = Some(cue.start_ms);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui
+                                        .small_button(RichText::new("✕").color(ERROR_CRIMSON))
+                                        .clicked()
+                                    {
+                                        remove_id = Some(cue.id.clone());
+                                    }
+                                },
+                            );
+                        });
+                        ui.add(
+                            egui::TextEdit::singleline(&mut cue.text)
+                                .desired_width(ui.available_width()),
+                        );
+                        ui.add_space(3.0);
+                    }
+                    if let Some(ms) = seek_to_ms {
+                        state.playhead_ms = ms;
+                    }
+                    if let Some(id) = remove_id {
+                        state.push_undo_snapshot();
+                        state
+                            .project
+                            .active_seq_mut()
+                            .subtitle_cues
+                            .retain(|c| c.id != id);
+                    }
+                }
+            });
         });
-        ui.horizontal(|ui| {
-            if ui
-                .small_button("↶ Undo Last AI Edit")
-                .clicked()
-            {
-                state.undo();
-            }
-            if ui
-                .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
-                .clicked()
-            {
-                state.settings_tab = SettingsTab::CloudAiKeys;
-                state.show_settings_modal = true;
-            }
-            if ui
-                .small_button(RichText::new("⬇ Offline Models").color(TRACK_OVERLAY_CYAN))
-                .clicked()
-            {
-                state.settings_tab = SettingsTab::OfflineModels;
-                state.show_settings_modal = true;
-            }
-        });
-    });
 }
 
 /// Unified 3-Tab Settings Modal:
