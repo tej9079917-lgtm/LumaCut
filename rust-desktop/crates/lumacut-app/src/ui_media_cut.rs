@@ -397,30 +397,71 @@ pub fn render_media_workspace(
                                             MediaKind::Image => TRACK_OVERLAY_CYAN,
                                         };
                                         let (thumb_rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(185.0, 56.0),
+                                            Vec2::new(185.0, 104.0),
                                             egui::Sense::click(),
                                         );
-                                        let p = ui.painter_at(thumb_rect);
-                                        p.rect_filled(
-                                            thumb_rect,
-                                            CornerRadius::same(4),
-                                            if asset.kind == MediaKind::Audio {
-                                                TRACK_AUDIO_FILL
-                                            } else {
-                                                TRACK_VIDEO_FILL
-                                            },
-                                        );
-                                        let thumb_label = if asset.kind == MediaKind::Audio {
-                                            "♫ AUDIO WAVE".to_string()
+                                        let tex_id = if asset.kind != MediaKind::Audio {
+                                            state.thumbnails.get_or_request(
+                                                ui.ctx(),
+                                                ffmpeg,
+                                                &asset.file_path,
+                                            )
                                         } else {
-                                            format!("{}×{}", asset.width, asset.height)
+                                            None
                                         };
+                                        let p = ui.painter_at(thumb_rect);
+                                        if let Some(tid) = tex_id {
+                                            p.image(
+                                                tid,
+                                                thumb_rect,
+                                                Rect::from_min_max(
+                                                    Pos2::ZERO,
+                                                    Pos2::new(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                        } else {
+                                            p.rect_filled(
+                                                thumb_rect,
+                                                CornerRadius::same(5),
+                                                if asset.kind == MediaKind::Audio {
+                                                    TRACK_AUDIO_FILL
+                                                } else {
+                                                    TRACK_VIDEO_FILL
+                                                },
+                                            );
+                                            let thumb_label = if asset.kind == MediaKind::Audio {
+                                                "♫ AUDIO WAVE".to_string()
+                                            } else {
+                                                format!("{}×{}", asset.width, asset.height)
+                                            };
+                                            p.text(
+                                                thumb_rect.center(),
+                                                Align2::CENTER_CENTER,
+                                                thumb_label,
+                                                FontId::monospace(10.5),
+                                                kind_col,
+                                            );
+                                        }
+                                        let dur_sec = asset.duration_ms / 1000;
+                                        let dur_pill = Rect::from_min_size(
+                                            Pos2::new(
+                                                thumb_rect.right() - 42.0,
+                                                thumb_rect.bottom() - 20.0,
+                                            ),
+                                            Vec2::new(37.0, 15.0),
+                                        );
+                                        p.rect_filled(
+                                            dur_pill,
+                                            CornerRadius::same(4),
+                                            Color32::from_rgba_unmultiplied(8, 10, 14, 210),
+                                        );
                                         p.text(
-                                            thumb_rect.center(),
+                                            dur_pill.center(),
                                             Align2::CENTER_CENTER,
-                                            thumb_label,
-                                            FontId::monospace(10.5),
-                                            kind_col,
+                                            format!("{}:{:02}", dur_sec / 60, dur_sec % 60),
+                                            FontId::monospace(9.0),
+                                            CHALK_WHITE,
                                         );
                                         if resp.clicked() {
                                             state.selected_media_asset_id = Some(asset.id.clone());

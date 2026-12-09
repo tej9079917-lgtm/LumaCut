@@ -2,27 +2,33 @@ use crate::catalog::{
     find_effect, find_transition, EFFECTS_60, EFFECT_CATEGORIES, OUTRO_TEMPLATES, TRANSITIONS_50,
     TRANSITION_CATEGORIES,
 };
-use crate::editor_state::{InspectorTab, LibraryTab, LumaCutState, Selection};
+use crate::editor_state::{
+    InspectorTab, LibraryTab, LumaCutState, MediaSortMode, RightDockMode, Selection,
+};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    format_timecode, new_id, CompositeMode, MediaKind, SubtitleCue, WatermarkPosition,
+    format_timecode, new_id, AspectRatio, CompositeMode, EasingCurve, MediaAsset, MediaKind,
+    OutroBgStyle, OutroMotion, OutroPlatform, SubtitleCue, TextAppearEffect, WatermarkPosition,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
-    inset_panel_frame, studio_card_frame, CHALK_WHITE, ELECTRIC_LIME, ELEVATED_CTRL,
-    GRAPHITE_CANVAS, ON_LIME, PRO_CRIMSON, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD,
-    TRACK_OVERLAY_CYAN, TRACK_SUBTITLE_TEAL, TRACK_TITLE_AMBER, TRACK_VFX_VIOLET,
-    TRACK_VIDEO_BLUE,
+    inset_panel_frame, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
+    ELEVATED_CTRL, GRAPHITE_CANVAS, ON_LIME, PRO_CRIMSON, SILVER_MUTED, SLATE_DIM,
+    TRACK_AUDIO_EMERALD, TRACK_AUDIO_FILL, TRACK_OVERLAY_CYAN, TRACK_SUBTITLE_TEAL,
+    TRACK_TITLE_AMBER, TRACK_VFX_VIOLET, TRACK_VIDEO_BLUE, TRACK_VIDEO_FILL,
 };
+use crate::ui_outro_builder::render_outro_builder_panel;
 use crate::ui_panels::{pill_badge, render_center_preview_card, tab_chip};
 use crate::ui_timeline::render_bottom_timeline_card;
-use eframe::egui::{self, CornerRadius, RichText};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
+};
 use lumacut_mpv::{MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
 
-/// Workspace 3: EDIT — Full Multi-Track NLE matching Screenshots 3 & 7:
-/// Left Split (Media Pool + 50 Transitions / 60 Effects / Titles Toolbox),
-/// Center Dead-Centered GPU Viewer, Right Tabbed Pro Inspector, Bottom Multi-Track Timeline + Inline Mixer.
+/// Workspace 3: EDIT — Pure Media Pool with Real Video Thumbnails on Left,
+/// Dead-Centered GPU Viewer in Center, Right-Side Tabbed Dock (`Inspector | Library: Trans/FX/Titles/Outros`),
+/// and Multi-Layer Timeline + Inline Mixer on Bottom.
 pub fn render_edit_workspace(
     ctx: &egui::Context,
     state: &mut LumaCutState,
@@ -34,9 +40,9 @@ pub fn render_edit_workspace(
     // Bottom Multi-Track Timeline & Keyframe Curve Card
     egui::TopBottomPanel::bottom("ws_edit_timeline")
         .resizable(true)
-        .default_height(275.0)
-        .min_height(185.0)
-        .max_height(460.0)
+        .default_height(280.0)
+        .min_height(190.0)
+        .max_height(480.0)
         .frame(
             egui::Frame::new()
                 .fill(GRAPHITE_CANVAS)
@@ -46,37 +52,37 @@ pub fn render_edit_workspace(
             render_bottom_timeline_card(ui, state, mpv_arc);
         });
 
-    // Left Resizable Media Pool + Toolbox Split
-    if state.show_media_pool || state.show_toolbox {
+    // Left Resizable Pure Media Pool (modeled on Screenshots 3 & 4 — NO Transitions/FX/Titles here)
+    if state.show_media_pool {
         egui::SidePanel::left("ws_edit_left")
             .resizable(true)
-            .default_width(305.0)
-            .min_width(240.0)
-            .max_width(430.0)
+            .default_width(325.0)
+            .min_width(265.0)
+            .max_width(470.0)
             .frame(
                 egui::Frame::new()
                     .fill(GRAPHITE_CANVAS)
                     .inner_margin(egui::Margin::symmetric(5, 4)),
             )
             .show(ctx, |ui| {
-                render_edit_left_split(ui, state, ffmpeg);
+                render_edit_media_pool_panel(ui, state, ffmpeg);
             });
     }
 
-    // Right Resizable Pro Inspector (Video | Audio | Effects | Transition | Subtitles | File)
+    // Right Resizable Dock: Tabbed between `Inspector` (6 expanded tabs) and `Library` (Trans / FX / Titles / Outros)
     if state.show_inspector {
         egui::SidePanel::right("ws_edit_inspector")
             .resizable(true)
-            .default_width(315.0)
-            .min_width(250.0)
-            .max_width(440.0)
+            .default_width(345.0)
+            .min_width(280.0)
+            .max_width(480.0)
             .frame(
                 egui::Frame::new()
                     .fill(GRAPHITE_CANVAS)
                     .inner_margin(egui::Margin::symmetric(5, 4)),
             )
             .show(ctx, |ui| {
-                render_edit_inspector_panel(ui, state, ffmpeg);
+                render_edit_right_dock(ui, state, ffmpeg);
             });
     }
 
@@ -92,355 +98,555 @@ pub fn render_edit_workspace(
         });
 }
 
-fn render_edit_left_split(
+/// Pure Media Pool matching Screenshots 3 & 4:
+/// Left category tree (`Media`: All media/Video/Audio/Images + `Generated`: Speech/Processed),
+/// Right grid with dashed `⬇ Import` button, sort dropdown, and real 16:9 video preview thumbnail cards.
+fn render_edit_media_pool_panel(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
     ffmpeg: &FfmpegService,
 ) {
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        let avail_h = ui.available_height();
 
-        // Top half: Compact Media Pool (if enabled)
-        if state.show_media_pool {
-            let pool_h = if state.show_toolbox {
-                (avail_h * 0.43).max(140.0)
-            } else {
-                avail_h
-            };
-            ui.allocate_ui(egui::Vec2::new(ui.available_width(), pool_h), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("Media Pool")
-                            .strong()
-                            .color(CHALK_WHITE)
-                            .size(12.0),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button(RichText::new("+ Audio").color(TRACK_AUDIO_EMERALD))
-                            .clicked()
-                        {
-                            if let Some(files) = rfd::FileDialog::new()
-                                .add_filter("Audio", &["mp3", "wav", "aac", "flac", "ogg", "m4a"])
-                                .pick_files()
-                            {
-                                for p in files {
-                                    ffmpeg.probe_asset_async(p, MediaKind::Audio);
-                                }
-                            }
-                        }
-                        if ui
-                            .small_button(RichText::new("+ Media").color(ELECTRIC_LIME))
-                            .clicked()
-                        {
-                            if let Some(files) = rfd::FileDialog::new()
-                                .add_filter(
-                                    "Video & Images",
-                                    &[
-                                        "mp4", "mov", "mkv", "avi", "webm", "mxf", "mts", "png",
-                                        "jpg", "jpeg", "webp",
-                                    ],
-                                )
-                                .pick_files()
-                            {
-                                for p in files {
-                                    let ext = p
-                                        .extension()
-                                        .and_then(|e| e.to_str())
-                                        .unwrap_or("")
-                                        .to_ascii_lowercase();
-                                    let kind = if matches!(
-                                        ext.as_str(),
-                                        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
-                                    ) {
-                                        MediaKind::Image
-                                    } else {
-                                        MediaKind::Video
-                                    };
-                                    ffmpeg.probe_asset_async(p, kind);
-                                }
-                            }
-                        }
-                    });
-                });
+        let all_count = state.project.media_bin.len();
+        let vid_count = state
+            .project
+            .media_bin
+            .iter()
+            .filter(|a| a.kind == MediaKind::Video)
+            .count();
+        let aud_count = state
+            .project
+            .media_bin
+            .iter()
+            .filter(|a| a.kind == MediaKind::Audio)
+            .count();
+        let img_count = state
+            .project
+            .media_bin
+            .iter()
+            .filter(|a| a.kind == MediaKind::Image)
+            .count();
+        let speech_count = state
+            .project
+            .media_bin
+            .iter()
+            .filter(|a| a.generated_category.as_deref() == Some("speech"))
+            .count();
+        let proc_count = state
+            .project
+            .media_bin
+            .iter()
+            .filter(|a| a.generated_category.as_deref() == Some("processed"))
+            .count();
+
+        let avail = ui.available_size();
+        let tree_w = 104.0_f32.min(avail.x * 0.36).max(88.0);
+        let grid_w = (avail.x - tree_w - 10.0).max(140.0);
+
+        ui.horizontal_top(|ui| {
+            // Left Column: Category Tree (`Media` + `Generated`)
+            ui.vertical(|ui| {
+                ui.set_width(tree_w);
+                ui.set_min_height(avail.y);
+
+                ui.label(
+                    RichText::new("▾  Media")
+                        .color(SILVER_MUTED)
+                        .strong()
+                        .size(11.0),
+                );
                 ui.add_space(4.0);
 
-                let assets = state.project.media_bin.clone();
+                for (key, lbl, count) in [
+                    ("all", "All media", all_count),
+                    ("video", "Video", vid_count),
+                    ("audio", "Audio", aud_count),
+                    ("images", "Images", img_count),
+                ] {
+                    if media_tree_row(ui, lbl, count, state.media_pool_category == key) {
+                        state.media_pool_category = key.to_string();
+                    }
+                }
+
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("▾  Generated")
+                        .color(SILVER_MUTED)
+                        .strong()
+                        .size(11.0),
+                );
+                ui.add_space(4.0);
+
+                for (key, lbl, count) in [
+                    ("speech", "Speech", speech_count),
+                    ("processed", "Processed", proc_count),
+                ] {
+                    if media_tree_row(ui, lbl, count, state.media_pool_category == key) {
+                        state.media_pool_category = key.to_string();
+                    }
+                }
+            });
+
+            // Subtle vertical hairline divider matching Screenshots 3 & 4
+            let (sep_rect, _) =
+                ui.allocate_exact_size(Vec2::new(1.0, avail.y.max(120.0)), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(sep_rect, CornerRadius::ZERO, BORDER_HAIRLINE);
+
+            ui.add_space(4.0);
+
+            // Right Column: Dashed Import button + Sort dropdown + 16:9 Rounded Thumbnail Grid
+            ui.vertical(|ui| {
+                ui.set_width(grid_w);
+
+                // Top Row: Dashed rounded `⬇ Import` + Sort dropdown
+                ui.horizontal(|ui| {
+                    let import_w = (grid_w - 86.0).clamp(96.0, 145.0);
+                    let (imp_rect, imp_resp) =
+                        ui.allocate_exact_size(Vec2::new(import_w, 30.0), egui::Sense::click());
+                    draw_dashed_import_button(
+                        &ui.painter_at(imp_rect),
+                        imp_rect,
+                        imp_resp.hovered(),
+                    );
+                    if imp_resp
+                        .on_hover_text("Import Video, Images, or Audio files")
+                        .clicked()
+                    {
+                        import_any_media_dialog(ffmpeg);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("media_pool_sort_combo")
+                            .width(74.0)
+                            .selected_text(state.media_sort_mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in MediaSortMode::ALL {
+                                    ui.selectable_value(&mut state.media_sort_mode, m, m.label());
+                                }
+                            });
+                    });
+                });
+
+                ui.add_space(8.0);
+
+                // Filter & sort media items
+                let cat = state.media_pool_category.clone();
+                let mut assets: Vec<MediaAsset> = state
+                    .project
+                    .media_bin
+                    .iter()
+                    .filter(|a| match cat.as_str() {
+                        "video" => a.kind == MediaKind::Video,
+                        "audio" => a.kind == MediaKind::Audio,
+                        "images" => a.kind == MediaKind::Image,
+                        "speech" => a.generated_category.as_deref() == Some("speech"),
+                        "processed" => a.generated_category.as_deref() == Some("processed"),
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect();
+
+                match state.media_sort_mode {
+                    MediaSortMode::Recent => {}
+                    MediaSortMode::NameAsc => {
+                        assets.sort_by(|a, b| {
+                            a.display_name
+                                .to_ascii_lowercase()
+                                .cmp(&b.display_name.to_ascii_lowercase())
+                        });
+                    }
+                    MediaSortMode::DurationDesc => {
+                        assets.sort_by(|a, b| b.duration_ms.cmp(&a.duration_ms));
+                    }
+                }
+
+                let v_tracks = state.project.active_seq().effective_video_tracks();
+                let a_tracks = state.project.active_seq().effective_audio_tracks();
+
                 egui::ScrollArea::vertical()
-                    .id_salt("edit_media_pool_scroll")
+                    .id_salt("edit_media_pool_thumb_grid")
                     .show(ui, |ui| {
                         if assets.is_empty() {
+                            ui.add_space(16.0);
                             ui.label(
-                                RichText::new("Click + Media or + Audio to import clips.")
-                                    .color(SLATE_DIM)
-                                    .size(11.0),
+                                RichText::new(
+                                    "Click ⬇ Import above to add video, images, or audio.",
+                                )
+                                .color(SLATE_DIM)
+                                .size(11.0),
                             );
+                            return;
                         }
-                        for asset in &assets {
-                            inset_panel_frame().show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    let col = match asset.kind {
-                                        MediaKind::Video => TRACK_VIDEO_BLUE,
-                                        MediaKind::Image => TRACK_OVERLAY_CYAN,
-                                        MediaKind::Audio => TRACK_AUDIO_EMERALD,
-                                    };
-                                    ui.label(
-                                        RichText::new(&asset.display_name)
-                                            .color(CHALK_WHITE)
-                                            .size(11.0)
-                                            .strong(),
+
+                        // Responsive 1-or-2 column 16:9 thumbnail cards
+                        let card_w = if grid_w >= 310.0 {
+                            ((grid_w - 14.0) * 0.5).clamp(135.0, 195.0)
+                        } else {
+                            (grid_w - 6.0).clamp(135.0, 240.0)
+                        };
+                        let thumb_h = (card_w * 9.0 / 16.0).clamp(76.0, 128.0);
+
+                        let mut add_video_req: Option<(MediaAsset, usize)> = None;
+                        let mut add_audio_req: Option<(MediaAsset, usize)> = None;
+                        let mut select_asset_req: Option<String> = None;
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(8.0, 10.0);
+                            for asset in &assets {
+                                let is_sel = state.selected_media_asset_id.as_deref()
+                                    == Some(asset.id.as_str());
+                                let tex_id = if asset.kind != MediaKind::Audio {
+                                    state.thumbnails.get_or_request(
+                                        ui.ctx(),
+                                        ffmpeg,
+                                        &asset.file_path,
+                                    )
+                                } else {
+                                    None
+                                };
+
+                                ui.vertical(|ui| {
+                                    ui.set_width(card_w);
+
+                                    // 16:9 Rounded Preview Frame matching Screenshots 3 & 4
+                                    let (thumb_rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(card_w, thumb_h),
+                                        egui::Sense::click(),
                                     );
-                                    if asset.proxy_file_path.is_some() {
-                                        pill_badge(ui, "720p", ELECTRIC_LIME, ELEVATED_CTRL);
-                                    } else if asset.is_high_res_4k() {
-                                        pill_badge(ui, "4K", col, ELEVATED_CTRL);
+                                    let p = ui.painter_at(thumb_rect);
+                                    if let Some(tid) = tex_id {
+                                        p.image(
+                                            tid,
+                                            thumb_rect,
+                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        p.rect_filled(
+                                            thumb_rect,
+                                            CornerRadius::same(7),
+                                            if asset.kind == MediaKind::Audio {
+                                                TRACK_AUDIO_FILL
+                                            } else {
+                                                TRACK_VIDEO_FILL
+                                            },
+                                        );
+                                        if asset.kind == MediaKind::Audio {
+                                            // Stylized waveform preview bars for audio clips
+                                            let base_y = thumb_rect.center().y;
+                                            let mut wx = thumb_rect.left() + 10.0;
+                                            let mut idx = 0u32;
+                                            while wx < thumb_rect.right() - 10.0 {
+                                                let h = 4.0
+                                                    + ((idx * 29 + asset.display_name.len() as u32)
+                                                        % 18)
+                                                        as f32;
+                                                p.line_segment(
+                                                    [
+                                                        Pos2::new(wx, base_y - h),
+                                                        Pos2::new(wx, base_y + h),
+                                                    ],
+                                                    Stroke::new(2.0_f32, TRACK_AUDIO_EMERALD),
+                                                );
+                                                wx += 5.0;
+                                                idx += 1;
+                                            }
+                                        } else {
+                                            p.text(
+                                                thumb_rect.center(),
+                                                Align2::CENTER_CENTER,
+                                                format!("{}×{}", asset.width, asset.height),
+                                                FontId::monospace(10.0),
+                                                SILVER_MUTED,
+                                            );
+                                        }
                                     }
-                                });
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} • {}×{}",
-                                            format_timecode(asset.duration_ms, 30),
-                                            asset.width,
-                                            asset.height
-                                        ))
-                                        .color(SILVER_MUTED)
-                                        .size(9.5),
+
+                                    // Crisp rounded border highlight on hover/selection
+                                    p.rect_stroke(
+                                        thumb_rect,
+                                        CornerRadius::same(7),
+                                        Stroke::new(
+                                            if is_sel { 1.8_f32 } else { 1.0_f32 },
+                                            if is_sel {
+                                                ELECTRIC_LIME
+                                            } else if resp.hovered() {
+                                                Color32::from_rgb(0x60, 0x66, 0x74)
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+                                            },
+                                        ),
+                                        StrokeKind::Inside,
                                     );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| match asset.kind {
+
+                                    // Top-left compact badge (`4K` or `720p`)
+                                    if asset.proxy_file_path.is_some() || asset.is_high_res_4k() {
+                                        let b_txt = if asset.proxy_file_path.is_some() {
+                                            "720p"
+                                        } else {
+                                            "4K"
+                                        };
+                                        let b_col = if asset.proxy_file_path.is_some() {
+                                            ELECTRIC_LIME
+                                        } else {
+                                            TRACK_OVERLAY_CYAN
+                                        };
+                                        let br = Rect::from_min_size(
+                                            Pos2::new(
+                                                thumb_rect.left() + 5.0,
+                                                thumb_rect.top() + 5.0,
+                                            ),
+                                            Vec2::new(30.0, 15.0),
+                                        );
+                                        p.rect_filled(
+                                            br,
+                                            CornerRadius::same(4),
+                                            Color32::from_rgba_unmultiplied(10, 12, 16, 200),
+                                        );
+                                        p.text(
+                                            br.center(),
+                                            Align2::CENTER_CENTER,
+                                            b_txt,
+                                            FontId::proportional(8.5),
+                                            b_col,
+                                        );
+                                    }
+
+                                    // Bottom-right duration pill (e.g. `3:25`, matching Screenshots 3 & 4)
+                                    let dur_lbl = format_mm_ss(asset.duration_ms);
+                                    let pill_r = Rect::from_min_size(
+                                        Pos2::new(
+                                            thumb_rect.right() - 40.0,
+                                            thumb_rect.bottom() - 20.0,
+                                        ),
+                                        Vec2::new(35.0, 15.0),
+                                    );
+                                    p.rect_filled(
+                                        pill_r,
+                                        CornerRadius::same(4),
+                                        Color32::from_rgba_unmultiplied(8, 10, 14, 215),
+                                    );
+                                    p.text(
+                                        pill_r.center(),
+                                        Align2::CENTER_CENTER,
+                                        dur_lbl,
+                                        FontId::monospace(9.0),
+                                        CHALK_WHITE,
+                                    );
+
+                                    if resp.double_clicked() {
+                                        if asset.kind == MediaKind::Audio {
+                                            add_audio_req = Some((asset.clone(), 0));
+                                        } else {
+                                            add_video_req = Some((asset.clone(), 0));
+                                        }
+                                    } else if resp.clicked() {
+                                        select_asset_req = Some(asset.id.clone());
+                                    }
+
+                                    // Filename beneath preview card
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        RichText::new(truncate_str(&asset.display_name, 22))
+                                            .color(CHALK_WHITE)
+                                            .size(10.5),
+                                    )
+                                    .on_hover_text(&asset.display_name);
+
+                                    // Quick track placement chips (`+V1`, `+V2`, or `+A1`, `+A2`)
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        match asset.kind {
                                             MediaKind::Audio => {
-                                                if ui.small_button("+A1").clicked() {
-                                                    state.add_asset_to_audio_track(asset, 0);
-                                                }
-                                                if ui.small_button("+A2").clicked() {
-                                                    state.add_asset_to_audio_track(asset, 1);
+                                                let max_btn = a_tracks.min(3);
+                                                for ti in 0..max_btn {
+                                                    if ui
+                                                        .small_button(
+                                                            RichText::new(format!("+A{}", ti + 1))
+                                                                .color(TRACK_AUDIO_EMERALD)
+                                                                .size(9.5),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        add_audio_req = Some((asset.clone(), ti));
+                                                    }
                                                 }
                                             }
                                             MediaKind::Video | MediaKind::Image => {
-                                                if ui.small_button("+V2").clicked() {
-                                                    state.add_asset_to_video_track(asset, 1);
-                                                }
-                                                if ui
-                                                    .small_button(
-                                                        RichText::new("+V1").color(ELECTRIC_LIME),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    state.add_asset_to_video_track(asset, 0);
+                                                let max_btn = v_tracks.min(3);
+                                                for ti in 0..max_btn {
+                                                    let lbl = format!("+V{}", ti + 1);
+                                                    let col = if ti == 0 {
+                                                        ELECTRIC_LIME
+                                                    } else {
+                                                        TRACK_VIDEO_BLUE
+                                                    };
+                                                    if ui
+                                                        .small_button(
+                                                            RichText::new(lbl)
+                                                                .color(col)
+                                                                .size(9.5),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        add_video_req = Some((asset.clone(), ti));
+                                                    }
                                                 }
                                             }
-                                        },
-                                    );
+                                        }
+                                    });
                                 });
-                            });
-                            ui.add_space(3.0);
+                            }
+                        });
+
+                        if let Some(sel) = select_asset_req {
+                            state.selected_media_asset_id = Some(sel);
+                        }
+                        if let Some((asset, ti)) = add_video_req {
+                            state.add_asset_to_video_track(&asset, ti);
+                        }
+                        if let Some((asset, ti)) = add_audio_req {
+                            state.add_asset_to_audio_track(&asset, ti);
                         }
                     });
             });
-        }
-
-        if state.show_media_pool && state.show_toolbox {
-            ui.add_space(4.0);
-            ui.separator();
-            ui.add_space(4.0);
-        }
-
-        // Bottom half: Toolbox (50 Video Transitions, 60 Effects, Titles & Outros)
-        if state.show_toolbox {
-            ui.horizontal_wrapped(|ui| {
-                if tab_chip(
-                    ui,
-                    "Transitions (50)",
-                    state.library_tab == LibraryTab::Transitions,
-                ) {
-                    state.library_tab = LibraryTab::Transitions;
-                }
-                if tab_chip(ui, "Effects (60)", state.library_tab == LibraryTab::Effects) {
-                    state.library_tab = LibraryTab::Effects;
-                }
-                if tab_chip(ui, "Titles", state.library_tab == LibraryTab::Text) {
-                    state.library_tab = LibraryTab::Text;
-                }
-            });
-            ui.add_space(4.0);
-
-            match state.library_tab {
-                LibraryTab::Transitions | LibraryTab::Media | LibraryTab::Audio => {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.search_query)
-                            .desired_width(ui.available_width())
-                            .hint_text("Search 50 transitions…"),
-                    );
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for cat in TRANSITION_CATEGORIES {
-                            if tab_chip(ui, cat, state.transition_category == *cat) {
-                                state.transition_category = (*cat).to_string();
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-
-                    let q = state.search_query.to_ascii_lowercase();
-                    let active_tr = state
-                        .selected_video_clip()
-                        .and_then(|c| c.transition_id.clone());
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("edit_toolbox_tr")
-                        .show(ui, |ui| {
-                            if ui.small_button("None (Hard Cut)").clicked() {
-                                if let Some(c) = state.selected_video_clip_mut() {
-                                    c.transition_id = None;
-                                }
-                            }
-                            for tr in TRANSITIONS_50 {
-                                if state.transition_category != "All"
-                                    && tr.category != state.transition_category
-                                {
-                                    continue;
-                                }
-                                if !q.is_empty() && !tr.name.to_ascii_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                let is_cur = active_tr.as_deref() == Some(tr.id);
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("{}  [{}]", tr.name, tr.category))
-                                        .color(if is_cur { ON_LIME } else { CHALK_WHITE })
-                                        .size(11.0),
-                                )
-                                .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
-                                .corner_radius(CornerRadius::same(4));
-                                if ui.add_sized([ui.available_width(), 24.0], btn).clicked() {
-                                    if let Some(c) = state.selected_video_clip_mut() {
-                                        c.transition_id = Some(tr.id.to_string());
-                                        state.unsaved_changes = true;
-                                        state.status_banner =
-                                            format!("Applied '{}' transition", tr.name);
-                                    } else {
-                                        state.status_banner =
-                                            "Select a video clip on the timeline first".to_string();
-                                    }
-                                }
-                                ui.add_space(2.0);
-                            }
-                        });
-                }
-                LibraryTab::Effects => {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.search_query)
-                            .desired_width(ui.available_width())
-                            .hint_text("Search 60 live GPU effects…"),
-                    );
-                    ui.add_space(3.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for cat in EFFECT_CATEGORIES {
-                            if tab_chip(ui, cat, state.effect_category == *cat) {
-                                state.effect_category = (*cat).to_string();
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-
-                    let q = state.search_query.to_ascii_lowercase();
-                    let active_fx = state
-                        .selected_video_clip()
-                        .and_then(|c| c.effect_id.clone());
-
-                    egui::ScrollArea::vertical()
-                        .id_salt("edit_toolbox_fx")
-                        .show(ui, |ui| {
-                            if ui.small_button("Clear Visual Effect").clicked() {
-                                if let Some(c) = state.selected_video_clip_mut() {
-                                    c.effect_id = None;
-                                }
-                            }
-                            for fx in EFFECTS_60 {
-                                if state.effect_category != "All"
-                                    && fx.category != state.effect_category
-                                {
-                                    continue;
-                                }
-                                if !q.is_empty() && !fx.name.to_ascii_lowercase().contains(&q) {
-                                    continue;
-                                }
-                                let is_cur = active_fx.as_deref() == Some(fx.id);
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("{}  [{}]", fx.name, fx.category))
-                                        .color(if is_cur { ON_LIME } else { CHALK_WHITE })
-                                        .size(11.0),
-                                )
-                                .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
-                                .corner_radius(CornerRadius::same(4));
-                                if ui.add_sized([ui.available_width(), 24.0], btn).clicked() {
-                                    if let Some(c) = state.selected_video_clip_mut() {
-                                        c.effect_id = Some(fx.id.to_string());
-                                        state.unsaved_changes = true;
-                                        state.status_banner =
-                                            format!("Applied live effect '{}'", fx.name);
-                                    } else {
-                                        state.status_banner =
-                                            "Select a video clip on the timeline first".to_string();
-                                    }
-                                }
-                                ui.add_space(2.0);
-                            }
-                        });
-                }
-                LibraryTab::Text => {
-                    egui::ScrollArea::vertical()
-                        .id_salt("edit_toolbox_titles")
-                        .show(ui, |ui| {
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 26.0],
-                                    egui::Button::new(
-                                        RichText::new("+ Lower Third Title")
-                                            .strong()
-                                            .color(ON_LIME),
-                                    )
-                                    .fill(ELECTRIC_LIME),
-                                )
-                                .clicked()
-                            {
-                                state.add_text_overlay("CREATOR TITLE");
-                            }
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new("End-Card Outro Templates")
-                                    .strong()
-                                    .color(TRACK_TITLE_AMBER)
-                                    .size(11.5),
-                            );
-                            for tpl in OUTRO_TEMPLATES {
-                                if ui
-                                    .add_sized(
-                                        [ui.available_width(), 26.0],
-                                        egui::Button::new(
-                                            RichText::new(format!("+ {}", tpl.name))
-                                                .color(CHALK_WHITE)
-                                                .size(11.0),
-                                        )
-                                        .fill(ELEVATED_CTRL),
-                                    )
-                                    .clicked()
-                                {
-                                    state.drop_outro_template_at_end(tpl);
-                                }
-                                ui.add_space(3.0);
-                            }
-                        });
-                }
-            }
-        }
+        });
     });
 }
 
-/// Right Tabbed Inspector modeled on Screenshot 3 (`Video | Audio | Effects | Transition | Subtitles | File`).
-fn render_edit_inspector_panel(
+fn media_tree_row(ui: &mut egui::Ui, label: &str, count: usize, active: bool) -> bool {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 25.0), egui::Sense::click());
+    let p = ui.painter_at(rect);
+    if active {
+        p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(0x2F, 0x33, 0x3B));
+    } else if resp.hovered() {
+        p.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(0x20, 0x23, 0x29));
+    }
+    p.text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(11.0),
+        if active { CHALK_WHITE } else { SILVER_MUTED },
+    );
+    if count > 0 {
+        p.text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("{count}"),
+            FontId::monospace(10.0),
+            if active { CHALK_WHITE } else { SLATE_DIM },
+        );
+    }
+    ui.add_space(2.0);
+    resp.clicked()
+}
+
+fn draw_dashed_import_button(painter: &egui::Painter, rect: Rect, hovered: bool) {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(7),
+        if hovered {
+            Color32::from_rgb(0x22, 0x25, 0x2D)
+        } else {
+            Color32::from_rgb(0x16, 0x18, 0x1D)
+        },
+    );
+    let col = if hovered {
+        ELECTRIC_LIME
+    } else {
+        Color32::from_rgb(0x47, 0x4C, 0x57)
+    };
+    let stroke = Stroke::new(1.2_f32, col);
+    // Dashed top & bottom edges
+    let step = 8.0;
+    let dash = 4.5;
+    let mut x = rect.left() + 6.0;
+    while x < rect.right() - 6.0 {
+        let x2 = (x + dash).min(rect.right() - 6.0);
+        painter.line_segment([Pos2::new(x, rect.top() + 1.0), Pos2::new(x2, rect.top() + 1.0)], stroke);
+        painter.line_segment(
+            [Pos2::new(x, rect.bottom() - 1.0), Pos2::new(x2, rect.bottom() - 1.0)],
+            stroke,
+        );
+        x += step;
+    }
+    // Dashed left & right edges
+    let mut y = rect.top() + 5.0;
+    while y < rect.bottom() - 5.0 {
+        let y2 = (y + dash).min(rect.bottom() - 5.0);
+        painter.line_segment([Pos2::new(rect.left() + 1.0, y), Pos2::new(rect.left() + 1.0, y2)], stroke);
+        painter.line_segment(
+            [Pos2::new(rect.right() - 1.0, y), Pos2::new(rect.right() - 1.0, y2)],
+            stroke,
+        );
+        y += step;
+    }
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "⬇  Import",
+        FontId::proportional(11.5),
+        if hovered { ELECTRIC_LIME } else { CHALK_WHITE },
+    );
+}
+
+fn import_any_media_dialog(ffmpeg: &FfmpegService) {
+    if let Some(files) = rfd::FileDialog::new()
+        .add_filter(
+            "Video, Images & Audio",
+            &[
+                "mp4", "mov", "mkv", "avi", "webm", "mxf", "mts", "png", "jpg", "jpeg", "webp",
+                "bmp", "tif", "tiff", "mp3", "wav", "aac", "flac", "ogg", "m4a",
+            ],
+        )
+        .pick_files()
+    {
+        for p in files {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let kind = if matches!(ext.as_str(), "mp3" | "wav" | "aac" | "flac" | "ogg" | "m4a") {
+                MediaKind::Audio
+            } else if matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "bmp" | "tif" | "tiff"
+            ) {
+                MediaKind::Image
+            } else {
+                MediaKind::Video
+            };
+            ffmpeg.probe_asset_async(p, kind);
+        }
+    }
+}
+
+fn format_mm_ss(ms: u64) -> String {
+    let total = ms / 1000;
+    let m = total / 60;
+    let s = total % 60;
+    format!("{m}:{s:02}")
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
+
+/// Right-Side Dock: Segmented Switcher between `Inspector` (6 expanded tabs) and
+/// `Library` (50 Transitions, 60 Effects, Titles, and Custom YT/IG Channel Outros).
+fn render_edit_right_dock(
     ui: &mut egui::Ui,
     state: &mut LumaCutState,
     ffmpeg: &FfmpegService,
@@ -448,36 +654,373 @@ fn render_edit_inspector_panel(
     studio_card_frame().show(ui, |ui| {
         ui.set_min_size(ui.available_size());
 
-        ui.horizontal_wrapped(|ui| {
-            let tabs = [
-                (InspectorTab::Video, "Video"),
-                (InspectorTab::Audio, "Audio"),
-                (InspectorTab::Effects, "Effects"),
-                (InspectorTab::Transition, "Trans"),
-                (InspectorTab::Subtitles, "Subs"),
-                (InspectorTab::File, "File"),
-            ];
-            for (t, lbl) in tabs {
-                if tab_chip(ui, lbl, state.inspector_tab == t) {
-                    state.inspector_tab = t;
-                }
+        // Top Mode Switcher: Inspector | Library (FX / Trans / Titles / Outros)
+        ui.horizontal(|ui| {
+            let half_w = ((ui.available_width() - 6.0) * 0.5).max(100.0);
+            let insp_active = state.right_dock_mode == RightDockMode::Inspector;
+            let lib_active = state.right_dock_mode == RightDockMode::Library;
+
+            if ui
+                .add_sized(
+                    [half_w, 26.0],
+                    egui::Button::new(
+                        RichText::new("⚙ Inspector")
+                            .strong()
+                            .size(11.5)
+                            .color(if insp_active { ON_LIME } else { SILVER_MUTED }),
+                    )
+                    .fill(if insp_active {
+                        ELECTRIC_LIME
+                    } else {
+                        ELEVATED_CTRL
+                    })
+                    .corner_radius(CornerRadius::same(5)),
+                )
+                .clicked()
+            {
+                state.right_dock_mode = RightDockMode::Inspector;
+            }
+            if ui
+                .add_sized(
+                    [half_w, 26.0],
+                    egui::Button::new(
+                        RichText::new("✦ FX, Trans & Outros")
+                            .strong()
+                            .size(11.5)
+                            .color(if lib_active { ON_LIME } else { SILVER_MUTED }),
+                    )
+                    .fill(if lib_active {
+                        ELECTRIC_LIME
+                    } else {
+                        ELEVATED_CTRL
+                    })
+                    .corner_radius(CornerRadius::same(5)),
+                )
+                .clicked()
+            {
+                state.right_dock_mode = RightDockMode::Library;
             }
         });
+
         ui.add_space(6.0);
         ui.separator();
         ui.add_space(6.0);
 
-        egui::ScrollArea::vertical()
-            .id_salt("edit_inspector_scroll")
-            .show(ui, |ui| match state.inspector_tab {
-                InspectorTab::Video => render_inspector_video_tab(ui, state, ffmpeg),
-                InspectorTab::Audio => render_inspector_audio_tab(ui, state),
-                InspectorTab::Effects => render_inspector_effects_tab(ui, state),
-                InspectorTab::Transition => render_inspector_transition_tab(ui, state),
-                InspectorTab::Subtitles => render_inspector_subtitles_tab(ui, state),
-                InspectorTab::File => render_inspector_file_tab(ui, state),
-            });
+        match state.right_dock_mode {
+            RightDockMode::Inspector => render_edit_inspector_body(ui, state, ffmpeg),
+            RightDockMode::Library => render_right_dock_library(ui, state),
+        }
     });
+}
+
+/// Separate Right-Side Studio Library: Transitions (50) | Effects (60) | Titles | Outros (YT/IG).
+fn render_right_dock_library(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    ui.horizontal_wrapped(|ui| {
+        if tab_chip(
+            ui,
+            "Transitions (50)",
+            state.library_tab == LibraryTab::Transitions,
+        ) {
+            state.library_tab = LibraryTab::Transitions;
+        }
+        if tab_chip(ui, "Effects (60)", state.library_tab == LibraryTab::Effects) {
+            state.library_tab = LibraryTab::Effects;
+        }
+        if tab_chip(ui, "Titles", state.library_tab == LibraryTab::Text) {
+            state.library_tab = LibraryTab::Text;
+        }
+        if tab_chip(ui, "Outros (YT/IG)", state.library_tab == LibraryTab::Outros) {
+            state.library_tab = LibraryTab::Outros;
+        }
+    });
+    ui.add_space(6.0);
+
+    match state.library_tab {
+        LibraryTab::Transitions | LibraryTab::Media | LibraryTab::Audio => {
+            ui.add(
+                egui::TextEdit::singleline(&mut state.search_query)
+                    .desired_width(ui.available_width())
+                    .hint_text("Search 50 transitions…"),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for cat in TRANSITION_CATEGORIES {
+                    if tab_chip(ui, cat, state.transition_category == *cat) {
+                        state.transition_category = (*cat).to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            let q = state.search_query.to_ascii_lowercase();
+            let active_tr = state
+                .selected_video_clip()
+                .and_then(|c| c.transition_id.clone());
+
+            egui::ScrollArea::vertical()
+                .id_salt("right_lib_transitions")
+                .show(ui, |ui| {
+                    if ui.small_button("None (Hard Cut)").clicked() {
+                        if let Some(c) = state.selected_video_clip_mut() {
+                            c.transition_id = None;
+                        }
+                    }
+                    ui.add_space(3.0);
+                    for tr in TRANSITIONS_50 {
+                        if state.transition_category != "All"
+                            && tr.category != state.transition_category
+                        {
+                            continue;
+                        }
+                        if !q.is_empty() && !tr.name.to_ascii_lowercase().contains(&q) {
+                            continue;
+                        }
+                        let is_cur = active_tr.as_deref() == Some(tr.id);
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{}  [{}]", tr.name, tr.category))
+                                .color(if is_cur { ON_LIME } else { CHALK_WHITE })
+                                .size(11.0),
+                        )
+                        .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
+                        .corner_radius(CornerRadius::same(4));
+                        if ui.add_sized([ui.available_width(), 25.0], btn).clicked() {
+                            if let Some(c) = state.selected_video_clip_mut() {
+                                c.transition_id = Some(tr.id.to_string());
+                                state.unsaved_changes = true;
+                                state.status_banner =
+                                    format!("Applied '{}' transition to selected clip", tr.name);
+                            } else {
+                                state.status_banner =
+                                    "Select a video clip on the timeline first".to_string();
+                            }
+                        }
+                        ui.add_space(2.0);
+                    }
+                });
+        }
+        LibraryTab::Effects => {
+            ui.add(
+                egui::TextEdit::singleline(&mut state.search_query)
+                    .desired_width(ui.available_width())
+                    .hint_text("Search 60 live GPU effects…"),
+            );
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                for cat in EFFECT_CATEGORIES {
+                    if tab_chip(ui, cat, state.effect_category == *cat) {
+                        state.effect_category = (*cat).to_string();
+                    }
+                }
+            });
+            ui.add_space(4.0);
+
+            let q = state.search_query.to_ascii_lowercase();
+            let active_fx = state
+                .selected_video_clip()
+                .and_then(|c| c.effect_id.clone());
+
+            egui::ScrollArea::vertical()
+                .id_salt("right_lib_effects")
+                .show(ui, |ui| {
+                    if ui.small_button("Clear Visual Effect").clicked() {
+                        if let Some(c) = state.selected_video_clip_mut() {
+                            c.effect_id = None;
+                        }
+                    }
+                    ui.add_space(3.0);
+                    for fx in EFFECTS_60 {
+                        if state.effect_category != "All" && fx.category != state.effect_category {
+                            continue;
+                        }
+                        if !q.is_empty() && !fx.name.to_ascii_lowercase().contains(&q) {
+                            continue;
+                        }
+                        let is_cur = active_fx.as_deref() == Some(fx.id);
+                        let btn = egui::Button::new(
+                            RichText::new(format!("{}  [{}]", fx.name, fx.category))
+                                .color(if is_cur { ON_LIME } else { CHALK_WHITE })
+                                .size(11.0),
+                        )
+                        .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
+                        .corner_radius(CornerRadius::same(4));
+                        if ui.add_sized([ui.available_width(), 25.0], btn).clicked() {
+                            if let Some(c) = state.selected_video_clip_mut() {
+                                c.effect_id = Some(fx.id.to_string());
+                                c.effect_bypass = false;
+                                state.unsaved_changes = true;
+                                state.status_banner = format!("Applied live effect '{}'", fx.name);
+                            } else {
+                                state.status_banner =
+                                    "Select a video clip on the timeline first".to_string();
+                            }
+                        }
+                        ui.add_space(2.0);
+                    }
+                });
+        }
+        LibraryTab::Text => {
+            let t_tracks = state.project.active_seq().effective_title_tracks();
+            if state.outro_target_track >= t_tracks {
+                state.outro_target_track = t_tracks.saturating_sub(1);
+            }
+            egui::ScrollArea::vertical()
+                .id_salt("right_lib_titles")
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Layer:").color(SILVER_MUTED).size(10.5));
+                        for ti in 0..t_tracks {
+                            if tab_chip(ui, &format!("T{}", ti + 1), state.outro_target_track == ti)
+                            {
+                                state.outro_target_track = ti;
+                            }
+                        }
+                        if ui
+                            .small_button(RichText::new("+T Layer").color(TRACK_TITLE_AMBER))
+                            .clicked()
+                        {
+                            state.add_title_track_layer();
+                        }
+                    });
+                    ui.add_space(6.0);
+
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 28.0],
+                            egui::Button::new(
+                                RichText::new("+ Animated Lower Third Title")
+                                    .strong()
+                                    .color(ON_LIME),
+                            )
+                            .fill(ELECTRIC_LIME),
+                        )
+                        .clicked()
+                    {
+                        state.add_text_overlay("CREATOR TITLE");
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 26.0],
+                            egui::Button::new(
+                                RichText::new("+ Bold Center Hook Title").color(CHALK_WHITE),
+                            )
+                            .fill(ELEVATED_CTRL),
+                        )
+                        .clicked()
+                    {
+                        let track = state.outro_target_track;
+                        state.add_text_overlay_on_track("WATCH UNTIL THE END", track);
+                        if let Some(last) = state.project.active_seq_mut().text_overlays.last_mut()
+                        {
+                            last.pos_y_norm = 0.45;
+                            last.font_size_px = 58.0;
+                            last.motion = OutroMotion::ZoomPop;
+                            last.text_effect = TextAppearEffect::WordPop;
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_sized(
+                            [ui.available_width(), 26.0],
+                            egui::Button::new(
+                                RichText::new("+ Typewriter Chapter Heading").color(CHALK_WHITE),
+                            )
+                            .fill(ELEVATED_CTRL),
+                        )
+                        .clicked()
+                    {
+                        let track = state.outro_target_track;
+                        state.add_text_overlay_on_track("CHAPTER 01 — INTRODUCTION", track);
+                        if let Some(last) = state.project.active_seq_mut().text_overlays.last_mut()
+                        {
+                            last.pos_y_norm = 0.50;
+                            last.motion = OutroMotion::SlideLeft;
+                            last.text_effect = TextAppearEffect::Typewriter;
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Quick End-Card Presets")
+                                .strong()
+                                .color(TRACK_TITLE_AMBER)
+                                .size(11.5),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .small_button(
+                                    RichText::new("Custom Builder →").color(ELECTRIC_LIME),
+                                )
+                                .clicked()
+                            {
+                                state.library_tab = LibraryTab::Outros;
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                    for tpl in OUTRO_TEMPLATES {
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 26.0],
+                                egui::Button::new(
+                                    RichText::new(format!("+ {}", tpl.name))
+                                        .color(CHALK_WHITE)
+                                        .size(11.0),
+                                )
+                                .fill(ELEVATED_CTRL),
+                            )
+                            .clicked()
+                        {
+                            state.drop_outro_template_at_end(tpl);
+                        }
+                        ui.add_space(3.0);
+                    }
+                });
+        }
+        LibraryTab::Outros => {
+            render_outro_builder_panel(ui, state);
+        }
+    }
+}
+
+/// Expanded 6-Tab Inspector (`Video | Audio | Effects | Trans | Subs | File`).
+fn render_edit_inspector_body(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    ui.horizontal_wrapped(|ui| {
+        let tabs = [
+            (InspectorTab::Video, "Video"),
+            (InspectorTab::Audio, "Audio"),
+            (InspectorTab::Effects, "Effects"),
+            (InspectorTab::Transition, "Trans"),
+            (InspectorTab::Subtitles, "Subs"),
+            (InspectorTab::File, "File"),
+        ];
+        for (t, lbl) in tabs {
+            if tab_chip(ui, lbl, state.inspector_tab == t) {
+                state.inspector_tab = t;
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.separator();
+    ui.add_space(6.0);
+
+    egui::ScrollArea::vertical()
+        .id_salt("edit_inspector_scroll")
+        .show(ui, |ui| match state.inspector_tab {
+            InspectorTab::Video => render_inspector_video_tab(ui, state, ffmpeg),
+            InspectorTab::Audio => render_inspector_audio_tab(ui, state),
+            InspectorTab::Effects => render_inspector_effects_tab(ui, state),
+            InspectorTab::Transition => render_inspector_transition_tab(ui, state),
+            InspectorTab::Subtitles => render_inspector_subtitles_tab(ui, state),
+            InspectorTab::File => render_inspector_file_tab(ui, state, ffmpeg),
+        });
 }
 
 fn render_inspector_video_tab(
@@ -504,7 +1047,7 @@ fn render_inspector_video_tab(
             );
             ui.add_space(4.0);
 
-            // Transform Section (matching Screenshot 3)
+            // Transform Section
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
                     RichText::new("Transform")
@@ -535,10 +1078,10 @@ fn render_inspector_video_tab(
             });
             ui.add_space(5.0);
 
-            // Cropping Section
+            // Cropping & Feather Section
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Cropping")
+                    RichText::new("Cropping & Matte")
                         .strong()
                         .color(CHALK_WHITE)
                         .size(11.0),
@@ -547,13 +1090,14 @@ fn render_inspector_video_tab(
                 ui.add(egui::Slider::new(&mut clip.crop_right, 0.0..=0.45).text("Right"));
                 ui.add(egui::Slider::new(&mut clip.crop_top, 0.0..=0.45).text("Top"));
                 ui.add(egui::Slider::new(&mut clip.crop_bottom, 0.0..=0.45).text("Bottom"));
+                ui.add(egui::Slider::new(&mut clip.crop_feather, 0.0..=1.0).text("Edge Feather"));
             });
             ui.add_space(5.0);
 
-            // Composite & Speed Section
+            // Composite, Lens & Retime Section
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Composite & Speed")
+                    RichText::new("Composite, Speed & Retime")
                         .strong()
                         .color(CHALK_WHITE)
                         .size(11.0),
@@ -567,11 +1111,26 @@ fn render_inspector_video_tab(
                     });
                 ui.add(egui::Slider::new(&mut clip.opacity, 0.0..=1.0).text("Opacity"));
                 ui.add(egui::Slider::new(&mut clip.speed, 0.25..=4.0).text("Speed ×"));
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut clip.is_reversed, "Reverse");
                     ui.checkbox(&mut clip.is_freeze_frame, "Freeze");
                     ui.checkbox(&mut clip.stabilize_enabled, "Stabilize");
+                    ui.checkbox(&mut clip.retime_optical_flow, "Optical Flow");
                 });
+            });
+            ui.add_space(5.0);
+
+            // Quick Lens Finishing
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("Lens & Optical Finishing")
+                        .strong()
+                        .color(TRACK_OVERLAY_CYAN)
+                        .size(11.0),
+                );
+                ui.add(egui::Slider::new(&mut clip.vignette_amount, 0.0..=1.0).text("Vignette"));
+                ui.add(egui::Slider::new(&mut clip.sharpen_amount, 0.0..=1.0).text("Sharpen"));
+                ui.add(egui::Slider::new(&mut clip.blur_amount, 0.0..=1.0).text("Soft Blur"));
             });
 
             let clip_path = clip.file_path.clone();
@@ -602,6 +1161,7 @@ fn render_inspector_video_tab(
             });
         }
         Selection::Text(tid) => {
+            let t_tracks = state.project.active_seq().effective_title_tracks();
             if let Some(ov) = state
                 .project
                 .active_seq_mut()
@@ -610,34 +1170,130 @@ fn render_inspector_video_tab(
                 .find(|t| t.id == tid)
             {
                 ui.label(
-                    RichText::new("Title Overlay Inspector")
-                        .strong()
-                        .color(TRACK_TITLE_AMBER)
-                        .size(12.0),
+                    RichText::new(if ov.outro.is_some() {
+                        "Custom Channel Outro Inspector"
+                    } else {
+                        "Animated Title Overlay Inspector"
+                    })
+                    .strong()
+                    .color(TRACK_TITLE_AMBER)
+                    .size(12.0),
                 );
-                ui.add(egui::TextEdit::singleline(&mut ov.text).hint_text("Title text"));
-                ui.add(egui::Slider::new(&mut ov.font_size_px, 16.0..=96.0).text("Font px"));
-                ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
-                ui.add(egui::Slider::new(&mut ov.pos_y_norm, 0.05..=0.95).text("Pos Y"));
-                ui.horizontal(|ui| {
-                    ui.label("Color Hex:");
-                    ui.text_edit_singleline(&mut ov.color_hex);
+                ui.add_space(4.0);
+
+                inset_panel_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Text:");
+                        ui.text_edit_singleline(&mut ov.text);
+                    });
+                    let mut dur_s = ov.duration_ms as f32 / 1000.0;
+                    if ui
+                        .add(egui::Slider::new(&mut dur_s, 1.0..=20.0).text("Duration (s)"))
+                        .changed()
+                    {
+                        ov.duration_ms = (dur_s * 1000.0).round() as u64;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Layer:");
+                        for ti in 0..t_tracks {
+                            if tab_chip(ui, &format!("T{}", ti + 1), ov.track_index == ti) {
+                                ov.track_index = ti;
+                            }
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut ov.font_size_px, 16.0..=96.0).text("Font px"));
+                    ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
+                    ui.add(egui::Slider::new(&mut ov.pos_y_norm, 0.05..=0.95).text("Pos Y"));
+                    ui.horizontal(|ui| {
+                        ui.label("Color Hex:");
+                        ui.text_edit_singleline(&mut ov.color_hex);
+                    });
+                    ui.checkbox(&mut ov.background_plate, "Dark Title Plate");
                 });
-                ui.checkbox(&mut ov.background_plate, "Dark Title Plate");
+
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Motion & Text Appearing Effect")
+                            .strong()
+                            .color(ELECTRIC_LIME)
+                            .size(11.0),
+                    );
+                    egui::ComboBox::from_label("Motion")
+                        .selected_text(ov.motion.label())
+                        .show_ui(ui, |ui| {
+                            for m in OutroMotion::ALL {
+                                ui.selectable_value(&mut ov.motion, m, m.label());
+                            }
+                        });
+                    egui::ComboBox::from_label("Text Effect")
+                        .selected_text(ov.text_effect.label())
+                        .show_ui(ui, |ui| {
+                            for fx in TextAppearEffect::ALL {
+                                ui.selectable_value(&mut ov.text_effect, fx, fx.label());
+                            }
+                        });
+                    if let Some(ref mut cfg) = ov.outro {
+                        cfg.motion = ov.motion;
+                        cfg.text_effect = ov.text_effect;
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            for plat in OutroPlatform::ALL {
+                                if tab_chip(ui, plat.label(), cfg.platform == plat) {
+                                    cfg.platform = plat;
+                                }
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("Channel:");
+                            ui.text_edit_singleline(&mut cfg.channel_name);
+                        });
+                        ov.text = cfg.channel_name.clone();
+                        ui.horizontal(|ui| {
+                            ui.label("Handle:");
+                            ui.text_edit_singleline(&mut cfg.handle);
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label("CTA:");
+                            ui.text_edit_singleline(&mut cfg.cta_text);
+                        });
+                        egui::ComboBox::from_label("Card Style")
+                            .selected_text(cfg.bg_style.label())
+                            .show_ui(ui, |ui| {
+                                for bg in OutroBgStyle::ALL {
+                                    ui.selectable_value(&mut cfg.bg_style, bg, bg.label());
+                                }
+                            });
+                        ui.horizontal(|ui| {
+                            ui.label("Accent:");
+                            ui.text_edit_singleline(&mut cfg.accent_hex);
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut cfg.glow_halo, "Glow");
+                            ui.checkbox(&mut cfg.accent_bar, "Accent Bar");
+                            ui.checkbox(&mut cfg.sparkle_fx, "Sparkles");
+                            ui.checkbox(&mut cfg.drop_shadow, "Shadow");
+                        });
+                    }
+                });
             }
         }
         Selection::Audio(_) => {
             ui.label(
-                RichText::new("Audio clip selected — switch to the Audio tab above or Fairlight Audio page below.")
-                    .color(SILVER_MUTED)
-                    .size(11.0),
+                RichText::new(
+                    "Audio clip selected — switch to the Audio tab above or Fairlight Audio page below.",
+                )
+                .color(SILVER_MUTED)
+                .size(11.0),
             );
         }
         Selection::None => {
             ui.label(
-                RichText::new("Select any video, title, or audio clip on the timeline to inspect Transform, Crop, Composite, and Speed.")
-                    .color(SILVER_MUTED)
-                    .size(11.0),
+                RichText::new(
+                    "Select any video, title, outro, or audio clip on the timeline to inspect Transform, Crop, Retime, Motion, and Lens controls.",
+                )
+                .color(SILVER_MUTED)
+                .size(11.0),
             );
         }
     }
@@ -653,14 +1309,30 @@ fn render_inspector_audio_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .iter_mut()
                 .find(|x| x.id == id)
             {
-                ui.label(
-                    RichText::new(format!("Clip Audio — {}", c.display_name))
-                        .strong()
-                        .color(TRACK_AUDIO_EMERALD),
-                );
-                ui.add(egui::Slider::new(&mut c.volume, 0.0..=2.0).text("Volume"));
-                ui.checkbox(&mut c.is_muted, "Mute Clip Audio");
-                ui.checkbox(&mut c.voice_cleanup, "Voice Isolation / Cleanup (HPF + Denoise)");
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Clip Audio — {}", c.display_name))
+                            .strong()
+                            .color(TRACK_AUDIO_EMERALD),
+                    );
+                    ui.add(egui::Slider::new(&mut c.volume, 0.0..=2.0).text("Volume"));
+                    ui.add(egui::Slider::new(&mut c.audio_pan, -1.0..=1.0).text("Stereo Pan"));
+                    ui.add(
+                        egui::Slider::new(&mut c.audio_pitch_semitones, -12.0..=12.0)
+                            .text("Pitch (st)"),
+                    );
+                    ui.checkbox(&mut c.is_muted, "Mute Clip Audio");
+                    ui.checkbox(&mut c.voice_cleanup, "Voice Isolation (HPF + Denoise)");
+                    ui.checkbox(&mut c.audio_ducking, "Auto-Duck Background Music");
+                    if ui.small_button("Reset Clip Audio").clicked() {
+                        c.volume = 1.0;
+                        c.audio_pan = 0.0;
+                        c.audio_pitch_semitones = 0.0;
+                        c.is_muted = false;
+                        c.voice_cleanup = false;
+                        c.audio_ducking = false;
+                    }
+                });
             }
         }
         Selection::Audio(id) => {
@@ -671,54 +1343,156 @@ fn render_inspector_audio_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .iter_mut()
                 .find(|x| x.id == id)
             {
-                ui.label(
-                    RichText::new(format!("Audio Clip — {}", a.display_name))
-                        .strong()
-                        .color(TRACK_AUDIO_EMERALD),
-                );
-                ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).text("Volume"));
-                ui.checkbox(&mut a.is_muted, "Mute");
-                let mut fi = a.fade_in_ms as f32 / 1000.0;
-                let mut fo = a.fade_out_ms as f32 / 1000.0;
-                if ui.add(egui::Slider::new(&mut fi, 0.0..=5.0).text("Fade In (s)")).changed() {
-                    a.fade_in_ms = (fi * 1000.0).round() as u64;
-                }
-                if ui.add(egui::Slider::new(&mut fo, 0.0..=5.0).text("Fade Out (s)")).changed() {
-                    a.fade_out_ms = (fo * 1000.0).round() as u64;
-                }
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!("Audio Clip — {}", a.display_name))
+                            .strong()
+                            .color(TRACK_AUDIO_EMERALD),
+                    );
+                    ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).text("Volume"));
+                    ui.add(egui::Slider::new(&mut a.pan, -1.0..=1.0).text("Stereo Pan"));
+                    ui.add(
+                        egui::Slider::new(&mut a.pitch_semitones, -12.0..=12.0).text("Pitch (st)"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut a.is_muted, "Mute");
+                        ui.checkbox(&mut a.auto_ducking, "Auto-Duck Under Speech");
+                    });
+                });
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Fades & Envelope")
+                            .strong()
+                            .color(CHALK_WHITE)
+                            .size(11.0),
+                    );
+                    let mut fi = a.fade_in_ms as f32 / 1000.0;
+                    let mut fo = a.fade_out_ms as f32 / 1000.0;
+                    if ui
+                        .add(egui::Slider::new(&mut fi, 0.0..=6.0).text("Fade In (s)"))
+                        .changed()
+                    {
+                        a.fade_in_ms = (fi * 1000.0).round() as u64;
+                    }
+                    if ui
+                        .add(egui::Slider::new(&mut fo, 0.0..=6.0).text("Fade Out (s)"))
+                        .changed()
+                    {
+                        a.fade_out_ms = (fo * 1000.0).round() as u64;
+                    }
+                    egui::ComboBox::from_label("Fade Curve")
+                        .selected_text(a.fade_curve.label())
+                        .show_ui(ui, |ui| {
+                            for curve in EasingCurve::ALL {
+                                ui.selectable_value(&mut a.fade_curve, curve, curve.label());
+                            }
+                        });
+                });
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("3-Band Clip Tone EQ")
+                            .strong()
+                            .color(TRACK_OVERLAY_CYAN)
+                            .size(11.0),
+                    );
+                    ui.add(egui::Slider::new(&mut a.eq_bass_db, -12.0..=12.0).text("Bass (dB)"));
+                    ui.add(egui::Slider::new(&mut a.eq_mid_db, -12.0..=12.0).text("Mid (dB)"));
+                    ui.add(
+                        egui::Slider::new(&mut a.eq_treble_db, -12.0..=12.0).text("Treble (dB)"),
+                    );
+                });
             }
         }
         _ => {
             ui.label(
-                RichText::new("Select a video or audio clip to adjust clip gain, fades, and voice cleanup. Use the Fairlight Audio page below for full 5-band EQ & Dynamics.")
-                    .color(SILVER_MUTED)
-                    .size(11.0),
+                RichText::new(
+                    "Select a video or audio clip to adjust Volume, Pan, Pitch, Voice Isolation, Fades, Auto-Ducking, and 3-Band EQ.",
+                )
+                .color(SILVER_MUTED)
+                .size(11.0),
             );
         }
     }
 }
 
 fn render_inspector_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    let mut open_fx_library = false;
     if let Some(c) = state.selected_video_clip_mut() {
         let fx_name = find_effect(c.effect_id.as_deref())
             .map(|e| e.name)
             .unwrap_or("None");
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("Active FX: {fx_name}")).strong().color(ELECTRIC_LIME));
-            if c.effect_id.is_some() && ui.small_button("Clear").clicked() {
-                c.effect_id = None;
-            }
-        });
-        ui.add_space(6.0);
         inset_panel_frame().show(ui, |ui| {
-            ui.label(RichText::new("Quick Clip Grade").strong().color(CHALK_WHITE).size(11.0));
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Active FX: {fx_name}"))
+                        .strong()
+                        .color(ELECTRIC_LIME),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if c.effect_id.is_some() && ui.small_button("Clear").clicked() {
+                        c.effect_id = None;
+                    }
+                    if ui
+                        .small_button(RichText::new("60 FX →").color(TRACK_OVERLAY_CYAN))
+                        .clicked()
+                    {
+                        open_fx_library = true;
+                    }
+                });
+            });
+            ui.add(egui::Slider::new(&mut c.effect_intensity, 0.0..=1.5).text("FX Intensity"));
+            ui.checkbox(&mut c.effect_bypass, "Bypass Effect (Compare Original)");
+        });
+
+        ui.add_space(5.0);
+        inset_panel_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Color & Tone Adjustments")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(11.0),
+            );
             ui.add(egui::Slider::new(&mut c.brightness, -0.5..=0.5).text("Brightness"));
             ui.add(egui::Slider::new(&mut c.contrast, 0.2..=2.0).text("Contrast"));
             ui.add(egui::Slider::new(&mut c.saturation, 0.0..=2.5).text("Saturation"));
+            ui.add(egui::Slider::new(&mut c.temperature, -1.0..=1.0).text("Temperature"));
+            ui.add(egui::Slider::new(&mut c.tint, -1.0..=1.0).text("Tint"));
+            ui.add(egui::Slider::new(&mut c.highlights, -1.0..=1.0).text("Highlights"));
+            ui.add(egui::Slider::new(&mut c.shadows, -1.0..=1.0).text("Shadows"));
+            if ui.small_button("Reset Adjustments").clicked() {
+                c.brightness = 0.0;
+                c.contrast = 1.0;
+                c.saturation = 1.0;
+                c.temperature = 0.0;
+                c.tint = 0.0;
+                c.highlights = 0.0;
+                c.shadows = 0.0;
+            }
         });
-        ui.add_space(6.0);
+
+        ui.add_space(5.0);
         inset_panel_frame().show(ui, |ui| {
-            ui.label(RichText::new("Chroma Key (Green Screen)").strong().color(TRACK_VFX_VIOLET).size(11.0));
+            ui.label(
+                RichText::new("Detail, Blur & Vignette")
+                    .strong()
+                    .color(CHALK_WHITE)
+                    .size(11.0),
+            );
+            ui.add(egui::Slider::new(&mut c.sharpen_amount, 0.0..=1.0).text("Sharpen"));
+            ui.add(egui::Slider::new(&mut c.blur_amount, 0.0..=1.0).text("Gaussian Blur"));
+            ui.add(egui::Slider::new(&mut c.vignette_amount, 0.0..=1.0).text("Vignette"));
+        });
+
+        ui.add_space(5.0);
+        inset_panel_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Chroma Key (Green / Blue Screen)")
+                    .strong()
+                    .color(TRACK_VFX_VIOLET)
+                    .size(11.0),
+            );
             ui.checkbox(&mut c.chroma_key_enabled, "Enable Chroma Key");
             if c.chroma_key_enabled {
                 ui.horizontal(|ui| {
@@ -726,12 +1500,15 @@ fn render_inspector_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     ui.text_edit_singleline(&mut c.chroma_key_color_hex);
                 });
                 ui.add(egui::Slider::new(&mut c.chroma_key_similarity, 0.05..=0.65).text("Tolerance"));
+                ui.add(egui::Slider::new(&mut c.chroma_key_blend, 0.0..=0.45).text("Edge Blend"));
+                ui.checkbox(&mut c.chroma_spill_suppress, "Spill Suppression");
             }
         });
-        ui.add_space(6.0);
+
+        ui.add_space(5.0);
         ui.label(
             RichText::new(format!(
-                "VFX Node Graph: {} active filters • Color Nodes: {}",
+                "VFX Node Graph: {} filters • Color Nodes: {}",
                 c.vfx_graph.compile_vf().len(),
                 c.color_graph.nodes.len()
             ))
@@ -740,43 +1517,170 @@ fn render_inspector_effects_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
         );
     } else {
         ui.label(
-            RichText::new("Select a video clip to inspect applied effects, quick grade, and chroma key.")
+            RichText::new("Select a video clip to inspect effects, color tone, blur/sharpen, and chroma key.")
                 .color(SILVER_MUTED)
                 .size(11.0),
         );
+        if ui
+            .small_button(RichText::new("Open 60 Effects Library →").color(ELECTRIC_LIME))
+            .clicked()
+        {
+            open_fx_library = true;
+        }
+    }
+    if open_fx_library {
+        state.right_dock_mode = RightDockMode::Library;
+        state.library_tab = LibraryTab::Effects;
     }
 }
 
 fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    let mut open_tr_library = false;
     if let Some(c) = state.selected_video_clip_mut() {
-        let tr_name = find_transition(c.transition_id.as_deref())
+        let out_name = find_transition(c.transition_id.as_deref())
             .map(|t| t.name)
             .unwrap_or("Hard Cut (None)");
-        ui.label(
-            RichText::new(format!("Outgoing Transition: {tr_name}"))
-                .strong()
-                .color(ELECTRIC_LIME),
-        );
-        let mut secs = c.transition_duration_ms as f32 / 1000.0;
-        if ui
-            .add(egui::Slider::new(&mut secs, 0.2..=2.5).text("Duration (s)"))
-            .changed()
-        {
-            c.transition_duration_ms = (secs * 1000.0).round() as u64;
-        }
-        if c.transition_id.is_some() && ui.small_button("Remove Transition").clicked() {
-            c.transition_id = None;
-        }
+        let in_name = find_transition(c.incoming_transition_id.as_deref())
+            .map(|t| t.name)
+            .unwrap_or("Hard Cut (None)");
+
+        inset_panel_frame().show(ui, |ui| {
+            ui.label(
+                RichText::new("Outgoing Transition")
+                    .strong()
+                    .color(ELECTRIC_LIME)
+                    .size(11.5),
+            );
+            egui::ComboBox::from_id_salt("out_tr_combo")
+                .selected_text(out_name)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(c.transition_id.is_none(), "Hard Cut (None)")
+                        .clicked()
+                    {
+                        c.transition_id = None;
+                    }
+                    for tr in TRANSITIONS_50 {
+                        let sel = c.transition_id.as_deref() == Some(tr.id);
+                        if ui
+                            .selectable_label(sel, format!("{} [{}]", tr.name, tr.category))
+                            .clicked()
+                        {
+                            c.transition_id = Some(tr.id.to_string());
+                        }
+                    }
+                });
+
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("Incoming Transition")
+                    .strong()
+                    .color(TRACK_OVERLAY_CYAN)
+                    .size(11.5),
+            );
+            egui::ComboBox::from_id_salt("in_tr_combo")
+                .selected_text(in_name)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(c.incoming_transition_id.is_none(), "Hard Cut (None)")
+                        .clicked()
+                    {
+                        c.incoming_transition_id = None;
+                    }
+                    for tr in TRANSITIONS_50 {
+                        let sel = c.incoming_transition_id.as_deref() == Some(tr.id);
+                        if ui
+                            .selectable_label(sel, format!("{} [{}]", tr.name, tr.category))
+                            .clicked()
+                        {
+                            c.incoming_transition_id = Some(tr.id.to_string());
+                        }
+                    }
+                });
+
+            ui.add_space(6.0);
+            let mut secs = c.transition_duration_ms as f32 / 1000.0;
+            if ui
+                .add(egui::Slider::new(&mut secs, 0.2..=3.0).text("Duration (s)"))
+                .changed()
+            {
+                c.transition_duration_ms = (secs * 1000.0).round() as u64;
+            }
+            egui::ComboBox::from_label("Easing Curve")
+                .selected_text(c.transition_curve.label())
+                .show_ui(ui, |ui| {
+                    for curve in EasingCurve::ALL {
+                        ui.selectable_value(&mut c.transition_curve, curve, curve.label());
+                    }
+                });
+
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .small_button(RichText::new("Quick Dissolve").color(ELECTRIC_LIME))
+                    .clicked()
+                {
+                    c.transition_id = Some("tr_dissolve".to_string());
+                    c.transition_duration_ms = 650;
+                }
+                if (c.transition_id.is_some() || c.incoming_transition_id.is_some())
+                    && ui.small_button("Clear Both").clicked()
+                {
+                    c.transition_id = None;
+                    c.incoming_transition_id = None;
+                }
+                if ui
+                    .small_button(RichText::new("Browse 50 Trans →").color(TRACK_OVERLAY_CYAN))
+                    .clicked()
+                {
+                    open_tr_library = true;
+                }
+            });
+        });
     } else {
         ui.label(
-            RichText::new("Select a V1 clip and pick any of the 50 transitions from the left Toolbox.")
-                .color(SILVER_MUTED)
-                .size(11.0),
+            RichText::new(
+                "Select a video clip on the timeline to configure incoming & outgoing transitions, duration, and easing curves.",
+            )
+            .color(SILVER_MUTED)
+            .size(11.0),
         );
+        if ui
+            .small_button(RichText::new("Browse 50 Transitions →").color(ELECTRIC_LIME))
+            .clicked()
+        {
+            open_tr_library = true;
+        }
+    }
+    if open_tr_library {
+        state.right_dock_mode = RightDockMode::Library;
+        state.library_tab = LibraryTab::Transitions;
     }
 }
 
 fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    let sub_tracks = state.project.active_seq().effective_subtitle_tracks();
+    if state.active_subtitle_track >= sub_tracks {
+        state.active_subtitle_track = sub_tracks.saturating_sub(1);
+    }
+
+    // Subtitle Layer Picker + Add Layer
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Sub Layer:").color(SILVER_MUTED).size(10.5));
+        for si in 0..sub_tracks {
+            if tab_chip(ui, &format!("Sub{}", si + 1), state.active_subtitle_track == si) {
+                state.active_subtitle_track = si;
+            }
+        }
+        if ui
+            .small_button(RichText::new("+Sub Layer").color(TRACK_SUBTITLE_TEAL))
+            .clicked()
+        {
+            state.add_subtitle_track_layer();
+        }
+    });
+    ui.add_space(4.0);
+
     ui.horizontal_wrapped(|ui| {
         if ui
             .add(
@@ -786,17 +1690,24 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             .clicked()
         {
             let st = state.playhead_ms;
+            let trk = state.active_subtitle_track;
             state.project.active_seq_mut().subtitle_cues.push(SubtitleCue {
                 id: new_id(),
                 start_ms: st,
                 end_ms: st + 3_000,
                 text: "New subtitle line".to_string(),
+                track_index: trk,
                 speaker: "Speaker 1".to_string(),
                 language: "en".to_string(),
                 font_size_px: 34.0,
                 color_hex: "#FFFFFF".to_string(),
                 background_plate: true,
+                pos_y_norm: 0.90,
+                outline_enabled: true,
+                plate_opacity: 0.72,
+                word_pop: false,
             });
+            state.status_banner = format!("Added subtitle cue on Sub{}", trk + 1);
         }
         if ui.small_button("Import SRT/VTT").clicked() {
             if let Some(p) = rfd::FileDialog::new()
@@ -804,10 +1715,15 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .pick_file()
             {
                 if let Ok(txt) = std::fs::read_to_string(&p) {
-                    let parsed = parse_subtitles(&txt);
+                    let trk = state.active_subtitle_track;
+                    let mut parsed = parse_subtitles(&txt);
+                    for cue in &mut parsed {
+                        cue.track_index = trk;
+                    }
                     let cnt = parsed.len();
                     state.project.active_seq_mut().subtitle_cues.extend(parsed);
-                    state.status_banner = format!("Imported {cnt} subtitle cues");
+                    state.status_banner =
+                        format!("Imported {cnt} subtitle cues onto Sub{}", trk + 1);
                 }
             }
         }
@@ -823,15 +1739,75 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             }
         }
     });
-    ui.add_space(6.0);
 
+    ui.add_space(6.0);
+    // Global Subtitle Style Preset Bar (applies to all cues on active subtitle layer)
+    inset_panel_frame().show(ui, |ui| {
+        ui.label(
+            RichText::new(format!(
+                "Style Presets — Sub{}",
+                state.active_subtitle_track + 1
+            ))
+            .strong()
+            .color(TRACK_SUBTITLE_TEAL)
+            .size(11.0),
+        );
+        ui.horizontal_wrapped(|ui| {
+            let trk = state.active_subtitle_track;
+            if ui.small_button("Classic Cinema").clicked() {
+                for c in &mut state.project.active_seq_mut().subtitle_cues {
+                    if c.track_index == trk {
+                        c.color_hex = "#FFFFFF".to_string();
+                        c.font_size_px = 34.0;
+                        c.background_plate = true;
+                        c.plate_opacity = 0.72;
+                        c.outline_enabled = true;
+                        c.word_pop = false;
+                        c.pos_y_norm = 0.90;
+                    }
+                }
+            }
+            if ui.small_button("Viral Reels Pop").clicked() {
+                for c in &mut state.project.active_seq_mut().subtitle_cues {
+                    if c.track_index == trk {
+                        c.color_hex = "#FFE600".to_string();
+                        c.font_size_px = 42.0;
+                        c.background_plate = true;
+                        c.plate_opacity = 0.85;
+                        c.outline_enabled = true;
+                        c.word_pop = true;
+                        c.pos_y_norm = 0.74;
+                    }
+                }
+            }
+            if ui.small_button("Minimal Outline").clicked() {
+                for c in &mut state.project.active_seq_mut().subtitle_cues {
+                    if c.track_index == trk {
+                        c.color_hex = "#FFFFFF".to_string();
+                        c.font_size_px = 32.0;
+                        c.background_plate = false;
+                        c.outline_enabled = true;
+                        c.word_pop = false;
+                        c.pos_y_norm = 0.91;
+                    }
+                }
+            }
+        });
+    });
+
+    ui.add_space(6.0);
     let mut delete_id: Option<String> = None;
+    let active_sub_trk = state.active_subtitle_track;
     for cue in &mut state.project.active_seq_mut().subtitle_cues {
+        if cue.track_index != active_sub_trk {
+            continue;
+        }
         inset_panel_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "{} → {}",
+                        "Sub{} • {} → {}",
+                        cue.track_index + 1,
                         format_timecode(cue.start_ms, 30),
                         format_timecode(cue.end_ms, 30)
                     ))
@@ -851,8 +1827,20 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             ui.text_edit_singleline(&mut cue.text);
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Speaker:").color(SILVER_MUTED).size(10.0));
-                ui.text_edit_singleline(&mut cue.speaker);
+                ui.add(egui::TextEdit::singleline(&mut cue.speaker).desired_width(110.0));
+                ui.label(RichText::new("Hex:").color(SILVER_MUTED).size(10.0));
+                ui.add(egui::TextEdit::singleline(&mut cue.color_hex).desired_width(66.0));
             });
+            ui.add(egui::Slider::new(&mut cue.font_size_px, 18.0..=64.0).text("Size px"));
+            ui.add(egui::Slider::new(&mut cue.pos_y_norm, 0.15..=0.95).text("Vertical Y"));
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut cue.background_plate, "Plate");
+                ui.checkbox(&mut cue.outline_enabled, "Outline");
+                ui.checkbox(&mut cue.word_pop, "Word Pop");
+            });
+            if cue.background_plate {
+                ui.add(egui::Slider::new(&mut cue.plate_opacity, 0.1..=1.0).text("Plate Opacity"));
+            }
         });
         ui.add_space(3.0);
     }
@@ -865,18 +1853,76 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     }
 }
 
-fn render_inspector_file_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
-    // Brand Watermark & Project Metadata
+fn render_inspector_file_tab(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    // Project Identity & Timeline Settings
+    inset_panel_frame().show(ui, |ui| {
+        ui.label(
+            RichText::new("Project & Sequence Settings")
+                .strong()
+                .color(ELECTRIC_LIME)
+                .size(11.0),
+        );
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Title:").color(SILVER_MUTED).size(10.5));
+            ui.text_edit_singleline(&mut state.project.title);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Aspect:").color(SILVER_MUTED).size(10.5));
+            for asp in AspectRatio::ALL {
+                if tab_chip(ui, asp.label(), state.project.aspect_ratio == asp) {
+                    state.project.aspect_ratio = asp;
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("FPS:").color(SILVER_MUTED).size(10.5));
+            let cur_fps = state.project.active_seq().fps;
+            for fps in [24u32, 30, 60] {
+                if tab_chip(ui, &format!("{fps}"), cur_fps == fps) {
+                    state.project.active_seq_mut().fps = fps;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Save Project…").clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .set_file_name(format!("{}.lumacut.json", state.project.title))
+                    .add_filter("LumaCut Project", &["json", "lumacut"])
+                    .save_file()
+                {
+                    state.save_project_to(p);
+                }
+            }
+            if ui.small_button("Open Project…").clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("LumaCut Project", &["json", "lumacut"])
+                    .pick_file()
+                {
+                    state.open_project_file(p);
+                }
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+
+    // Brand Watermark Configuration
     inset_panel_frame().show(ui, |ui| {
         ui.label(
             RichText::new("Brand Watermark")
                 .strong()
-                .color(ELECTRIC_LIME)
+                .color(CHALK_WHITE)
                 .size(11.0),
         );
         let wm = &mut state.project.watermark;
         ui.checkbox(&mut wm.enabled, "Burn Brand Watermark");
         ui.text_edit_singleline(&mut wm.text);
+        ui.add(egui::Slider::new(&mut wm.font_size, 12.0..=56.0).text("Font Size"));
         ui.add(egui::Slider::new(&mut wm.opacity, 0.1..=1.0).text("Opacity"));
         egui::ComboBox::from_label("Position")
             .selected_text(wm.position.label())
@@ -888,14 +1934,28 @@ fn render_inspector_file_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     });
 
     ui.add_space(6.0);
-    if let Some(clip) = state.selected_video_clip() {
+    if let Some(clip) = state.selected_video_clip().cloned() {
         inset_panel_frame().show(ui, |ui| {
-            ui.label(RichText::new("Selected Clip File").strong().color(CHALK_WHITE).size(11.0));
-            ui.label(RichText::new(format!("Name: {}", clip.display_name)).color(SILVER_MUTED).size(10.5));
             ui.label(
-                RichText::new(format!("Resolution: {}×{}", clip.width, clip.height))
-                    .color(SILVER_MUTED)
+                RichText::new("Selected Source Clip")
+                    .strong()
+                    .color(TRACK_OVERLAY_CYAN)
+                    .size(11.0),
+            );
+            ui.label(
+                RichText::new(format!("Name: {}", clip.display_name))
+                    .color(CHALK_WHITE)
                     .size(10.5),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Resolution: {}×{} • Duration: {}",
+                    clip.width,
+                    clip.height,
+                    format_timecode(clip.duration_ms(), 30)
+                ))
+                .color(SILVER_MUTED)
+                .size(10.5),
             );
             ui.label(
                 RichText::new(format!(
@@ -910,10 +1970,18 @@ fn render_inspector_file_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 .size(10.5),
             );
             ui.label(RichText::new(&clip.file_path).color(SLATE_DIM).size(9.5));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.small_button("Build 720p Proxy").clicked() {
+                    state.proxy_generating.insert(clip.file_path.clone());
+                    ffmpeg.generate_proxy_720p_async(clip.file_path.clone());
+                    state.status_banner = format!("Generating 720p proxy for '{}'…", clip.display_name);
+                }
+            });
         });
     } else {
         ui.label(
-            RichText::new("Select a clip to view its source file path and resolution.")
+            RichText::new("Select a clip on the timeline to inspect source metadata and proxy status.")
                 .color(SILVER_MUTED)
                 .size(10.5),
         );

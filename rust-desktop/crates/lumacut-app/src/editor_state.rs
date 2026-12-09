@@ -3,16 +3,18 @@ use crate::catalog::{default_export_presets, find_effect, OutroTemplate};
 use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService, LoudnessReport};
 use crate::models::{
     evaluate_clip_transform, new_id, ActiveWorkspace, AspectRatio, AudioClip, ChapterMarker,
-    ColorGradeGraph, ColorNode, ColorSpace, CompositeMode, ContainerFormat, EasingCurve, EditTool,
-    EncoderMode, ExportPreset, GalleryStill, KeyframeProperty, MediaAsset, MediaKind,
-    PerformanceMode, ProjectDocument, RenderJob, RenderJobStatus, RenderRangeMode, SubtitleCue,
-    TextOverlay, TimelineSequence, TransformKeyframe, VfxNodeGraph, VfxNodeKind, VideoClip,
-    VideoCodec, WorkspaceSettings,
+    ColorGradeGraph, ColorNode, ColorSpace, CompositeMode, ContainerFormat, CustomOutroConfig,
+    EasingCurve, EditTool, EncoderMode, ExportPreset, GalleryStill, KeyframeProperty, MediaAsset,
+    MediaKind, OutroMotion, PerformanceMode, ProjectDocument, RecentProjectEntry, RenderJob,
+    RenderJobStatus, RenderRangeMode, SubtitleCue, TextAppearEffect, TextOverlay, TimelineSequence,
+    TransformKeyframe, VfxNodeGraph, VfxNodeKind, VideoClip, VideoCodec, WorkspaceSettings,
 };
+use crate::offline_models::{resolve_models_dir, OfflineModelManager};
+use crate::thumbnails::ThumbnailCache;
 use lumacut_mpv::{MpvGpuPlayer, MpvVisualParams};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryTab {
@@ -21,6 +23,43 @@ pub enum LibraryTab {
     Text,
     Transitions,
     Effects,
+    Outros,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightDockMode {
+    Inspector,
+    Library,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    Hardware,
+    CloudAiKeys,
+    OfflineModels,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaSortMode {
+    Recent,
+    NameAsc,
+    DurationDesc,
+}
+
+impl MediaSortMode {
+    pub const ALL: [MediaSortMode; 3] = [
+        MediaSortMode::Recent,
+        MediaSortMode::NameAsc,
+        MediaSortMode::DurationDesc,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaSortMode::Recent => "Recent",
+            MediaSortMode::NameAsc => "Name A–Z",
+            MediaSortMode::DurationDesc => "Duration",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +114,15 @@ pub struct LumaCutState {
     pub show_media_pool: bool,
     pub show_toolbox: bool,
     pub show_settings_modal: bool,
+    pub show_shortcuts_modal: bool,
+    pub right_dock_mode: RightDockMode,
+    pub settings_tab: SettingsTab,
+
+    // Welcome Back hub inline New Project creator
+    pub welcome_new_project_open: bool,
+    pub welcome_new_title: String,
+    pub welcome_new_aspect: AspectRatio,
+    pub welcome_new_fps: u32,
 
     // Playback & timeline navigation
     pub playhead_ms: u64,
@@ -86,20 +134,30 @@ pub struct LumaCutState {
     pub selected_kf_id: Option<String>,
     pub snap_guide_label: Option<String>,
 
-    // Media Workspace state
+    // Media Workspace & Edit Media Pool state
     pub selected_bin_folder: String, // "all", "4k", "proxies", "video", "audio", "images", "duplicates", or folder id
+    pub media_pool_category: String, // "all", "video", "audio", "images", "speech", "processed"
+    pub media_sort_mode: MediaSortMode,
     pub media_search: String,
     pub selected_media_asset_id: Option<String>,
     pub new_bin_name: String,
     pub new_tag_input: String,
 
-    // Edit Workspace library & inspector
+    // Edit Workspace library (Right Dock), Outro Builder & Inspector
     pub library_tab: LibraryTab,
     pub transition_category: String,
     pub effect_category: String,
     pub search_query: String,
     pub inspector_tab: InspectorTab,
     pub selection: Selection,
+    pub outro_draft: CustomOutroConfig,
+    pub outro_draft_duration_secs: f32,
+    pub outro_target_track: usize,
+    pub active_subtitle_track: usize,
+
+    // Video thumbnail GPU cache & offline AI model downloader
+    pub thumbnails: ThumbnailCache,
+    pub offline_models: OfflineModelManager,
 
     // Color Workspace state
     pub selected_color_node_idx: usize,
@@ -165,6 +223,8 @@ impl LumaCutState {
             .unwrap_or_else(|| PathBuf::from("."));
         let recovery_available = autosave_file_path().exists();
         let vst3_list = scan_vst3_directories();
+        let models_dir = resolve_models_dir(&settings.ai_config.offline_models_dir);
+        let offline_models = OfflineModelManager::new(&models_dir);
 
         Self {
             project: ProjectDocument::default(),
@@ -179,8 +239,15 @@ impl LumaCutState {
             show_inline_mixer: true,
             show_inspector: true,
             show_media_pool: true,
-            show_toolbox: true,
+            show_toolbox: false,
             show_settings_modal: false,
+            show_shortcuts_modal: false,
+            right_dock_mode: RightDockMode::Inspector,
+            settings_tab: SettingsTab::Hardware,
+            welcome_new_project_open: false,
+            welcome_new_title: "Untitled Project".to_string(),
+            welcome_new_aspect: AspectRatio::Landscape16x9,
+            welcome_new_fps: 30,
             playhead_ms: 0,
             is_playing: false,
             shuttle_rate: 1.0,
@@ -190,6 +257,8 @@ impl LumaCutState {
             selected_kf_id: None,
             snap_guide_label: None,
             selected_bin_folder: "all".to_string(),
+            media_pool_category: "all".to_string(),
+            media_sort_mode: MediaSortMode::Recent,
             media_search: String::new(),
             selected_media_asset_id: None,
             new_bin_name: String::new(),
@@ -200,6 +269,12 @@ impl LumaCutState {
             search_query: String::new(),
             inspector_tab: InspectorTab::Video,
             selection: Selection::None,
+            outro_draft: CustomOutroConfig::default(),
+            outro_draft_duration_secs: 5.0,
+            outro_target_track: 0,
+            active_subtitle_track: 0,
+            thumbnails: ThumbnailCache::new(),
+            offline_models,
             selected_color_node_idx: 0,
             color_tool_tab: ColorToolTab::PrimaryWheels,
             active_scope: ScopeKind::RgbParade,
@@ -421,22 +496,97 @@ impl LumaCutState {
         save_workspace_settings(&self.settings);
     }
 
+    pub fn models_dir(&self) -> PathBuf {
+        resolve_models_dir(&self.settings.ai_config.offline_models_dir)
+    }
+
     pub fn new_project(&mut self, aspect: AspectRatio) {
+        self.new_project_configured("Untitled LumaCut Project".to_string(), aspect, 30);
+    }
+
+    pub fn new_project_configured(&mut self, title: String, aspect: AspectRatio, fps: u32) {
         self.is_playing = false;
-        self.project = ProjectDocument {
+        let clean_title = if title.trim().is_empty() {
+            "Untitled LumaCut Project".to_string()
+        } else {
+            title.trim().to_string()
+        };
+        let mut doc = ProjectDocument {
+            title: clean_title.clone(),
             aspect_ratio: aspect,
             ..ProjectDocument::default()
         };
+        if let Some(seq) = doc.sequences.first_mut() {
+            seq.fps = fps.clamp(24, 60);
+        }
+        self.project = doc;
+        let (w, h) = aspect.dimensions_for_height(1080);
+        self.deliver_width = w;
+        self.deliver_height = h;
+        self.deliver_fps = fps.clamp(24, 60);
         self.playhead_ms = 0;
         self.selection = Selection::None;
         self.project_file_path = None;
         self.unsaved_changes = false;
         self.show_welcome_hub = false;
+        self.welcome_new_project_open = false;
         self.active_workspace = ActiveWorkspace::Edit;
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.active_mpv_clip_id = None;
-        self.status_banner = format!("Created new {} project", aspect.label());
+        self.status_banner = format!("Created '{clean_title}' ({} • {} fps)", aspect.label(), fps);
+    }
+
+    pub fn record_recent_project(&mut self, path: &PathBuf) {
+        let path_s = path.to_string_lossy().to_string();
+        self.settings.recent_projects.retain(|p| p != &path_s);
+        self.settings.recent_projects.insert(0, path_s.clone());
+        self.settings.recent_projects.truncate(12);
+
+        let (w, h) = self.project.aspect_ratio.dimensions_for_height(1080);
+        let seq = self.project.active_seq();
+        let dur_ms = seq.total_duration_ms();
+        let fps = seq.fps.clamp(24, 60);
+        let preview_media_path = seq
+            .video_clips
+            .first()
+            .map(|c| c.file_path.clone())
+            .or_else(|| {
+                self.project
+                    .media_bin
+                    .iter()
+                    .find(|a| a.kind != MediaKind::Audio)
+                    .map(|a| a.file_path.clone())
+            });
+        let thumbnail_path = preview_media_path
+            .as_deref()
+            .map(|p| crate::thumbnails::cached_thumb_path_for(p).to_string_lossy().to_string());
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+
+        let entry = RecentProjectEntry {
+            path: path_s.clone(),
+            title: self.project.title.clone(),
+            width: w,
+            height: h,
+            fps,
+            duration_ms: dur_ms,
+            updated_epoch_secs: now_secs,
+            thumbnail_path,
+            preview_media_path,
+        };
+        self.settings.recent_project_entries.retain(|e| e.path != path_s);
+        self.settings.recent_project_entries.insert(0, entry);
+        self.settings.recent_project_entries.truncate(12);
+        save_workspace_settings(&self.settings);
+    }
+
+    pub fn remove_recent_project(&mut self, path_str: &str) {
+        self.settings.recent_projects.retain(|p| p != path_str);
+        self.settings.recent_project_entries.retain(|e| e.path != path_str);
+        save_workspace_settings(&self.settings);
     }
 
     pub fn open_project_file(&mut self, path: PathBuf) {
@@ -456,11 +606,7 @@ impl LumaCutState {
                 self.undo_stack.clear();
                 self.redo_stack.clear();
                 self.active_mpv_clip_id = None;
-                let path_s = path.to_string_lossy().to_string();
-                self.settings.recent_projects.retain(|p| p != &path_s);
-                self.settings.recent_projects.insert(0, path_s);
-                self.settings.recent_projects.truncate(12);
-                save_workspace_settings(&self.settings);
+                self.record_recent_project(&path);
                 self.status_banner = format!("Opened '{}'", self.project.title);
             }
             Err(e) => {
@@ -477,11 +623,7 @@ impl LumaCutState {
             Ok(()) => {
                 self.project_file_path = Some(path.clone());
                 self.unsaved_changes = false;
-                let path_s = path.to_string_lossy().to_string();
-                self.settings.recent_projects.retain(|p| p != &path_s);
-                self.settings.recent_projects.insert(0, path_s);
-                self.settings.recent_projects.truncate(12);
-                save_workspace_settings(&self.settings);
+                self.record_recent_project(&path);
                 self.status_banner = format!("Saved project to {}", path.display());
             }
             Err(e) => {
@@ -634,11 +776,16 @@ impl LumaCutState {
                                 start_ms: p.start_ms,
                                 end_ms: p.end_ms.min(p.start_ms + 3_500),
                                 text: format!("Scene {} — {}", idx + 1, p.clip.display_name),
+                                track_index: 0,
                                 speaker: "Speaker 1".to_string(),
                                 language: "en".to_string(),
                                 font_size_px: 34.0,
                                 color_hex: "#FFFFFF".to_string(),
                                 background_plate: true,
+                                pos_y_norm: 0.90,
+                                outline_enabled: true,
+                                plate_opacity: 0.72,
+                                word_pop: false,
                             });
                         }
                     }
@@ -736,6 +883,50 @@ impl LumaCutState {
                 }
                 BackgroundEvent::ProxyFailed { source_path } => {
                     self.proxy_generating.remove(&source_path);
+                }
+                BackgroundEvent::ThumbnailReady {
+                    source_path,
+                    thumbnail_path,
+                } => {
+                    self.thumbnails.mark_ready(&source_path);
+                    for a in &mut self.project.media_bin {
+                        if a.file_path == source_path {
+                            a.thumbnail_path = Some(thumbnail_path.clone());
+                        }
+                    }
+                    for entry in &mut self.settings.recent_project_entries {
+                        if entry.preview_media_path.as_deref() == Some(source_path.as_str()) {
+                            entry.thumbnail_path = Some(thumbnail_path.clone());
+                        }
+                    }
+                }
+                BackgroundEvent::ThumbnailFailed { source_path } => {
+                    self.thumbnails.mark_failed(&source_path);
+                }
+                BackgroundEvent::ModelDownloadProgress {
+                    model_id,
+                    downloaded_bytes,
+                    total_bytes,
+                } => {
+                    self.offline_models
+                        .on_progress(model_id, downloaded_bytes, total_bytes);
+                }
+                BackgroundEvent::ModelDownloadFinished {
+                    model_id,
+                    path,
+                    size_bytes,
+                } => {
+                    self.offline_models
+                        .on_finished(model_id.clone(), PathBuf::from(&path), size_bytes);
+                    self.status_banner = format!(
+                        "Offline AI model '{model_id}' downloaded ({})",
+                        crate::offline_models::format_bytes_human(size_bytes)
+                    );
+                }
+                BackgroundEvent::ModelDownloadFailed { model_id, error } => {
+                    let msg = error.clone();
+                    self.offline_models.on_failed(model_id.clone(), error);
+                    self.status_banner = format!("Offline model '{model_id}': {msg}");
                 }
                 BackgroundEvent::ScenesDetected {
                     clip_id,
@@ -947,6 +1138,24 @@ impl LumaCutState {
             stabilize_enabled: false,
             color_graph: ColorGradeGraph::default(),
             vfx_graph: VfxNodeGraph::default(),
+            crop_feather: 0.0,
+            vignette_amount: 0.0,
+            sharpen_amount: 0.0,
+            blur_amount: 0.0,
+            temperature: 0.0,
+            tint: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            chroma_key_blend: 0.12,
+            chroma_spill_suppress: false,
+            incoming_transition_id: None,
+            transition_curve: EasingCurve::EaseInOut,
+            retime_optical_flow: false,
+            effect_intensity: 1.0,
+            effect_bypass: false,
+            audio_pan: 0.0,
+            audio_pitch_semitones: 0.0,
+            audio_ducking: false,
         };
         let seq = self.project.active_seq_mut();
         if track_index + 1 > seq.video_track_count {
@@ -972,6 +1181,13 @@ impl LumaCutState {
             is_muted: false,
             fade_in_ms: 0,
             fade_out_ms: 0,
+            pan: 0.0,
+            pitch_semitones: 0.0,
+            fade_curve: EasingCurve::EaseInOut,
+            auto_ducking: false,
+            eq_bass_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_treble_db: 0.0,
         };
         let seq = self.project.active_seq_mut();
         if track_index + 1 > seq.audio_track_count {
@@ -984,11 +1200,17 @@ impl LumaCutState {
     }
 
     pub fn add_text_overlay(&mut self, text: impl Into<String>) {
+        let track = self.outro_target_track;
+        self.add_text_overlay_on_track(text, track);
+    }
+
+    pub fn add_text_overlay_on_track(&mut self, text: impl Into<String>, track_index: usize) {
         self.push_undo_snapshot();
         let id = new_id();
         let t = TextOverlay {
             id: id.clone(),
             text: text.into(),
+            track_index,
             start_time_ms: self.playhead_ms,
             duration_ms: 4_000,
             font_size_px: 44.0,
@@ -997,10 +1219,66 @@ impl LumaCutState {
             pos_y_norm: 0.80,
             bold: true,
             background_plate: true,
+            motion: OutroMotion::SlideUp,
+            text_effect: TextAppearEffect::FadeRise,
+            outro: None,
         };
-        self.project.active_seq_mut().text_overlays.push(t);
+        let seq = self.project.active_seq_mut();
+        if track_index + 1 > seq.title_track_count {
+            seq.title_track_count = track_index + 1;
+        }
+        seq.text_overlays.push(t);
         self.selection = Selection::Text(id);
-        self.status_banner = "Added title overlay on T1".to_string();
+        self.status_banner = format!("Added title overlay on T{}", track_index + 1);
+    }
+
+    pub fn add_custom_outro(&mut self, at_end: bool) {
+        self.push_undo_snapshot();
+        let start_ms = if at_end {
+            self.project.active_seq().total_duration_ms()
+        } else {
+            self.playhead_ms
+        };
+        let dur_ms = (self.outro_draft_duration_secs.clamp(2.0, 20.0) * 1000.0).round() as u64;
+        let cfg = self.outro_draft.clone();
+        let track_idx = self.outro_target_track;
+        let headline = if cfg.channel_name.trim().is_empty() {
+            cfg.platform.label().to_string()
+        } else {
+            cfg.channel_name.trim().to_string()
+        };
+        let id = new_id();
+        let ov = TextOverlay {
+            id: id.clone(),
+            text: headline.clone(),
+            track_index: track_idx,
+            start_time_ms: start_ms,
+            duration_ms: dur_ms,
+            font_size_px: 52.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.5,
+            pos_y_norm: 0.5,
+            bold: true,
+            background_plate: true,
+            motion: cfg.motion,
+            text_effect: cfg.text_effect,
+            outro: Some(cfg.clone()),
+        };
+        let seq = self.project.active_seq_mut();
+        if track_idx + 1 > seq.title_track_count {
+            seq.title_track_count = track_idx + 1;
+        }
+        seq.text_overlays.push(ov);
+        self.playhead_ms = start_ms;
+        self.selection = Selection::Text(id);
+        self.status_banner = format!(
+            "Added {} outro '{}' ({} + {}) on T{}",
+            cfg.platform.label(),
+            headline,
+            cfg.motion.label(),
+            cfg.text_effect.label(),
+            track_idx + 1
+        );
     }
 
     pub fn drop_outro_template_at_end(&mut self, tpl: &OutroTemplate) {
@@ -1012,6 +1290,7 @@ impl LumaCutState {
         seq.text_overlays.push(TextOverlay {
             id: id_head.clone(),
             text: tpl.headline.to_string(),
+            track_index: 0,
             start_time_ms: end_ms,
             duration_ms: tpl.duration_ms,
             font_size_px: 52.0,
@@ -1020,10 +1299,14 @@ impl LumaCutState {
             pos_y_norm: 0.42,
             bold: true,
             background_plate: true,
+            motion: OutroMotion::SlideUp,
+            text_effect: TextAppearEffect::Typewriter,
+            outro: None,
         });
         seq.text_overlays.push(TextOverlay {
             id: id_cta,
             text: tpl.cta_text.to_string(),
+            track_index: 0,
             start_time_ms: end_ms,
             duration_ms: tpl.duration_ms,
             font_size_px: 30.0,
@@ -1032,6 +1315,9 @@ impl LumaCutState {
             pos_y_norm: 0.62,
             bold: true,
             background_plate: true,
+            motion: OutroMotion::ZoomPop,
+            text_effect: TextAppearEffect::WordPop,
+            outro: None,
         });
         self.playhead_ms = end_ms;
         self.selection = Selection::Text(id_head);
@@ -1066,7 +1352,7 @@ impl LumaCutState {
         if seq.video_track_count < 16 {
             seq.video_track_count += 1;
             let n = seq.video_track_count;
-            self.status_banner = format!("Added Video Track V{n}");
+            self.status_banner = format!("Added Video Layer V{n}");
         }
     }
 
@@ -1076,7 +1362,27 @@ impl LumaCutState {
             seq.audio_track_count += 1;
             seq.ensure_audio_channels();
             let n = seq.audio_track_count;
-            self.status_banner = format!("Added Audio Track A{n}");
+            self.status_banner = format!("Added Audio Layer A{n}");
+        }
+    }
+
+    pub fn add_title_track_layer(&mut self) {
+        let seq = self.project.active_seq_mut();
+        if seq.title_track_count < 8 {
+            seq.title_track_count += 1;
+            let n = seq.title_track_count;
+            self.outro_target_track = n - 1;
+            self.status_banner = format!("Added Title / Outro Layer T{n}");
+        }
+    }
+
+    pub fn add_subtitle_track_layer(&mut self) {
+        let seq = self.project.active_seq_mut();
+        if seq.subtitle_track_count < 8 {
+            seq.subtitle_track_count += 1;
+            let n = seq.subtitle_track_count;
+            self.active_subtitle_track = n - 1;
+            self.status_banner = format!("Added Subtitle Layer Sub{n}");
         }
     }
 
@@ -1583,8 +1889,30 @@ impl LumaCutState {
         if clip.flip_v {
             vf_parts.push("vflip".to_string());
         }
-        if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
-            vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
+        if !clip.effect_bypass {
+            if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
+                vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
+            }
+        }
+        if clip.sharpen_amount > 0.03 {
+            let amt = (clip.sharpen_amount * 2.2).clamp(0.1, 2.5);
+            vf_parts.push(format!("lavfi=[unsharp=5:5:{amt:.2}:5:5:0.0]"));
+        }
+        if clip.blur_amount > 0.03 {
+            let sigma = (clip.blur_amount * 14.0).clamp(0.4, 16.0);
+            vf_parts.push(format!("lavfi=[gblur=sigma={sigma:.2}]"));
+        }
+        if clip.vignette_amount > 0.03 {
+            let ang = (0.3 + clip.vignette_amount * 1.1).clamp(0.25, 1.45);
+            vf_parts.push(format!("lavfi=[vignette=angle={ang:.2}]"));
+        }
+        if clip.temperature.abs() > 0.03 || clip.tint.abs() > 0.03 {
+            let rs = (clip.temperature * 0.14).clamp(-0.6, 0.6);
+            let bs = (-clip.temperature * 0.14).clamp(-0.6, 0.6);
+            let gm = (-clip.tint * 0.14).clamp(-0.6, 0.6);
+            vf_parts.push(format!(
+                "lavfi=[colorbalance=rs={rs:.3}:bs={bs:.3}:gm={gm:.3}]"
+            ));
         }
         // Live Color Grading Node Graph preview (unless Before/After Compare Split is toggled)
         if !clip.color_graph.compare_split {

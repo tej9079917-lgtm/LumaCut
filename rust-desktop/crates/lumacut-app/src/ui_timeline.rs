@@ -166,14 +166,28 @@ fn render_timeline_toolbar(
         }
         if ui
             .small_button(RichText::new("+V").color(TRACK_VIDEO_BLUE))
-            .on_hover_text("Add Video Track")
+            .on_hover_text("Add Video Track (V1..V8)")
             .clicked()
         {
             state.add_video_track_layer();
         }
         if ui
+            .small_button(RichText::new("+T").color(TRACK_TITLE_AMBER))
+            .on_hover_text("Add Title / Outro Layer (T1..T8)")
+            .clicked()
+        {
+            state.add_title_track_layer();
+        }
+        if ui
+            .small_button(RichText::new("+Sub").color(TRACK_SUBTITLE_TEAL))
+            .on_hover_text("Add Subtitle Layer (Sub1..Sub8)")
+            .clicked()
+        {
+            state.add_subtitle_track_layer();
+        }
+        if ui
             .small_button(RichText::new("+A").color(TRACK_AUDIO_EMERALD))
-            .on_hover_text("Add Audio Track")
+            .on_hover_text("Add Audio Track (A1..A8)")
             .clicked()
         {
             state.add_audio_track_layer();
@@ -479,6 +493,8 @@ fn render_centered_multitrack_canvas(
     state.project.active_seq_mut().ensure_audio_channels();
     let seq = state.project.active_seq().clone();
     let v_tracks = seq.effective_video_tracks();
+    let t_tracks = seq.effective_title_tracks();
+    let s_tracks = seq.effective_subtitle_tracks();
     let a_tracks = seq.effective_audio_tracks();
     let placed_videos = seq.placed_video_clips();
     let total_ms = seq.total_duration_ms();
@@ -493,8 +509,8 @@ fn render_centered_multitrack_canvas(
 
     let total_rows_h = ruler_h
         + (v_tracks as f32) * video_row_h
-        + title_row_h
-        + sub_row_h
+        + (t_tracks as f32) * title_row_h
+        + (s_tracks as f32) * sub_row_h
         + (a_tracks as f32) * audio_row_h
         + 8.0;
 
@@ -503,6 +519,10 @@ fn render_centered_multitrack_canvas(
 
     let mut toggle_lock_v: Option<usize> = None;
     let mut toggle_disable_v: Option<usize> = None;
+    let mut toggle_lock_t: Option<usize> = None;
+    let mut toggle_hide_t: Option<usize> = None;
+    let mut toggle_lock_s: Option<usize> = None;
+    let mut toggle_hide_s: Option<usize> = None;
     let mut toggle_mute_a: Option<usize> = None;
     let mut toggle_solo_a: Option<usize> = None;
 
@@ -568,19 +588,81 @@ fn render_centered_multitrack_canvas(
                         y += video_row_h;
                     }
 
-                    let t_row = Rect::from_min_size(
-                        Pos2::new(hdr_rect.left(), y),
-                        Vec2::new(header_w, title_row_h),
-                    );
-                    draw_track_header_row(&hp, t_row, "T1", "Titles", TRACK_TITLE_AMBER);
-                    y += title_row_h;
+                    for t_idx in (0..t_tracks).rev() {
+                        let t_row = Rect::from_min_size(
+                            Pos2::new(hdr_rect.left(), y),
+                            Vec2::new(header_w, title_row_h),
+                        );
+                        let is_locked = seq.locked_title_tracks.contains(&t_idx);
+                        let is_hidden = seq.hidden_title_tracks.contains(&t_idx);
+                        draw_track_header_row(
+                            &hp,
+                            t_row,
+                            &format!("T{}", t_idx + 1),
+                            if t_idx == 0 {
+                                "Titles / Outros"
+                            } else {
+                                "Title Layer"
+                            },
+                            TRACK_TITLE_AMBER,
+                        );
+                        let lock_r = Rect::from_min_size(
+                            Pos2::new(t_row.right() - 46.0, t_row.center().y - 8.0),
+                            Vec2::new(19.0, 16.0),
+                        );
+                        let eye_r = Rect::from_min_size(
+                            Pos2::new(t_row.right() - 24.0, t_row.center().y - 8.0),
+                            Vec2::new(19.0, 16.0),
+                        );
+                        draw_mini_toggle(&hp, lock_r, "🔒", is_locked, PRO_CRIMSON);
+                        draw_mini_toggle(&hp, eye_r, "👁", is_hidden, PRO_CRIMSON);
+                        if let Some(cp) = hdr_click {
+                            if lock_r.contains(cp) {
+                                toggle_lock_t = Some(t_idx);
+                            } else if eye_r.contains(cp) {
+                                toggle_hide_t = Some(t_idx);
+                            }
+                        }
+                        y += title_row_h;
+                    }
 
-                    let sub_row = Rect::from_min_size(
-                        Pos2::new(hdr_rect.left(), y),
-                        Vec2::new(header_w, sub_row_h),
-                    );
-                    draw_track_header_row(&hp, sub_row, "Sub1", "Subtitles", TRACK_SUBTITLE_TEAL);
-                    y += sub_row_h;
+                    for s_idx in 0..s_tracks {
+                        let sub_row = Rect::from_min_size(
+                            Pos2::new(hdr_rect.left(), y),
+                            Vec2::new(header_w, sub_row_h),
+                        );
+                        let is_locked = seq.locked_subtitle_tracks.contains(&s_idx);
+                        let is_hidden = seq.hidden_subtitle_tracks.contains(&s_idx);
+                        draw_track_header_row(
+                            &hp,
+                            sub_row,
+                            &format!("Sub{}", s_idx + 1),
+                            if s_idx == 0 {
+                                "Subtitles"
+                            } else {
+                                "Sub Layer"
+                            },
+                            TRACK_SUBTITLE_TEAL,
+                        );
+                        let lock_r = Rect::from_min_size(
+                            Pos2::new(sub_row.right() - 46.0, sub_row.center().y - 8.0),
+                            Vec2::new(19.0, 16.0),
+                        );
+                        let eye_r = Rect::from_min_size(
+                            Pos2::new(sub_row.right() - 24.0, sub_row.center().y - 8.0),
+                            Vec2::new(19.0, 16.0),
+                        );
+                        draw_mini_toggle(&hp, lock_r, "🔒", is_locked, PRO_CRIMSON);
+                        draw_mini_toggle(&hp, eye_r, "👁", is_hidden, PRO_CRIMSON);
+                        if let Some(cp) = hdr_click {
+                            if lock_r.contains(cp) {
+                                toggle_lock_s = Some(s_idx);
+                            } else if eye_r.contains(cp) {
+                                toggle_hide_s = Some(s_idx);
+                            }
+                        }
+                        y += sub_row_h;
+                    }
 
                     for a_idx in 0..a_tracks {
                         let row = Rect::from_min_size(
@@ -907,92 +989,122 @@ fn render_centered_multitrack_canvas(
                         row_y += video_row_h;
                     }
 
-                    // Titles Track (T1)
-                    painter.line_segment(
-                        [
-                            Pos2::new(canvas_rect.left(), row_y + title_row_h),
-                            Pos2::new(canvas_rect.right(), row_y + title_row_h),
-                        ],
-                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
-                    );
-                    for ov in &seq.text_overlays {
-                        let x0 = time_to_x(ov.start_time_ms);
-                        let x1 = time_to_x(ov.start_time_ms + ov.duration_ms);
-                        if x1 < canvas_rect.left() || x0 > canvas_rect.right() {
-                            continue;
-                        }
-                        let r = Rect::from_min_max(
-                            Pos2::new(x0.max(canvas_rect.left() - 2.0), row_y + 3.0),
-                            Pos2::new(
-                                x1.min(canvas_rect.right() + 2.0),
-                                row_y + title_row_h - 3.0,
-                            ),
+                    // Titles & Custom Outros Tracks (Tn..T1)
+                    for t_idx in (0..t_tracks).rev() {
+                        let is_hidden = seq.hidden_title_tracks.contains(&t_idx);
+                        painter.line_segment(
+                            [
+                                Pos2::new(canvas_rect.left(), row_y + title_row_h),
+                                Pos2::new(canvas_rect.right(), row_y + title_row_h),
+                            ],
+                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         );
-                        let is_sel =
-                            matches!(&state.selection, Selection::Text(id) if id == &ov.id);
-                        if let Some(cp) = clicked_pos {
-                            if r.contains(cp) {
-                                hit_selection = Some(Selection::Text(ov.id.clone()));
+                        for ov in seq.text_overlays.iter().filter(|o| o.track_index == t_idx) {
+                            let x0 = time_to_x(ov.start_time_ms);
+                            let x1 = time_to_x(ov.start_time_ms + ov.duration_ms);
+                            if x1 < canvas_rect.left() || x0 > canvas_rect.right() {
+                                continue;
+                            }
+                            let r = Rect::from_min_max(
+                                Pos2::new(x0.max(canvas_rect.left() - 2.0), row_y + 3.0),
+                                Pos2::new(
+                                    x1.min(canvas_rect.right() + 2.0),
+                                    row_y + title_row_h - 3.0,
+                                ),
+                            );
+                            let is_sel =
+                                matches!(&state.selection, Selection::Text(id) if id == &ov.id);
+                            if let Some(cp) = clicked_pos {
+                                if r.contains(cp) {
+                                    hit_selection = Some(Selection::Text(ov.id.clone()));
+                                }
+                            }
+                            let fill = if is_hidden {
+                                Color32::from_rgb(0x20, 0x22, 0x26)
+                            } else if ov.outro.is_some() {
+                                Color32::from_rgb(0x3B, 0x20, 0x45)
+                            } else {
+                                Color32::from_rgb(0x42, 0x2E, 0x10)
+                            };
+                            painter.rect(
+                                r,
+                                CornerRadius::same(3),
+                                fill,
+                                Stroke::new(
+                                    if is_sel { 1.8_f32 } else { 1.0_f32 },
+                                    if is_sel {
+                                        ELECTRIC_LIME
+                                    } else {
+                                        TRACK_TITLE_AMBER
+                                    },
+                                ),
+                                StrokeKind::Inside,
+                            );
+                            if r.width() > 26.0 {
+                                let label = if ov.outro.is_some() {
+                                    format!("✦ {}", ov.text)
+                                } else {
+                                    ov.text.clone()
+                                };
+                                painter.text(
+                                    Pos2::new(r.left() + 5.0, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    FontId::proportional(9.5),
+                                    if is_hidden { SLATE_DIM } else { CHALK_WHITE },
+                                );
                             }
                         }
-                        painter.rect(
-                            r,
-                            CornerRadius::same(3),
-                            Color32::from_rgb(0x42, 0x2E, 0x10),
-                            Stroke::new(
-                                if is_sel { 1.8_f32 } else { 1.0_f32 },
-                                if is_sel { ELECTRIC_LIME } else { TRACK_TITLE_AMBER },
-                            ),
-                            StrokeKind::Inside,
-                        );
-                        if r.width() > 26.0 {
-                            painter.text(
-                                Pos2::new(r.left() + 5.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                &ov.text,
-                                FontId::proportional(9.5),
-                                CHALK_WHITE,
-                            );
-                        }
+                        row_y += title_row_h;
                     }
-                    row_y += title_row_h;
 
-                    // Subtitles Track (Sub1)
-                    painter.line_segment(
-                        [
-                            Pos2::new(canvas_rect.left(), row_y + sub_row_h),
-                            Pos2::new(canvas_rect.right(), row_y + sub_row_h),
-                        ],
-                        Stroke::new(1.0_f32, BORDER_HAIRLINE),
-                    );
-                    for cue in &seq.subtitle_cues {
-                        let x0 = time_to_x(cue.start_ms);
-                        let x1 = time_to_x(cue.end_ms);
-                        if x1 < canvas_rect.left() || x0 > canvas_rect.right() {
-                            continue;
-                        }
-                        let r = Rect::from_min_max(
-                            Pos2::new(x0.max(canvas_rect.left() - 2.0), row_y + 3.0),
-                            Pos2::new(x1.min(canvas_rect.right() + 2.0), row_y + sub_row_h - 3.0),
+                    // Subtitles Tracks (Sub1..Subn)
+                    for s_idx in 0..s_tracks {
+                        let is_hidden = seq.hidden_subtitle_tracks.contains(&s_idx);
+                        painter.line_segment(
+                            [
+                                Pos2::new(canvas_rect.left(), row_y + sub_row_h),
+                                Pos2::new(canvas_rect.right(), row_y + sub_row_h),
+                            ],
+                            Stroke::new(1.0_f32, BORDER_HAIRLINE),
                         );
-                        painter.rect(
-                            r,
-                            CornerRadius::same(3),
-                            Color32::from_rgb(0x10, 0x35, 0x36),
-                            Stroke::new(1.0_f32, TRACK_SUBTITLE_TEAL),
-                            StrokeKind::Inside,
-                        );
-                        if r.width() > 24.0 {
-                            painter.text(
-                                Pos2::new(r.left() + 4.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                &cue.text,
-                                FontId::proportional(9.0),
-                                CHALK_WHITE,
+                        for cue in seq.subtitle_cues.iter().filter(|c| c.track_index == s_idx) {
+                            let x0 = time_to_x(cue.start_ms);
+                            let x1 = time_to_x(cue.end_ms);
+                            if x1 < canvas_rect.left() || x0 > canvas_rect.right() {
+                                continue;
+                            }
+                            let r = Rect::from_min_max(
+                                Pos2::new(x0.max(canvas_rect.left() - 2.0), row_y + 3.0),
+                                Pos2::new(
+                                    x1.min(canvas_rect.right() + 2.0),
+                                    row_y + sub_row_h - 3.0,
+                                ),
                             );
+                            let fill = if is_hidden {
+                                Color32::from_rgb(0x20, 0x22, 0x26)
+                            } else {
+                                Color32::from_rgb(0x10, 0x35, 0x36)
+                            };
+                            painter.rect(
+                                r,
+                                CornerRadius::same(3),
+                                fill,
+                                Stroke::new(1.0_f32, TRACK_SUBTITLE_TEAL),
+                                StrokeKind::Inside,
+                            );
+                            if r.width() > 24.0 {
+                                painter.text(
+                                    Pos2::new(r.left() + 4.0, r.center().y),
+                                    Align2::LEFT_CENTER,
+                                    &cue.text,
+                                    FontId::proportional(9.0),
+                                    if is_hidden { SLATE_DIM } else { CHALK_WHITE },
+                                );
+                            }
                         }
+                        row_y += sub_row_h;
                     }
-                    row_y += sub_row_h;
 
                     // Audio Tracks (A1..An — Emerald Green matching DaVinci Resolve screenshots)
                     for a_idx in 0..a_tracks {
@@ -1127,6 +1239,38 @@ fn render_centered_multitrack_canvas(
             dis.remove(pos);
         } else {
             dis.push(v);
+        }
+    }
+    if let Some(t) = toggle_lock_t {
+        let locks = &mut state.project.active_seq_mut().locked_title_tracks;
+        if let Some(pos) = locks.iter().position(|x| *x == t) {
+            locks.remove(pos);
+        } else {
+            locks.push(t);
+        }
+    }
+    if let Some(t) = toggle_hide_t {
+        let hidden = &mut state.project.active_seq_mut().hidden_title_tracks;
+        if let Some(pos) = hidden.iter().position(|x| *x == t) {
+            hidden.remove(pos);
+        } else {
+            hidden.push(t);
+        }
+    }
+    if let Some(s) = toggle_lock_s {
+        let locks = &mut state.project.active_seq_mut().locked_subtitle_tracks;
+        if let Some(pos) = locks.iter().position(|x| *x == s) {
+            locks.remove(pos);
+        } else {
+            locks.push(s);
+        }
+    }
+    if let Some(s) = toggle_hide_s {
+        let hidden = &mut state.project.active_seq_mut().hidden_subtitle_tracks;
+        if let Some(pos) = hidden.iter().position(|x| *x == s) {
+            hidden.remove(pos);
+        } else {
+            hidden.push(s);
         }
     }
     if let Some(a) = toggle_mute_a {

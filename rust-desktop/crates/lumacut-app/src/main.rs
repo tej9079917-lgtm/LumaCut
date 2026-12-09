@@ -6,14 +6,18 @@ mod catalog;
 mod editor_state;
 mod ffmpeg_engine;
 mod models;
+mod offline_models;
 mod subtitles;
 mod theme;
+mod thumbnails;
 mod ui_audio_deliver;
 mod ui_edit_panels;
 mod ui_media_cut;
+mod ui_outro_builder;
 mod ui_panels;
 mod ui_timeline;
 mod ui_vfx_color;
+mod ui_welcome;
 
 use eframe::egui;
 

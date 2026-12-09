@@ -44,11 +44,16 @@ pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
                     start_ms,
                     end_ms: end_ms.max(start_ms + 250),
                     text: clean_text,
+                    track_index: 0,
                     speaker,
                     language: "en".to_string(),
                     font_size_px: 34.0,
                     color_hex: "#FFFFFF".to_string(),
                     background_plate: true,
+                    pos_y_norm: 0.90,
+                    outline_enabled: true,
+                    plate_opacity: 0.72,
+                    word_pop: false,
                 });
             }
         } else {

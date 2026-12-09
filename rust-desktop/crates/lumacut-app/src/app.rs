@@ -6,10 +6,11 @@ use crate::ui_audio_deliver::{render_audio_workspace, render_deliver_workspace};
 use crate::ui_edit_panels::render_edit_workspace;
 use crate::ui_media_cut::{render_cut_workspace, render_media_workspace};
 use crate::ui_panels::{
-    render_ai_assistant_drawer, render_bottom_workspace_dock, render_project_manager_modal,
-    render_settings_modal, render_top_header,
+    render_ai_assistant_drawer, render_bottom_workspace_dock, render_settings_modal,
+    render_top_header,
 };
 use crate::ui_vfx_color::{render_color_workspace, render_vfx_workspace};
+use crate::ui_welcome::{render_shortcuts_modal, render_welcome_hub_screen};
 use eframe::egui::{self, Key};
 use eframe::glow;
 use lumacut_mpv::{MpvGpuPlayer, MpvTelemetry};
@@ -47,7 +48,7 @@ impl LumaCutApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if self.state.show_welcome_hub || ctx.wants_keyboard_input() {
             return;
         }
         let mut toggle_play = false;
@@ -235,8 +236,17 @@ impl eframe::App for LumaCutApp {
             || !self.state.proxy_generating.is_empty()
             || self.state.ai_busy
             || any_rendering
+            || self.state.offline_models.any_downloading()
         {
             ctx.request_repaint_after(Duration::from_millis(16));
+        }
+
+        // 4b. Full-screen Welcome Back Project Hub (opens on launch or via Projects button)
+        if self.state.show_welcome_hub {
+            render_welcome_hub_screen(ctx, &mut self.state, &self.ffmpeg);
+            render_settings_modal(ctx, &mut self.state, &self.mpv, &self.ffmpeg);
+            render_shortcuts_modal(ctx, &mut self.state);
+            return;
         }
 
         let ffmpeg_label = self.ffmpeg.paths.label.clone();
@@ -337,9 +347,9 @@ impl eframe::App for LumaCutApp {
             ),
         }
 
-        // 9. Global Modals (Project Manager Hub & Hardware/AI Settings)
-        render_project_manager_modal(ctx, &mut self.state);
-        render_settings_modal(ctx, &mut self.state, &self.mpv);
+        // 9. Global Modals (Hardware/AI/Offline Models Settings & Keyboard Shortcuts)
+        render_settings_modal(ctx, &mut self.state, &self.mpv, &self.ffmpeg);
+        render_shortcuts_modal(ctx, &mut self.state);
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {

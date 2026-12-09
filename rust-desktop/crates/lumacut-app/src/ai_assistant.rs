@@ -144,8 +144,8 @@ pub fn plan_local_ai_actions(prompt: &str) -> (String, Vec<AiEditAction>) {
     (notes.join(". ") + ".", actions)
 }
 
-/// Runs an AI assistant prompt asynchronously: uses user's optional Gemini or OpenAI API key
-/// when configured, and always produces a structured action plan backed by local fallbacks.
+/// Runs an AI assistant prompt asynchronously across Google Gemini, OpenAI, Anthropic Claude,
+/// DeepSeek, or a local offline GGUF/Ollama endpoint, always paired with editable local timeline actions.
 pub fn run_ai_prompt_async(
     prompt: String,
     ai_config: AiProviderConfig,
@@ -153,65 +153,134 @@ pub fn run_ai_prompt_async(
     tx: Sender<BackgroundEvent>,
 ) {
     thread::spawn(move || {
+        use crate::models::AiProviderKind;
+
         let (local_summary, local_actions) = plan_local_ai_actions(&prompt);
         let actions_json = serde_json::to_string(&local_actions).ok();
 
-        let gemini_key = ai_config.gemini_api_key.trim().to_string();
-        let openai_key = ai_config.openai_api_key.trim().to_string();
+        let sys_prompt = format!(
+            "You are LumaCut Studio's pro NLE editing assistant. Give a concise 2-sentence post-production action plan for this request: '{prompt}'. Current timeline: {timeline_context}."
+        );
 
-        if !gemini_key.is_empty() {
+        let try_gemini = |key: &str, model: &str| -> Option<(String, &'static str)> {
+            if key.trim().is_empty() {
+                return None;
+            }
+            let m = if model.trim().is_empty() { "gemini-2.5-flash" } else { model.trim() };
             let url = format!(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={gemini_key}"
-            );
-            let sys = format!(
-                "You are LumaCut Studio's pro NLE editing assistant. Give a concise 2-sentence post-production action plan for this request: '{prompt}'. Current timeline: {timeline_context}."
+                "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={}",
+                key.trim()
             );
             let body = serde_json::json!({
-                "contents": [{"parts": [{"text": sys}]}]
+                "contents": [{"parts": [{"text": sys_prompt}]}]
             });
-            if let Ok(resp) = ureq::post(&url).send_json(body) {
-                if let Ok(val) = resp.into_json::<serde_json::Value>() {
-                    if let Some(text) = val
-                        .pointer("/candidates/0/content/parts/0/text")
-                        .and_then(|v| v.as_str())
-                    {
-                        let _ = tx.send(BackgroundEvent::AiCommandResult {
-                            prompt,
-                            summary: format!("{}\nApplied: {local_summary}", text.trim()),
-                            actions_json,
-                            used_cloud: true,
-                        });
-                        return;
-                    }
+            let resp = ureq::post(&url).send_json(body).ok()?;
+            let val = resp.into_json::<serde_json::Value>().ok()?;
+            let txt = val.pointer("/candidates/0/content/parts/0/text")?.as_str()?;
+            Some((txt.trim().to_string(), "Gemini"))
+        };
+
+        let try_openai_compat =
+            |url: &str, key: &str, model: &str, tag: &'static str| -> Option<(String, &'static str)> {
+                if tag != "Offline LLM" && key.trim().is_empty() {
+                    return None;
                 }
+                let body = serde_json::json!({
+                    "model": model.trim(),
+                    "messages": [
+                        {"role": "system", "content": "You are LumaCut Studio's NLE editing assistant. Reply in 2 concise sentences describing the edit."},
+                        {"role": "user", "content": format!("Request: {prompt}. Timeline: {timeline_context}")}
+                    ]
+                });
+                let mut req = ureq::post(url);
+                if !key.trim().is_empty() {
+                    req = req.set("Authorization", &format!("Bearer {}", key.trim()));
+                }
+                let resp = req.send_json(body).ok()?;
+                let val = resp.into_json::<serde_json::Value>().ok()?;
+                let txt = val.pointer("/choices/0/message/content")?.as_str()?;
+                Some((txt.trim().to_string(), tag))
+            };
+
+        let try_claude = |key: &str, model: &str| -> Option<(String, &'static str)> {
+            if key.trim().is_empty() {
+                return None;
             }
-        } else if !openai_key.is_empty() {
+            let m = if model.trim().is_empty() {
+                "claude-3-5-sonnet-latest"
+            } else {
+                model.trim()
+            };
             let body = serde_json::json!({
-                "model": "gpt-4o-mini",
-                "messages": [
-                    {"role": "system", "content": "You are LumaCut Studio's NLE editing assistant. Reply in 2 concise sentences describing the edit."},
-                    {"role": "user", "content": format!("Request: {prompt}. Timeline: {timeline_context}")}
-                ]
+                "model": m,
+                "max_tokens": 220,
+                "messages": [{"role": "user", "content": sys_prompt}]
             });
-            if let Ok(resp) = ureq::post("https://api.openai.com/v1/chat/completions")
-                .set("Authorization", &format!("Bearer {openai_key}"))
+            let resp = ureq::post("https://api.anthropic.com/v1/messages")
+                .set("x-api-key", key.trim())
+                .set("anthropic-version", "2023-06-01")
                 .send_json(body)
-            {
-                if let Ok(val) = resp.into_json::<serde_json::Value>() {
-                    if let Some(text) = val
-                        .pointer("/choices/0/message/content")
-                        .and_then(|v| v.as_str())
-                    {
-                        let _ = tx.send(BackgroundEvent::AiCommandResult {
-                            prompt,
-                            summary: format!("{}\nApplied: {local_summary}", text.trim()),
-                            actions_json,
-                            used_cloud: true,
-                        });
-                        return;
-                    }
+                .ok()?;
+            let val = resp.into_json::<serde_json::Value>().ok()?;
+            let txt = val.pointer("/content/0/text")?.as_str()?;
+            Some((txt.trim().to_string(), "Claude"))
+        };
+
+        let result: Option<(String, &'static str)> = match ai_config.preferred_provider {
+            AiProviderKind::Gemini => try_gemini(&ai_config.gemini_api_key, &ai_config.gemini_model),
+            AiProviderKind::OpenAi => try_openai_compat(
+                "https://api.openai.com/v1/chat/completions",
+                &ai_config.openai_api_key,
+                &ai_config.openai_model,
+                "OpenAI",
+            ),
+            AiProviderKind::Claude => try_claude(&ai_config.claude_api_key, &ai_config.claude_model),
+            AiProviderKind::DeepSeek => try_openai_compat(
+                "https://api.deepseek.com/chat/completions",
+                &ai_config.deepseek_api_key,
+                &ai_config.deepseek_model,
+                "DeepSeek",
+            ),
+            AiProviderKind::OfflineLocal => {
+                if !ai_config.local_llm_endpoint.trim().is_empty() {
+                    try_openai_compat(
+                        &ai_config.local_llm_endpoint,
+                        "",
+                        &ai_config.selected_offline_llm_id,
+                        "Offline LLM",
+                    )
+                } else {
+                    None
                 }
             }
+            AiProviderKind::Auto => try_gemini(&ai_config.gemini_api_key, &ai_config.gemini_model)
+                .or_else(|| {
+                    try_openai_compat(
+                        "https://api.openai.com/v1/chat/completions",
+                        &ai_config.openai_api_key,
+                        &ai_config.openai_model,
+                        "OpenAI",
+                    )
+                })
+                .or_else(|| try_claude(&ai_config.claude_api_key, &ai_config.claude_model))
+                .or_else(|| {
+                    try_openai_compat(
+                        "https://api.deepseek.com/chat/completions",
+                        &ai_config.deepseek_api_key,
+                        &ai_config.deepseek_model,
+                        "DeepSeek",
+                    )
+                }),
+        };
+
+        if let Some((text, tag)) = result {
+            let _ = tx.send(BackgroundEvent::AiCommandResult {
+                prompt,
+                summary: format!("[{tag}] {text}\nApplied: {local_summary}"),
+                actions_json,
+                used_cloud: tag != "Offline LLM",
+            });
+            return;
         }
 
         let _ = tx.send(BackgroundEvent::AiCommandResult {

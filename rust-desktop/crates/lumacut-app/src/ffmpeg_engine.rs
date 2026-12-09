@@ -74,6 +74,27 @@ pub enum BackgroundEvent {
         job_id: String,
         error: String,
     },
+    ThumbnailReady {
+        source_path: String,
+        thumb_path: String,
+    },
+    ThumbnailFailed {
+        source_path: String,
+    },
+    ModelDownloadProgress {
+        model_id: String,
+        downloaded_bytes: u64,
+        total_bytes: u64,
+    },
+    ModelDownloadFinished {
+        model_id: String,
+        path: String,
+        size_bytes: u64,
+    },
+    ModelDownloadFailed {
+        model_id: String,
+        error: String,
+    },
 }
 
 pub struct FfmpegService {
@@ -113,10 +134,42 @@ impl FfmpegService {
     pub fn probe_asset_async(&self, file_path: PathBuf, kind: MediaKind) {
         let tx = self.tx.clone();
         let ffprobe = self.paths.ffprobe.clone();
+        let ffmpeg = self.paths.ffmpeg.clone();
         let available = self.paths.available;
         thread::spawn(move || {
-            let asset = probe_media_sync(&ffprobe, available, &file_path, kind);
+            let mut asset = probe_media_sync(&ffprobe, available, &file_path, kind);
+            if available && kind != MediaKind::Audio {
+                let thumb_path = crate::thumbnails::cached_thumb_path_for(&asset.file_path);
+                if extract_thumbnail_ppm_sync(&ffmpeg, &asset.file_path, &thumb_path) {
+                    let t_str = thumb_path.to_string_lossy().to_string();
+                    asset.thumbnail_path = Some(t_str.clone());
+                    let _ = tx.send(BackgroundEvent::ThumbnailReady {
+                        source_path: asset.file_path.clone(),
+                        thumb_path: t_str,
+                    });
+                }
+            }
             let _ = tx.send(BackgroundEvent::AssetProbed(asset));
+        });
+    }
+
+    /// Extracts a 320x180 16:9 PPM thumbnail frame asynchronously for Media Pool and Welcome Hub previews.
+    pub fn extract_thumbnail_async(&self, source_path: String, out_ppm_path: PathBuf) {
+        if !self.paths.available {
+            let _ = self.tx.send(BackgroundEvent::ThumbnailFailed { source_path });
+            return;
+        }
+        let tx = self.tx.clone();
+        let ffmpeg = self.paths.ffmpeg.clone();
+        thread::spawn(move || {
+            if extract_thumbnail_ppm_sync(&ffmpeg, &source_path, &out_ppm_path) {
+                let _ = tx.send(BackgroundEvent::ThumbnailReady {
+                    source_path,
+                    thumb_path: out_ppm_path.to_string_lossy().to_string(),
+                });
+            } else {
+                let _ = tx.send(BackgroundEvent::ThumbnailFailed { source_path });
+            }
         });
     }
 
@@ -658,8 +711,28 @@ pub fn build_render_ffmpeg_args(
             let rad = eval.rotation_deg.to_radians();
             vf.push(format!("rotate={rad:.4}:fillcolor=black"));
         }
-        if let Some(fx) = find_effect(c.effect_id.as_deref()) {
-            vf.push(fx.ffmpeg_vf.to_string());
+        if !c.effect_bypass {
+            if let Some(fx) = find_effect(c.effect_id.as_deref()) {
+                vf.push(fx.ffmpeg_vf.to_string());
+            }
+        }
+        if c.sharpen_amount > 0.02 {
+            let amt = (c.sharpen_amount * 2.2).clamp(0.1, 2.5);
+            vf.push(format!("unsharp=5:5:{amt:.2}:5:5:0.0"));
+        }
+        if c.blur_amount > 0.02 {
+            let sig = (c.blur_amount * 12.0).clamp(0.4, 15.0);
+            vf.push(format!("gblur=sigma={sig:.2}"));
+        }
+        if c.vignette_amount > 0.02 {
+            let ang = (0.25 + c.vignette_amount * 1.1).clamp(0.25, 1.45);
+            vf.push(format!("vignette=angle={ang:.2}"));
+        }
+        if c.temperature.abs() > 0.02 || c.tint.abs() > 0.02 {
+            let rm = (c.temperature * 0.18 + c.tint * 0.06).clamp(-0.6, 0.6);
+            let gm = (-c.tint * 0.14).clamp(-0.6, 0.6);
+            let bm = (-c.temperature * 0.18 + c.tint * 0.06).clamp(-0.6, 0.6);
+            vf.push(format!("colorbalance=rm={rm:.3}:gm={gm:.3}:bm={bm:.3}"));
         }
         // Compile Color Node Graph & VFX Node Graph directly into export!
         vf.extend(c.color_graph.compile_vf());
@@ -830,8 +903,50 @@ pub fn build_render_ffmpeg_args(
         current_v = wm_lbl;
     }
 
-    // Subtitle Burn-In (when cues exist)
-    for (si, cue) in seq.subtitle_cues.iter().take(40).enumerate() {
+    // Titles & Custom YouTube/Instagram Outros Burn-In (T1..Tn)
+    for (ti, ov) in seq.text_overlays.iter().take(48).enumerate() {
+        if seq.hidden_title_tracks.contains(&ov.track_index) {
+            continue;
+        }
+        let st = ov.start_time_ms as f64 / 1000.0;
+        let en = (ov.start_time_ms + ov.duration_ms.max(250)) as f64 / 1000.0;
+        let clean = if let Some(ref outro) = ov.outro {
+            format!("{} • {} • {}", outro.channel_name, outro.handle, outro.cta_text)
+        } else {
+            ov.text.clone()
+        }
+        .trim()
+        .replace('\'', "")
+        .replace(':', "\\:");
+        if clean.is_empty() {
+            continue;
+        }
+        let sz = ov.font_size_px.clamp(16.0, 88.0).round() as u32;
+        let hex = ov.color_hex.trim().trim_start_matches('#');
+        let fcol = if hex.len() == 6 {
+            format!("0x{hex}")
+        } else {
+            "white".to_string()
+        };
+        let px = ov.pos_x_norm.clamp(0.05, 0.95);
+        let py = ov.pos_y_norm.clamp(0.05, 0.95);
+        let box_part = if ov.background_plate || ov.outro.is_some() {
+            ":box=1:boxcolor=black@0.72:boxborderw=14"
+        } else {
+            ""
+        };
+        let t_lbl = format!("vtxt{ti}");
+        filter_parts.push(format!(
+            "[{current_v}]drawtext=text='{clean}':fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
+        ));
+        current_v = t_lbl;
+    }
+
+    // Subtitle Burn-In (when cues exist across Sub1..Subn)
+    for (si, cue) in seq.subtitle_cues.iter().take(60).enumerate() {
+        if seq.hidden_subtitle_tracks.contains(&cue.track_index) {
+            continue;
+        }
         let clean = cue.text.trim().replace('\'', "").replace(':', "\\:");
         if clean.is_empty() {
             continue;
@@ -841,12 +956,13 @@ pub fn build_render_ffmpeg_args(
         let sz = cue.font_size_px.clamp(16.0, 64.0).round() as u32;
         let sub_lbl = format!("vsub{si}");
         let box_part = if cue.background_plate {
-            ":box=1:boxcolor=black@0.65:boxborderw=8"
+            format!(":box=1:boxcolor=black@{:.2}:boxborderw=8", cue.plate_opacity.clamp(0.1, 1.0))
         } else {
-            ""
+            String::new()
         };
+        let y_norm = cue.pos_y_norm.clamp(0.1, 0.95);
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}':fontcolor=white:fontsize={sz}{box_part}:x=(w-text_w)/2:y=h-th-44:enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
+            "[{current_v}]drawtext=text='{clean}':fontcolor=white:fontsize={sz}{box_part}:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
         ));
         current_v = sub_lbl;
     }
@@ -1087,7 +1203,53 @@ fn probe_media_sync(
         audio_channels,
         file_size_bytes,
         file_hash,
+        thumbnail_path: None,
+        generated_category: None,
     }
+}
+
+fn extract_thumbnail_ppm_sync(ffmpeg_bin: &str, source_path: &str, out_ppm: &Path) -> bool {
+    if out_ppm.exists()
+        && std::fs::metadata(out_ppm)
+            .map(|m| m.len() > 256)
+            .unwrap_or(false)
+    {
+        return true;
+    }
+    if let Some(parent) = out_ppm.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let out_str = out_ppm.to_string_lossy().to_string();
+    let vf = "scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2:color=#101216";
+
+    // Try 1.0s into the clip first (avoids black intro frames), then fall back to 0.0s for images / short clips
+    for seek in ["1.0", "0.0"] {
+        let mut cmd = hidden_command(ffmpeg_bin);
+        cmd.args([
+            "-y",
+            "-ss",
+            seek,
+            "-i",
+            source_path,
+            "-frames:v",
+            "1",
+            "-vf",
+            vf,
+            "-f",
+            "image2",
+            "-vcodec",
+            "ppm",
+            &out_str,
+        ]);
+        let ok = cmd.output().map(|o| o.status.success()).unwrap_or(false)
+            && std::fs::metadata(out_ppm)
+                .map(|m| m.len() > 256)
+                .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    false
 }
 
 fn parse_fps_fraction(raw: &str) -> Option<f32> {

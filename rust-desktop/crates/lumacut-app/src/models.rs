@@ -991,6 +991,8 @@ pub struct SubtitleCue {
     pub end_ms: u64,
     pub text: String,
     #[serde(default)]
+    pub track_index: usize,
+    #[serde(default)]
     pub speaker: String,
     #[serde(default = "default_lang")]
     pub language: String,
@@ -1000,6 +1002,14 @@ pub struct SubtitleCue {
     pub color_hex: String,
     #[serde(default = "default_true")]
     pub background_plate: bool,
+    #[serde(default = "default_sub_pos_y")]
+    pub pos_y_norm: f32,
+    #[serde(default = "default_true")]
+    pub outline_enabled: bool,
+    #[serde(default = "default_plate_opacity")]
+    pub plate_opacity: f32,
+    #[serde(default)]
+    pub word_pop: bool,
 }
 
 fn default_lang() -> String {
@@ -1010,6 +1020,12 @@ fn default_sub_size() -> f32 {
 }
 fn default_white_hex() -> String {
     "#FFFFFF".to_string()
+}
+fn default_sub_pos_y() -> f32 {
+    0.90
+}
+fn default_plate_opacity() -> f32 {
+    0.72
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1026,6 +1042,12 @@ pub enum EasingCurve {
     EaseInOut,
     Overshoot,
     Bounce,
+}
+
+impl Default for EasingCurve {
+    fn default() -> Self {
+        Self::EaseInOut
+    }
 }
 
 impl EasingCurve {
@@ -1250,6 +1272,11 @@ pub struct MediaAsset {
     pub file_size_bytes: u64,
     #[serde(default)]
     pub file_hash: String,
+    #[serde(default)]
+    pub thumbnail_path: Option<String>,
+    /// Optional generated bucket ("speech", "processed") for the Media Pool tree.
+    #[serde(default)]
+    pub generated_category: Option<String>,
 }
 
 fn default_fps_f32() -> f32 {
@@ -1359,6 +1386,47 @@ pub struct VideoClip {
     pub color_graph: ColorGradeGraph,
     #[serde(default)]
     pub vfx_graph: VfxNodeGraph,
+    // Schema v7 expanded Inspector controls (Video, Audio, Effects, Transitions)
+    #[serde(default)]
+    pub crop_feather: f32,
+    #[serde(default)]
+    pub vignette_amount: f32,
+    #[serde(default)]
+    pub sharpen_amount: f32,
+    #[serde(default)]
+    pub blur_amount: f32,
+    #[serde(default)]
+    pub temperature: f32,
+    #[serde(default)]
+    pub tint: f32,
+    #[serde(default)]
+    pub highlights: f32,
+    #[serde(default)]
+    pub shadows: f32,
+    #[serde(default = "default_chroma_blend")]
+    pub chroma_key_blend: f32,
+    #[serde(default)]
+    pub chroma_spill_suppress: bool,
+    #[serde(default)]
+    pub incoming_transition_id: Option<String>,
+    #[serde(default)]
+    pub transition_curve: EasingCurve,
+    #[serde(default)]
+    pub retime_optical_flow: bool,
+    #[serde(default = "default_one")]
+    pub effect_intensity: f32,
+    #[serde(default)]
+    pub effect_bypass: bool,
+    #[serde(default)]
+    pub audio_pan: f32,
+    #[serde(default)]
+    pub audio_pitch_semitones: f32,
+    #[serde(default)]
+    pub audio_ducking: bool,
+}
+
+fn default_chroma_blend() -> f32 {
+    0.12
 }
 
 fn default_one() -> f32 {
@@ -1417,10 +1485,197 @@ pub struct PlacedVideoClip {
     pub end_ms: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroPlatform {
+    YouTube,
+    Instagram,
+    DualSocial,
+}
+
+impl Default for OutroPlatform {
+    fn default() -> Self {
+        Self::YouTube
+    }
+}
+
+impl OutroPlatform {
+    pub const ALL: [OutroPlatform; 3] = [
+        OutroPlatform::YouTube,
+        OutroPlatform::Instagram,
+        OutroPlatform::DualSocial,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroPlatform::YouTube => "YouTube",
+            OutroPlatform::Instagram => "Instagram",
+            OutroPlatform::DualSocial => "YouTube + Instagram",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroMotion {
+    None,
+    SlideUp,
+    SlideLeft,
+    ZoomPop,
+    ElasticBounce,
+    Swing3D,
+    CinematicDrift,
+}
+
+impl Default for OutroMotion {
+    fn default() -> Self {
+        Self::SlideUp
+    }
+}
+
+impl OutroMotion {
+    pub const ALL: [OutroMotion; 7] = [
+        OutroMotion::None,
+        OutroMotion::SlideUp,
+        OutroMotion::SlideLeft,
+        OutroMotion::ZoomPop,
+        OutroMotion::ElasticBounce,
+        OutroMotion::Swing3D,
+        OutroMotion::CinematicDrift,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroMotion::None => "Static",
+            OutroMotion::SlideUp => "Slide Up",
+            OutroMotion::SlideLeft => "Slide Left",
+            OutroMotion::ZoomPop => "Zoom Pop",
+            OutroMotion::ElasticBounce => "Elastic Bounce",
+            OutroMotion::Swing3D => "3D Swing",
+            OutroMotion::CinematicDrift => "Cinematic Drift",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TextAppearEffect {
+    None,
+    Typewriter,
+    LetterReveal,
+    WordPop,
+    FadeRise,
+    GlitchReveal,
+    NeonPulse,
+    ScaleBlurIn,
+}
+
+impl Default for TextAppearEffect {
+    fn default() -> Self {
+        Self::Typewriter
+    }
+}
+
+impl TextAppearEffect {
+    pub const ALL: [TextAppearEffect; 8] = [
+        TextAppearEffect::None,
+        TextAppearEffect::Typewriter,
+        TextAppearEffect::LetterReveal,
+        TextAppearEffect::WordPop,
+        TextAppearEffect::FadeRise,
+        TextAppearEffect::GlitchReveal,
+        TextAppearEffect::NeonPulse,
+        TextAppearEffect::ScaleBlurIn,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TextAppearEffect::None => "Instant",
+            TextAppearEffect::Typewriter => "Typewriter",
+            TextAppearEffect::LetterReveal => "Letter Reveal",
+            TextAppearEffect::WordPop => "Word Pop",
+            TextAppearEffect::FadeRise => "Fade & Rise",
+            TextAppearEffect::GlitchReveal => "Glitch Reveal",
+            TextAppearEffect::NeonPulse => "Neon Pulse",
+            TextAppearEffect::ScaleBlurIn => "Scale Blur-In",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroBgStyle {
+    DarkGlass,
+    NeonGradient,
+    VignetteBanner,
+    MinimalTransparent,
+}
+
+impl Default for OutroBgStyle {
+    fn default() -> Self {
+        Self::DarkGlass
+    }
+}
+
+impl OutroBgStyle {
+    pub const ALL: [OutroBgStyle; 4] = [
+        OutroBgStyle::DarkGlass,
+        OutroBgStyle::NeonGradient,
+        OutroBgStyle::VignetteBanner,
+        OutroBgStyle::MinimalTransparent,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroBgStyle::DarkGlass => "Dark Glass Card",
+            OutroBgStyle::NeonGradient => "Neon Gradient",
+            OutroBgStyle::VignetteBanner => "Cinema Vignette",
+            OutroBgStyle::MinimalTransparent => "Minimal Overlay",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CustomOutroConfig {
+    pub platform: OutroPlatform,
+    pub channel_name: String,
+    pub handle: String,
+    pub cta_text: String,
+    pub accent_hex: String,
+    pub bg_style: OutroBgStyle,
+    pub motion: OutroMotion,
+    pub text_effect: TextAppearEffect,
+    #[serde(default = "default_true")]
+    pub glow_halo: bool,
+    #[serde(default = "default_true")]
+    pub accent_bar: bool,
+    #[serde(default = "default_true")]
+    pub sparkle_fx: bool,
+    #[serde(default = "default_true")]
+    pub drop_shadow: bool,
+}
+
+impl Default for CustomOutroConfig {
+    fn default() -> Self {
+        Self {
+            platform: OutroPlatform::YouTube,
+            channel_name: "Your Channel Name".to_string(),
+            handle: "@yourhandle".to_string(),
+            cta_text: "SUBSCRIBE & HIT THE BELL".to_string(),
+            accent_hex: "#FF2D55".to_string(),
+            bg_style: OutroBgStyle::DarkGlass,
+            motion: OutroMotion::SlideUp,
+            text_effect: TextAppearEffect::Typewriter,
+            glow_halo: true,
+            accent_bar: true,
+            sparkle_fx: true,
+            drop_shadow: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextOverlay {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub track_index: usize,
     #[serde(rename = "startTimeMs")]
     pub start_time_ms: u64,
     #[serde(rename = "durationMs")]
@@ -1435,6 +1690,12 @@ pub struct TextOverlay {
     pub pos_y_norm: f32,
     pub bold: bool,
     pub background_plate: bool,
+    #[serde(default)]
+    pub motion: OutroMotion,
+    #[serde(default)]
+    pub text_effect: TextAppearEffect,
+    #[serde(default)]
+    pub outro: Option<CustomOutroConfig>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1457,6 +1718,20 @@ pub struct AudioClip {
     pub fade_in_ms: u64,
     #[serde(default)]
     pub fade_out_ms: u64,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub pitch_semitones: f32,
+    #[serde(default)]
+    pub fade_curve: EasingCurve,
+    #[serde(default)]
+    pub auto_ducking: bool,
+    #[serde(default)]
+    pub eq_bass_db: f32,
+    #[serde(default)]
+    pub eq_mid_db: f32,
+    #[serde(default)]
+    pub eq_treble_db: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1719,7 +1994,13 @@ pub struct TimelineSequence {
     pub video_track_count: usize,
     #[serde(rename = "audioTrackCount", default = "default_two")]
     pub audio_track_count: usize,
-    // Schema v6 pro timeline fields
+    #[serde(rename = "titleTrackCount", default = "default_one_usize")]
+    pub title_track_count: usize,
+    #[serde(rename = "subtitleTrackCount", default = "default_one_usize")]
+    pub subtitle_track_count: usize,
+    #[serde(default = "default_fps_u32")]
+    pub fps: u32,
+    // Schema v6/v7 pro timeline fields
     #[serde(default)]
     pub in_point_ms: Option<u64>,
     #[serde(default)]
@@ -1737,11 +2018,25 @@ pub struct TimelineSequence {
     #[serde(default)]
     pub disabled_video_tracks: Vec<usize>,
     #[serde(default)]
+    pub locked_title_tracks: Vec<usize>,
+    #[serde(default)]
+    pub hidden_title_tracks: Vec<usize>,
+    #[serde(default)]
+    pub locked_subtitle_tracks: Vec<usize>,
+    #[serde(default)]
+    pub hidden_subtitle_tracks: Vec<usize>,
+    #[serde(default)]
     pub color_space: ColorSpace,
 }
 
 fn default_two() -> usize {
     2
+}
+fn default_one_usize() -> usize {
+    1
+}
+fn default_fps_u32() -> u32 {
+    30
 }
 
 impl TimelineSequence {
@@ -1755,6 +2050,9 @@ impl TimelineSequence {
             chapter_markers: Vec::new(),
             video_track_count: 2,
             audio_track_count: 2,
+            title_track_count: 1,
+            subtitle_track_count: 1,
+            fps: 30,
             in_point_ms: None,
             out_point_ms: None,
             subtitle_cues: Vec::new(),
@@ -1763,6 +2061,10 @@ impl TimelineSequence {
             master_muted: false,
             locked_video_tracks: Vec::new(),
             disabled_video_tracks: Vec::new(),
+            locked_title_tracks: Vec::new(),
+            hidden_title_tracks: Vec::new(),
+            locked_subtitle_tracks: Vec::new(),
+            hidden_subtitle_tracks: Vec::new(),
             color_space: ColorSpace::Rec709,
         }
     }
@@ -1793,6 +2095,26 @@ impl TimelineSequence {
             .max()
             .unwrap_or(0);
         self.audio_track_count.max(max_used).max(2)
+    }
+
+    pub fn effective_title_tracks(&self) -> usize {
+        let max_used = self
+            .text_overlays
+            .iter()
+            .map(|t| t.track_index + 1)
+            .max()
+            .unwrap_or(0);
+        self.title_track_count.max(max_used).max(1)
+    }
+
+    pub fn effective_subtitle_tracks(&self) -> usize {
+        let max_used = self
+            .subtitle_cues
+            .iter()
+            .map(|s| s.track_index + 1)
+            .max()
+            .unwrap_or(0);
+        self.subtitle_track_count.max(max_used).max(1)
     }
 
     pub fn placed_video_clips(&self) -> Vec<PlacedVideoClip> {
@@ -1956,12 +2278,140 @@ impl ProjectDocument {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiProviderKind {
+    Auto,
+    Gemini,
+    OpenAi,
+    Claude,
+    DeepSeek,
+    OfflineLocal,
+}
+
+impl Default for AiProviderKind {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl AiProviderKind {
+    pub const ALL: [AiProviderKind; 6] = [
+        AiProviderKind::Auto,
+        AiProviderKind::Gemini,
+        AiProviderKind::OpenAi,
+        AiProviderKind::Claude,
+        AiProviderKind::DeepSeek,
+        AiProviderKind::OfflineLocal,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiProviderKind::Auto => "Auto (Best Configured Key)",
+            AiProviderKind::Gemini => "Google Gemini",
+            AiProviderKind::OpenAi => "OpenAI",
+            AiProviderKind::Claude => "Anthropic Claude",
+            AiProviderKind::DeepSeek => "DeepSeek",
+            AiProviderKind::OfflineLocal => "Offline Local Model",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiProviderConfig {
+    #[serde(default)]
+    pub preferred_provider: AiProviderKind,
+    #[serde(default)]
     pub gemini_api_key: String,
+    #[serde(default = "default_gemini_model")]
+    pub gemini_model: String,
+    #[serde(default)]
     pub openai_api_key: String,
+    #[serde(default = "default_openai_model")]
+    pub openai_model: String,
+    #[serde(default)]
+    pub claude_api_key: String,
+    #[serde(default = "default_claude_model")]
+    pub claude_model: String,
+    #[serde(default)]
+    pub deepseek_api_key: String,
+    #[serde(default = "default_deepseek_model")]
+    pub deepseek_model: String,
+    #[serde(default)]
     pub elevenlabs_api_key: String,
+    #[serde(default)]
     pub caption_mode: String,
+    #[serde(default)]
+    pub offline_models_dir: String,
+    #[serde(default = "default_local_llm_url")]
+    pub local_llm_endpoint: String,
+    #[serde(default = "default_whisper_id")]
+    pub selected_offline_whisper_id: String,
+    #[serde(default = "default_gguf_id")]
+    pub selected_offline_llm_id: String,
+}
+
+fn default_gemini_model() -> String {
+    "gemini-2.5-flash".to_string()
+}
+fn default_openai_model() -> String {
+    "gpt-4o-mini".to_string()
+}
+fn default_claude_model() -> String {
+    "claude-3-5-sonnet-latest".to_string()
+}
+fn default_deepseek_model() -> String {
+    "deepseek-chat".to_string()
+}
+fn default_local_llm_url() -> String {
+    "http://127.0.0.1:11434/v1/chat/completions".to_string()
+}
+fn default_whisper_id() -> String {
+    "whisper_base".to_string()
+}
+fn default_gguf_id() -> String {
+    "qwen25_1_5b".to_string()
+}
+
+impl Default for AiProviderConfig {
+    fn default() -> Self {
+        Self {
+            preferred_provider: AiProviderKind::Auto,
+            gemini_api_key: String::new(),
+            gemini_model: default_gemini_model(),
+            openai_api_key: String::new(),
+            openai_model: default_openai_model(),
+            claude_api_key: String::new(),
+            claude_model: default_claude_model(),
+            deepseek_api_key: String::new(),
+            deepseek_model: default_deepseek_model(),
+            elevenlabs_api_key: String::new(),
+            caption_mode: "Native Audio Language".to_string(),
+            offline_models_dir: String::new(),
+            local_llm_endpoint: default_local_llm_url(),
+            selected_offline_whisper_id: default_whisper_id(),
+            selected_offline_llm_id: default_gguf_id(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentProjectEntry {
+    pub path: String,
+    pub title: String,
+    #[serde(default = "default_1920")]
+    pub width: u32,
+    #[serde(default = "default_1080")]
+    pub height: u32,
+    #[serde(default = "default_fps_u32")]
+    pub fps: u32,
+    #[serde(default)]
+    pub duration_ms: u64,
+    #[serde(default)]
+    pub updated_epoch_secs: u64,
+    #[serde(default)]
+    pub thumbnail_path: Option<String>,
+    #[serde(default)]
+    pub preview_media_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1981,6 +2431,8 @@ pub struct WorkspaceSettings {
     #[serde(default)]
     pub recent_projects: Vec<String>,
     #[serde(default)]
+    pub recent_project_entries: Vec<RecentProjectEntry>,
+    #[serde(default)]
     pub ai_config: AiProviderConfig,
 }
 
@@ -1994,10 +2446,8 @@ impl Default for WorkspaceSettings {
             autosave_enabled: true,
             custom_presets: Vec::new(),
             recent_projects: Vec::new(),
-            ai_config: AiProviderConfig {
-                caption_mode: "Native Audio Language".to_string(),
-                ..Default::default()
-            },
+            recent_project_entries: Vec::new(),
+            ai_config: AiProviderConfig::default(),
         }
     }
 }

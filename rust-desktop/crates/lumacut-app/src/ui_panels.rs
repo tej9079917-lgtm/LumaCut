@@ -1,14 +1,19 @@
-use crate::editor_state::LumaCutState;
+use crate::editor_state::{LumaCutState, RightDockMode, SettingsTab};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    evaluate_clip_transform, format_timecode, ActiveWorkspace, AspectRatio, PerformanceMode,
-    WatermarkPosition,
+    evaluate_clip_transform, format_timecode, ActiveWorkspace, AiProviderKind, AspectRatio,
+    PerformanceMode, WatermarkPosition,
+};
+use crate::offline_models::{
+    format_bytes_human, OfflineModelCategory, OfflineModelStatus, OFFLINE_MODEL_CATALOG,
 };
 use crate::theme::{
-    parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
-    ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE, PRO_CRIMSON,
-    SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_OVERLAY_CYAN, TRACK_VFX_VIOLET,
+    inset_panel_frame, parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE,
+    ELECTRIC_LIME, ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE,
+    PRO_CRIMSON, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_OVERLAY_CYAN,
+    TRACK_VFX_VIOLET,
 };
+use crate::ui_outro_builder::render_animated_overlay_on_canvas;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
 };
@@ -72,8 +77,15 @@ pub fn render_top_header(
                     if tab_chip(ui, "Media Pool", state.show_media_pool) {
                         state.show_media_pool = !state.show_media_pool;
                     }
-                    if tab_chip(ui, "Effects", state.show_toolbox) {
-                        state.show_toolbox = !state.show_toolbox;
+                    let lib_active =
+                        state.show_inspector && state.right_dock_mode == RightDockMode::Library;
+                    if tab_chip(ui, "FX & Outros", lib_active) {
+                        if lib_active {
+                            state.right_dock_mode = RightDockMode::Inspector;
+                        } else {
+                            state.show_inspector = true;
+                            state.right_dock_mode = RightDockMode::Library;
+                        }
                     }
                 }
 
@@ -422,67 +434,76 @@ pub fn render_center_preview_card(
             );
         }
 
-        // Live Title Overlays on T1
+        // Live Animated Title & Custom Channel Outro Overlays across T1..Tn
         let ph = state.playhead_ms;
-        for ov in &state.project.active_seq().text_overlays {
+        let seq_snap = state.project.active_seq();
+        for ov in &seq_snap.text_overlays {
+            if seq_snap.hidden_title_tracks.contains(&ov.track_index) {
+                continue;
+            }
             if ph >= ov.start_time_ms && ph <= ov.start_time_ms + ov.duration_ms {
-                let pos = Pos2::new(
-                    canvas_rect.left() + canvas_w * ov.pos_x_norm.clamp(0.05, 0.95),
-                    canvas_rect.top() + canvas_h * ov.pos_y_norm.clamp(0.05, 0.95),
-                );
-                let col = parse_hex_color(&ov.color_hex, CHALK_WHITE);
-                let scaled_sz = (ov.font_size_px * (canvas_h / 720.0)).clamp(11.0, 44.0);
-                let galley = ui.painter().layout_no_wrap(
-                    ov.text.clone(),
-                    FontId::proportional(scaled_sz),
-                    col,
-                );
-                let text_rect =
-                    Rect::from_center_size(pos, galley.size() + Vec2::new(14.0, 6.0));
-                if ov.background_plate {
-                    ui.painter().rect_filled(
-                        text_rect,
-                        CornerRadius::same(4),
-                        Color32::from_rgba_unmultiplied(10, 12, 16, 185),
-                    );
-                }
-                ui.painter().galley(
-                    Pos2::new(
-                        pos.x - galley.size().x * 0.5,
-                        pos.y - galley.size().y * 0.5,
-                    ),
-                    galley,
-                    col,
-                );
+                render_animated_overlay_on_canvas(ui.painter(), canvas_rect, ov, ph);
             }
         }
 
-        // Live Subtitle Overlay (Sub1)
-        for cue in &state.project.active_seq().subtitle_cues {
+        // Live Multi-Layer Subtitles (Sub1..Subn) with position, plate opacity, outline & word-pop
+        for cue in &seq_snap.subtitle_cues {
+            if seq_snap.hidden_subtitle_tracks.contains(&cue.track_index) {
+                continue;
+            }
             if ph >= cue.start_ms && ph <= cue.end_ms {
-                let line = if cue.speaker.trim().is_empty() {
+                let raw_line = if cue.speaker.trim().is_empty() {
                     cue.text.clone()
                 } else {
                     format!("{}: {}", cue.speaker.trim(), cue.text)
                 };
-                let sz = (cue.font_size_px * (canvas_h / 720.0)).clamp(10.0, 32.0);
+                let line = if cue.word_pop {
+                    let span = cue.end_ms.saturating_sub(cue.start_ms).max(1) as f32;
+                    let frac = (ph.saturating_sub(cue.start_ms) as f32 / span).clamp(0.0, 1.0);
+                    let words: Vec<&str> = raw_line.split_whitespace().collect();
+                    let take = ((words.len() as f32) * (frac * 1.15).min(1.0))
+                        .ceil()
+                        .max(1.0) as usize;
+                    words.into_iter().take(take).collect::<Vec<_>>().join(" ")
+                } else {
+                    raw_line
+                };
+                let sub_col = parse_hex_color(&cue.color_hex, CHALK_WHITE);
+                let sz = (cue.font_size_px * (canvas_h / 720.0)).clamp(10.0, 34.0);
                 let galley = ui
                     .painter()
-                    .layout_no_wrap(line, FontId::proportional(sz), CHALK_WHITE);
-                let pos = Pos2::new(canvas_rect.center().x, canvas_rect.bottom() - 22.0);
+                    .layout_no_wrap(line.clone(), FontId::proportional(sz), sub_col);
+                // Stack secondary subtitle layers gently above Sub1 if multiple cues overlap
+                let layer_lift = (cue.track_index as f32) * (sz + 14.0);
+                let base_y = (canvas_rect.top() + canvas_h * cue.pos_y_norm.clamp(0.12, 0.95))
+                    - layer_lift;
+                let pos = Pos2::new(
+                    canvas_rect.center().x,
+                    base_y.clamp(canvas_rect.top() + 18.0, canvas_rect.bottom() - 16.0),
+                );
                 if cue.background_plate {
-                    let r = Rect::from_center_size(pos, galley.size() + Vec2::new(14.0, 6.0));
+                    let r = Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 7.0));
+                    let a = (cue.plate_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
                     ui.painter().rect_filled(
                         r,
-                        CornerRadius::same(4),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 185),
+                        CornerRadius::same(5),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, a),
                     );
                 }
-                ui.painter().galley(
-                    Pos2::new(pos.x - galley.size().x * 0.5, pos.y - galley.size().y * 0.5),
-                    galley,
-                    CHALK_WHITE,
+                let origin = Pos2::new(
+                    pos.x - galley.size().x * 0.5,
+                    pos.y - galley.size().y * 0.5,
                 );
+                if cue.outline_enabled {
+                    let shadow = ui.painter().layout_no_wrap(
+                        line,
+                        FontId::proportional(sz),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 220),
+                    );
+                    ui.painter()
+                        .galley(Pos2::new(origin.x + 1.5, origin.y + 1.5), shadow, Color32::BLACK);
+                }
+                ui.painter().galley(origin, galley, sub_col);
             }
         }
 
@@ -600,7 +621,8 @@ pub fn render_center_preview_card(
     });
 }
 
-/// Project Manager Hub modeled on Screenshot 1 (Local Projects Grid, New Project Crimson Card, Recovery).
+/// Legacy Project Manager modal retained for fallback; primary launch uses full-screen `ui_welcome`.
+#[allow(dead_code)]
 pub fn render_project_manager_modal(ctx: &egui::Context, state: &mut LumaCutState) {
     if !state.show_welcome_hub {
         return;
@@ -895,108 +917,546 @@ pub fn render_ai_assistant_drawer(
                 state.undo();
             }
             if ui
-                .small_button(RichText::new("⚙ API Keys").color(SILVER_MUTED))
+                .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
                 .clicked()
             {
+                state.settings_tab = SettingsTab::CloudAiKeys;
+                state.show_settings_modal = true;
+            }
+            if ui
+                .small_button(RichText::new("⬇ Offline Models").color(TRACK_OVERLAY_CYAN))
+                .clicked()
+            {
+                state.settings_tab = SettingsTab::OfflineModels;
                 state.show_settings_modal = true;
             }
         });
     });
 }
 
-/// Unified GPU, Performance, Autosave, and Optional Cloud AI API Keys Settings Modal.
+/// Unified 3-Tab Settings Modal:
+/// 1) Hardware & GPU Acceleration
+/// 2) Cloud AI API Keys (Gemini, OpenAI, Claude, DeepSeek, ElevenLabs)
+/// 3) Offline AI Models Manager (Download Whisper GGML & GGUF LLMs with progress/cancel/delete)
 pub fn render_settings_modal(
     ctx: &egui::Context,
     state: &mut LumaCutState,
     mpv_arc: &Arc<Mutex<Option<MpvGpuPlayer>>>,
+    ffmpeg: &FfmpegService,
 ) {
     if !state.show_settings_modal {
         return;
     }
     let mut open = state.show_settings_modal;
-    egui::Window::new("LumaCut Studio — Hardware, Performance & AI Settings")
+    egui::Window::new("LumaCut Studio — Hardware, AI API Keys & Offline Models")
         .open(&mut open)
         .collapsible(false)
-        .resizable(false)
+        .resizable(true)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .fixed_size(Vec2::new(500.0, 440.0))
+        .default_size(Vec2::new(660.0, 560.0))
+        .min_size(Vec2::new(560.0, 440.0))
         .show(ctx, |ui| {
-            ui.label(
-                RichText::new("Windows GPU Hardware Decoding (libmpv)")
-                    .strong()
-                    .color(ELECTRIC_LIME),
-            );
-            ui.add_space(3.0);
-            for profile in HwAccelProfile::ALL {
-                if tab_chip(ui, profile.label(), state.settings.hw_accel_profile == profile) {
-                    state.settings.hw_accel_profile = profile;
-                    if let Ok(mut guard) = mpv_arc.lock() {
-                        if let Some(ref mut player) = *guard {
-                            player.set_hw_accel_profile(profile);
+            // Top 3-Tab Switcher
+            ui.horizontal_wrapped(|ui| {
+                if tab_chip(
+                    ui,
+                    "⚡ Hardware & GPU",
+                    state.settings_tab == SettingsTab::Hardware,
+                ) {
+                    state.settings_tab = SettingsTab::Hardware;
+                }
+                if tab_chip(
+                    ui,
+                    "✦ Cloud AI API Keys",
+                    state.settings_tab == SettingsTab::CloudAiKeys,
+                ) {
+                    state.settings_tab = SettingsTab::CloudAiKeys;
+                }
+                let offline_lbl = format!(
+                    "⬇ Offline AI Models ({})",
+                    state.offline_models.downloaded_count()
+                );
+                if tab_chip(
+                    ui,
+                    &offline_lbl,
+                    state.settings_tab == SettingsTab::OfflineModels,
+                ) {
+                    state.settings_tab = SettingsTab::OfflineModels;
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(8.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("settings_modal_body")
+                .max_height(430.0)
+                .show(ui, |ui| match state.settings_tab {
+                    SettingsTab::Hardware => {
+                        inset_panel_frame().show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Windows GPU Hardware Decoding (libmpv)")
+                                    .strong()
+                                    .color(ELECTRIC_LIME)
+                                    .size(12.0),
+                            );
+                            ui.add_space(4.0);
+                            for profile in HwAccelProfile::ALL {
+                                if tab_chip(
+                                    ui,
+                                    profile.label(),
+                                    state.settings.hw_accel_profile == profile,
+                                ) {
+                                    state.settings.hw_accel_profile = profile;
+                                    if let Ok(mut guard) = mpv_arc.lock() {
+                                        if let Some(ref mut player) = *guard {
+                                            player.set_hw_accel_profile(profile);
+                                        }
+                                    }
+                                    state.persist_settings();
+                                }
+                                ui.add_space(2.0);
+                            }
+                        });
+                        ui.add_space(8.0);
+                        inset_panel_frame().show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Adaptive Performance & Autosave")
+                                    .strong()
+                                    .color(CHALK_WHITE)
+                                    .size(12.0),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for mode in PerformanceMode::ALL {
+                                    if tab_chip(
+                                        ui,
+                                        mode.label(),
+                                        state.settings.performance_mode == mode,
+                                    ) {
+                                        state.set_performance_mode(mode);
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.checkbox(
+                                &mut state.settings.use_proxies_for_preview,
+                                "Use 720p Proxies for smooth 4K timeline playback",
+                            );
+                            ui.checkbox(
+                                &mut state.settings.hw_encode_enabled,
+                                "GPU Hardware Export Encoding (NVENC / AMF / QSV with CPU fallback)",
+                            );
+                            ui.checkbox(
+                                &mut state.settings.autosave_enabled,
+                                "Automatic 45s Crash-Recovery Autosave Snapshots",
+                            );
+                        });
+                    }
+                    SettingsTab::CloudAiKeys => {
+                        ui.label(
+                            RichText::new("Bring Your Own API Keys (Stored Locally — Media Never Leaves Your PC)")
+                                .color(SILVER_MUTED)
+                                .size(11.0),
+                        );
+                        ui.add_space(6.0);
+
+                        inset_panel_frame().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Active AI Provider:")
+                                        .strong()
+                                        .color(ELECTRIC_LIME)
+                                        .size(11.5),
+                                );
+                                egui::ComboBox::from_id_salt("ai_provider_combo")
+                                    .selected_text(state.settings.ai_config.preferred_provider.label())
+                                    .show_ui(ui, |ui| {
+                                        for kind in AiProviderKind::ALL {
+                                            ui.selectable_value(
+                                                &mut state.settings.ai_config.preferred_provider,
+                                                kind,
+                                                kind.label(),
+                                            );
+                                        }
+                                    });
+                            });
+                        });
+                        ui.add_space(6.0);
+
+                        // 1. Google Gemini
+                        ai_key_card(
+                            ui,
+                            "Google Gemini",
+                            "Recommended for fast multimodal & editing plans (gemini-2.5-flash)",
+                            ELECTRIC_LIME,
+                            &mut state.settings.ai_config.gemini_api_key,
+                            &mut state.settings.ai_config.gemini_model,
+                            &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+                        );
+                        ui.add_space(5.0);
+
+                        // 2. OpenAI
+                        ai_key_card(
+                            ui,
+                            "OpenAI",
+                            "GPT-4o / GPT-4.1 models for creative script & timeline edits",
+                            TRACK_AUDIO_EMERALD,
+                            &mut state.settings.ai_config.openai_api_key,
+                            &mut state.settings.ai_config.openai_model,
+                            &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+                        );
+                        ui.add_space(5.0);
+
+                        // 3. Anthropic Claude
+                        ai_key_card(
+                            ui,
+                            "Anthropic Claude",
+                            "Claude 3.5 / 3.7 Sonnet for nuanced narrative & color direction",
+                            TRACK_VFX_VIOLET,
+                            &mut state.settings.ai_config.claude_api_key,
+                            &mut state.settings.ai_config.claude_model,
+                            &[
+                                "claude-3-5-sonnet-latest",
+                                "claude-3-5-haiku-latest",
+                                "claude-3-7-sonnet-latest",
+                            ],
+                        );
+                        ui.add_space(5.0);
+
+                        // 4. DeepSeek
+                        ai_key_card(
+                            ui,
+                            "DeepSeek",
+                            "DeepSeek Chat / Reasoner OpenAI-compatible cloud models",
+                            TRACK_OVERLAY_CYAN,
+                            &mut state.settings.ai_config.deepseek_api_key,
+                            &mut state.settings.ai_config.deepseek_model,
+                            &["deepseek-chat", "deepseek-reasoner"],
+                        );
+                        ui.add_space(5.0);
+
+                        // 5. ElevenLabs (Optional Voiceover / TTS)
+                        inset_panel_frame().show(ui, |ui| {
+                            ui.label(
+                                RichText::new("ElevenLabs Voice & Dubbing (Optional)")
+                                    .strong()
+                                    .color(CHALK_WHITE)
+                                    .size(11.5),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("API Key:").color(SILVER_MUTED).size(10.5));
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.ai_config.elevenlabs_api_key,
+                                    )
+                                    .password(true)
+                                    .desired_width(ui.available_width())
+                                    .hint_text("sk_..."),
+                                );
+                            });
+                        });
+                    }
+                    SettingsTab::OfflineModels => {
+                        let models_dir = state.models_dir();
+                        inset_panel_frame().show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Offline Model Storage Folder:")
+                                        .strong()
+                                        .color(CHALK_WHITE)
+                                        .size(11.0),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button("Rescan").clicked() {
+                                            state.offline_models.scan_disk(&models_dir);
+                                        }
+                                        if ui.small_button("Choose Folder…").clicked() {
+                                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                                state.settings.ai_config.offline_models_dir =
+                                                    dir.to_string_lossy().to_string();
+                                                state.offline_models.scan_disk(&dir);
+                                                state.persist_settings();
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            ui.label(
+                                RichText::new(models_dir.to_string_lossy().to_string())
+                                    .monospace()
+                                    .color(SILVER_MUTED)
+                                    .size(10.0),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Local LLM Endpoint (Ollama / llama-server):")
+                                        .color(SILVER_MUTED)
+                                        .size(10.5),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.ai_config.local_llm_endpoint,
+                                    )
+                                    .desired_width(ui.available_width()),
+                                );
+                            });
+                        });
+
+                        ui.add_space(8.0);
+
+                        for cat in [
+                            OfflineModelCategory::SpeechWhisper,
+                            OfflineModelCategory::LocalLlmGguf,
+                        ] {
+                            ui.label(
+                                RichText::new(cat.label())
+                                    .strong()
+                                    .color(if cat == OfflineModelCategory::SpeechWhisper {
+                                        TRACK_OVERLAY_CYAN
+                                    } else {
+                                        ELECTRIC_LIME
+                                    })
+                                    .size(12.0),
+                            );
+                            ui.add_space(4.0);
+
+                            for spec in OFFLINE_MODEL_CATALOG.iter().filter(|m| m.category == cat) {
+                                let st = state.offline_models.status(spec.id);
+                                let is_selected = match cat {
+                                    OfflineModelCategory::SpeechWhisper => {
+                                        state.settings.ai_config.selected_offline_whisper_id
+                                            == spec.id
+                                    }
+                                    OfflineModelCategory::LocalLlmGguf => {
+                                        state.settings.ai_config.selected_offline_llm_id == spec.id
+                                    }
+                                };
+
+                                inset_panel_frame().show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(spec.name)
+                                                .strong()
+                                                .color(CHALK_WHITE)
+                                                .size(11.5),
+                                        );
+                                        pill_badge(ui, spec.size_label, SILVER_MUTED, ELEVATED_CTRL);
+                                        if is_selected {
+                                            pill_badge(ui, "ACTIVE", ELECTRIC_LIME, ELEVATED_CTRL);
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| match &st {
+                                                OfflineModelStatus::NotDownloaded
+                                                | OfflineModelStatus::Failed(_) => {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("⬇ Download")
+                                                                    .strong()
+                                                                    .color(ON_LIME)
+                                                                    .size(10.5),
+                                                            )
+                                                            .fill(ELECTRIC_LIME),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        state.offline_models.start_download(
+                                                            spec.id,
+                                                            models_dir.clone(),
+                                                            ffmpeg.sender(),
+                                                        );
+                                                    }
+                                                }
+                                                OfflineModelStatus::Downloading { .. } => {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Cancel")
+                                                                    .color(CHALK_WHITE)
+                                                                    .size(10.5),
+                                                            )
+                                                            .fill(PRO_CRIMSON),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        state.offline_models.cancel_download(spec.id);
+                                                    }
+                                                }
+                                                OfflineModelStatus::Downloaded { .. } => {
+                                                    if ui
+                                                        .small_button(
+                                                            RichText::new("Delete")
+                                                                .color(ERROR_CRIMSON),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        state
+                                                            .offline_models
+                                                            .delete_model(spec.id, &models_dir);
+                                                    }
+                                                    if !is_selected
+                                                        && ui
+                                                            .small_button(
+                                                                RichText::new("Use Model")
+                                                                    .color(ELECTRIC_LIME),
+                                                            )
+                                                            .clicked()
+                                                    {
+                                                        match cat {
+                                                            OfflineModelCategory::SpeechWhisper => {
+                                                                state
+                                                                    .settings
+                                                                    .ai_config
+                                                                    .selected_offline_whisper_id =
+                                                                    spec.id.to_string();
+                                                            }
+                                                            OfflineModelCategory::LocalLlmGguf => {
+                                                                state
+                                                                    .settings
+                                                                    .ai_config
+                                                                    .selected_offline_llm_id =
+                                                                    spec.id.to_string();
+                                                            }
+                                                        }
+                                                        state.persist_settings();
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.label(
+                                        RichText::new(spec.description)
+                                            .color(SILVER_MUTED)
+                                            .size(10.0),
+                                    );
+                                    match &st {
+                                        OfflineModelStatus::Downloading {
+                                            downloaded_bytes,
+                                            total_bytes,
+                                        } => {
+                                            let frac = (*downloaded_bytes as f32
+                                                / (*total_bytes).max(1) as f32)
+                                                .clamp(0.0, 1.0);
+                                            ui.add_space(3.0);
+                                            ui.add(
+                                                egui::ProgressBar::new(frac)
+                                                    .text(format!(
+                                                        "{} / {} ({:.0}%)",
+                                                        format_bytes_human(*downloaded_bytes),
+                                                        format_bytes_human(*total_bytes),
+                                                        frac * 100.0
+                                                    ))
+                                                    .animate(true),
+                                            );
+                                        }
+                                        OfflineModelStatus::Downloaded { size_bytes, .. } => {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "✓ Installed locally ({})",
+                                                    format_bytes_human(*size_bytes)
+                                                ))
+                                                .color(TRACK_AUDIO_EMERALD)
+                                                .size(10.0),
+                                            );
+                                        }
+                                        OfflineModelStatus::Failed(err) => {
+                                            ui.label(
+                                                RichText::new(format!("Error: {err}"))
+                                                    .color(ERROR_CRIMSON)
+                                                    .size(10.0),
+                                            );
+                                        }
+                                        OfflineModelStatus::NotDownloaded => {}
+                                    }
+                                });
+                                ui.add_space(4.0);
+                            }
+                            ui.add_space(6.0);
                         }
                     }
-                    state.persist_settings();
-                }
-                ui.add_space(2.0);
-            }
+                });
 
             ui.add_space(8.0);
             ui.separator();
-            ui.label(
-                RichText::new("Adaptive Performance Profile")
-                    .strong()
-                    .color(CHALK_WHITE),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for mode in PerformanceMode::ALL {
-                    if tab_chip(ui, mode.label(), state.settings.performance_mode == mode) {
-                        state.set_performance_mode(mode);
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("API keys and downloaded models are stored locally on your machine.")
+                        .color(SLATE_DIM)
+                        .size(10.0),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Save All Preferences")
+                                    .strong()
+                                    .color(ON_LIME),
+                            )
+                            .fill(ELECTRIC_LIME),
+                        )
+                        .clicked()
+                    {
+                        state.persist_settings();
+                        state.status_banner =
+                            "Saved hardware, Cloud AI keys & Offline model preferences".to_string();
                     }
-                }
+                });
             });
-            ui.checkbox(
-                &mut state.settings.hw_encode_enabled,
-                "GPU Hardware Export Encoding (NVENC / AMF / QSV with CPU fallback)",
-            );
-            ui.checkbox(
-                &mut state.settings.autosave_enabled,
-                "Automatic 45s Crash-Recovery Autosave Snapshots",
-            );
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.label(
-                RichText::new("Optional AI Provider Keys (Stored Locally — Media Stays Private)")
-                    .strong()
-                    .color(TRACK_AUDIO_EMERALD),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Gemini API Key:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.settings.ai_config.gemini_api_key)
-                        .password(true),
-                );
-            });
-            ui.horizontal(|ui| {
-                ui.label("OpenAI API Key:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.settings.ai_config.openai_api_key)
-                        .password(true),
-                );
-            });
-            ui.add_space(10.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Save All Preferences").strong().color(ON_LIME))
-                        .fill(ELECTRIC_LIME),
-                )
-                .clicked()
-            {
-                state.persist_settings();
-                state.status_banner = "Saved studio hardware & AI preferences".to_string();
-            }
         });
     state.show_settings_modal = open;
+}
+
+fn ai_key_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    subtitle: &str,
+    accent: Color32,
+    key_buf: &mut String,
+    model_buf: &mut String,
+    preset_models: &[&str],
+) {
+    inset_panel_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title).strong().color(accent).size(11.5));
+            let has_key = !key_buf.trim().is_empty();
+            pill_badge(
+                ui,
+                if has_key { "Configured" } else { "Not Set" },
+                if has_key {
+                    TRACK_AUDIO_EMERALD
+                } else {
+                    SLATE_DIM
+                },
+                ELEVATED_CTRL,
+            );
+        });
+        ui.label(RichText::new(subtitle).color(SLATE_DIM).size(9.5));
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("API Key:").color(SILVER_MUTED).size(10.5));
+            ui.add(
+                egui::TextEdit::singleline(key_buf)
+                    .password(true)
+                    .desired_width((ui.available_width() - 10.0).max(160.0))
+                    .hint_text("Paste API key…"),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Model:").color(SILVER_MUTED).size(10.5));
+            ui.add(egui::TextEdit::singleline(model_buf).desired_width(185.0));
+            for m in preset_models {
+                if ui.small_button(*m).clicked() {
+                    *model_buf = (*m).to_string();
+                }
+            }
+        });
+    });
 }
 
 pub fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) -> egui::Response {
