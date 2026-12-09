@@ -452,7 +452,7 @@ impl FfmpegService {
                 status: format!("Starting {} render…", job.codec.label()),
             });
 
-            let mut run_once = |cmd_args: &[String]| -> Result<(), String> {
+            let run_once = |cmd_args: &[String]| -> Result<(), String> {
                 let mut cmd = hidden_command(&ffmpeg);
                 cmd.args(cmd_args)
                     .stdout(Stdio::null())

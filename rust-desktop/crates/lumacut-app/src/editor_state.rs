@@ -886,17 +886,17 @@ impl LumaCutState {
                 }
                 BackgroundEvent::ThumbnailReady {
                     source_path,
-                    thumbnail_path,
+                    thumb_path,
                 } => {
                     self.thumbnails.mark_ready(&source_path);
                     for a in &mut self.project.media_bin {
                         if a.file_path == source_path {
-                            a.thumbnail_path = Some(thumbnail_path.clone());
+                            a.thumbnail_path = Some(thumb_path.clone());
                         }
                     }
                     for entry in &mut self.settings.recent_project_entries {
                         if entry.preview_media_path.as_deref() == Some(source_path.as_str()) {
-                            entry.thumbnail_path = Some(thumbnail_path.clone());
+                            entry.thumbnail_path = Some(thumb_path.clone());
                         }
                     }
                 }
