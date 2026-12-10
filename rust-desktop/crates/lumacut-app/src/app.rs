@@ -239,6 +239,7 @@ impl eframe::App for LumaCutApp {
             || any_rendering
             || self.state.offline_models.any_downloading()
             || self.state.ai_key_test_busy
+            || self.state.ai_models_fetching
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -275,6 +276,12 @@ impl eframe::App for LumaCutApp {
             });
 
         // 7. Optional Slide-Over LumaCut AI Creative Assistant Drawer (accessible from any workspace)
+        // On laptop / standard screens (< 1520dp), keep right-side AI Studio and Edit Inspector mutually
+        // exclusive so the central GPU video monitor always preserves generous viewing space.
+        let viewport_w = ctx.screen_rect().width();
+        if viewport_w < 1520.0 && self.state.show_ai_drawer && self.state.show_inspector {
+            self.state.show_inspector = false;
+        }
         if self.state.show_ai_drawer {
             egui::SidePanel::right("lumacut_ai_assistant_drawer")
                 .resizable(true)

@@ -225,11 +225,19 @@ fn render_timeline_toolbar(
                     (state.project.active_seq().total_duration_ms() as f32 / 1000.0).max(5.0);
                 state.dp_per_second = (720.0 / dur_sec).clamp(18.0, 180.0);
             }
-            ui.label(
-                RichText::new(&state.status_banner)
-                    .color(SILVER_MUTED)
-                    .size(10.5),
-            );
+            let rem_w = ui.available_width();
+            if rem_w > 90.0 {
+                ui.add_sized(
+                    [rem_w.min(280.0), 18.0],
+                    egui::Label::new(
+                        RichText::new(&state.status_banner)
+                            .color(SILVER_MUTED)
+                            .size(10.5),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(&state.status_banner);
+            }
         });
     });
 }

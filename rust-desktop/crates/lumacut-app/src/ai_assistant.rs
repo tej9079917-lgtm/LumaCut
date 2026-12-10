@@ -294,11 +294,11 @@ fn format_ureq_error(err: ureq::Error) -> String {
                     .or_else(|| val.pointer("/message"))
                     .and_then(|v| v.as_str())
                 {
-                    let short: String = msg.chars().take(180).collect();
+                    let short: String = msg.chars().take(360).collect();
                     return format!("HTTP {code}: {short}");
                 }
             }
-            let snippet: String = body.trim().chars().take(160).collect();
+            let snippet: String = body.trim().chars().take(320).collect();
             if snippet.is_empty() {
                 format!("HTTP {code}")
             } else {
@@ -306,6 +306,33 @@ fn format_ureq_error(err: ureq::Error) -> String {
             }
         }
         ureq::Error::Transport(t) => format!("Network/timeout error: {t}"),
+    }
+}
+
+/// Parses a Gemini HTTP 404 deprecation error message for a suggested replacement model ID
+/// (e.g. `use models/gemini-3.5-flash-lite`), or falls back to `gemini-3.5-flash-lite`.
+fn extract_suggested_gemini_model(err_msg: &str, current_model: &str) -> Option<String> {
+    if !err_msg.contains("404") {
+        return None;
+    }
+    let current_norm = current_model.trim().strip_prefix("models/").unwrap_or(current_model.trim());
+    // Scan every `models/<id>` token in the error text and pick the first one different from current_model
+    let mut rest = err_msg;
+    while let Some(pos) = rest.find("models/") {
+        let after = &rest[pos + "models/".len()..];
+        let token: String = after
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.' || *c == '_')
+            .collect();
+        if !token.is_empty() && token != current_norm && token.starts_with("gemini-") {
+            return Some(token);
+        }
+        rest = &rest[pos + "models/".len()..];
+    }
+    if current_norm != "gemini-3.5-flash-lite" {
+        Some("gemini-3.5-flash-lite".to_string())
+    } else {
+        None
     }
 }
 
@@ -390,6 +417,201 @@ pub fn test_ai_provider_key_async(
                     provider: prov_name,
                     ok: false,
                     message: err,
+                });
+            }
+        }
+    });
+}
+
+/// Queries the selected cloud AI provider's live `/models` endpoint using the user's saved API key
+/// so LumaCut always shows currently active, non-deprecated model IDs.
+pub fn fetch_provider_models_async(
+    provider: AiProviderKind,
+    ai_config: AiProviderConfig,
+    tx: Sender<BackgroundEvent>,
+) {
+    thread::spawn(move || {
+        let agent = build_ai_http_agent();
+        let res: Result<(Vec<String>, Vec<String>), String> = match provider {
+            AiProviderKind::Gemini => {
+                let key = ai_config.gemini_api_key.trim();
+                if key.is_empty() {
+                    Err("Enter your Google Gemini API key first.".to_string())
+                } else {
+                    let url = format!(
+                        "https://generativelanguage.googleapis.com/v1beta/models?key={key}&pageSize=100"
+                    );
+                    agent
+                        .get(&url)
+                        .call()
+                        .map_err(format_ureq_error)
+                        .and_then(|resp| {
+                            resp.into_json::<serde_json::Value>()
+                                .map_err(|e| format!("Invalid Gemini models JSON: {e}"))
+                        })
+                        .map(|val| {
+                            let mut list: Vec<String> = val
+                                .get("models")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter(|m| {
+                                            m.get("supportedGenerationMethods")
+                                                .and_then(|sm| sm.as_array())
+                                                .map(|methods| {
+                                                    methods.iter().any(|x| {
+                                                        x.as_str() == Some("generateContent")
+                                                    })
+                                                })
+                                                .unwrap_or(false)
+                                        })
+                                        .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
+                                        .map(|n| n.strip_prefix("models/").unwrap_or(n).to_string())
+                                        .filter(|id| {
+                                            let l = id.to_lowercase();
+                                            l.starts_with("gemini-")
+                                                && !l.contains("embedding")
+                                                && !l.contains("imagen")
+                                                && !l.contains("veo")
+                                                && !l.contains("aqa")
+                                                && !l.contains("-tts")
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            list.sort();
+                            list.reverse();
+                            list.dedup();
+                            (list, Vec::new())
+                        })
+                }
+            }
+            AiProviderKind::OpenAi => {
+                let key = ai_config.openai_api_key.trim();
+                if key.is_empty() {
+                    Err("Enter your OpenAI API key first.".to_string())
+                } else {
+                    agent
+                        .get("https://api.openai.com/v1/models")
+                        .set("Authorization", &format!("Bearer {key}"))
+                        .call()
+                        .map_err(format_ureq_error)
+                        .and_then(|resp| {
+                            resp.into_json::<serde_json::Value>()
+                                .map_err(|e| format!("Invalid OpenAI models JSON: {e}"))
+                        })
+                        .map(|val| {
+                            let mut chat = Vec::new();
+                            let mut stt = Vec::new();
+                            if let Some(arr) = val.get("data").and_then(|v| v.as_array()) {
+                                for m in arr {
+                                    if let Some(id) = m.get("id").and_then(|v| v.as_str()) {
+                                        let l = id.to_lowercase();
+                                        if l.contains("transcribe") || l.starts_with("whisper") {
+                                            stt.push(id.to_string());
+                                        } else if (l.starts_with("gpt-")
+                                            || l.starts_with("o3")
+                                            || l.starts_with("o4"))
+                                            && !l.contains("realtime")
+                                            && !l.contains("audio")
+                                            && !l.contains("image")
+                                            && !l.contains("tts")
+                                            && !l.contains("search")
+                                        {
+                                            chat.push(id.to_string());
+                                        }
+                                    }
+                                }
+                            }
+                            chat.sort();
+                            chat.reverse();
+                            chat.dedup();
+                            stt.sort();
+                            stt.reverse();
+                            stt.dedup();
+                            (chat, stt)
+                        })
+                }
+            }
+            AiProviderKind::Claude => {
+                let key = ai_config.claude_api_key.trim();
+                if key.is_empty() {
+                    Err("Enter your Anthropic Claude API key first.".to_string())
+                } else {
+                    agent
+                        .get("https://api.anthropic.com/v1/models")
+                        .set("x-api-key", key)
+                        .set("anthropic-version", "2023-06-01")
+                        .call()
+                        .map_err(format_ureq_error)
+                        .and_then(|resp| {
+                            resp.into_json::<serde_json::Value>()
+                                .map_err(|e| format!("Invalid Claude models JSON: {e}"))
+                        })
+                        .map(|val| {
+                            let mut list: Vec<String> = val
+                                .get("data")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                                        .map(|s| s.to_string())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            list.dedup();
+                            (list, Vec::new())
+                        })
+                }
+            }
+            AiProviderKind::DeepSeek => {
+                let key = ai_config.deepseek_api_key.trim();
+                if key.is_empty() {
+                    Err("Enter your DeepSeek API key first.".to_string())
+                } else {
+                    agent
+                        .get("https://api.deepseek.com/models")
+                        .set("Authorization", &format!("Bearer {key}"))
+                        .call()
+                        .map_err(format_ureq_error)
+                        .and_then(|resp| {
+                            resp.into_json::<serde_json::Value>()
+                                .map_err(|e| format!("Invalid DeepSeek models JSON: {e}"))
+                        })
+                        .map(|val| {
+                            let mut list: Vec<String> = val
+                                .get("data")
+                                .and_then(|v| v.as_array())
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+                                        .map(|s| s.to_string())
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            list.dedup();
+                            (list, Vec::new())
+                        })
+                }
+            }
+            _ => Err("Select a cloud provider (Gemini, OpenAI, Claude, or DeepSeek) to fetch live models.".to_string()),
+        };
+
+        match res {
+            Ok((models, stt_models)) => {
+                let _ = tx.send(BackgroundEvent::AiModelsFetched {
+                    provider,
+                    models,
+                    stt_models,
+                    error: None,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(BackgroundEvent::AiModelsFetched {
+                    provider,
+                    models: Vec::new(),
+                    stt_models: Vec::new(),
+                    error: Some(err),
                 });
             }
         }
@@ -738,10 +960,15 @@ fn transcribe_with_gemini_chunks(
                 .to_string(),
         );
     }
-    let model = if ai_config.gemini_model.trim().is_empty() {
-        "gemini-2.5-flash"
+    let raw_model = ai_config
+        .gemini_model
+        .trim()
+        .strip_prefix("models/")
+        .unwrap_or(ai_config.gemini_model.trim());
+    let mut active_model = if raw_model.is_empty() {
+        "gemini-3.5-flash-lite".to_string()
     } else {
-        ai_config.gemini_model.trim()
+        raw_model.to_string()
     };
 
     let src_start = req.source_trim_start_ms;
@@ -753,9 +980,6 @@ fn transcribe_with_gemini_chunks(
     const CHUNK_MS: u64 = 120_000;
     let total_chunks = ((total_src_ms + CHUNK_MS - 1) / CHUNK_MS).max(1);
     let agent = build_ai_http_agent();
-    let url = format!(
-        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-    );
     let lang_hint = if req.language == "Auto-Detect" {
         "the exact spoken language (keep original script or Romanized words as spoken)".to_string()
     } else {
@@ -768,7 +992,7 @@ fn transcribe_with_gemini_chunks(
         let chunk_dur_ms = (total_src_ms - chunk_offset_ms).min(CHUNK_MS);
         let _ = tx.send(BackgroundEvent::AiSubtitlesProgress {
             status: format!(
-                "Gemini ({model}): Extracting & transcribing chunk {}/{total_chunks}…",
+                "Gemini ({active_model}): Extracting & transcribing chunk {}/{total_chunks}…",
                 chunk_idx + 1
             ),
         });
@@ -809,10 +1033,34 @@ fn transcribe_with_gemini_chunks(
             }
         });
 
-        let resp = agent
-            .post(&url)
-            .send_json(body)
-            .map_err(|e| format!("Gemini ({model}) request failed: {}", format_ureq_error(e)))?;
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent?key={key}"
+        );
+        let resp = match agent.post(&url).send_json(body.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_str = format_ureq_error(e);
+                if let Some(suggested) = extract_suggested_gemini_model(&err_str, &active_model) {
+                    let _ = tx.send(BackgroundEvent::AiSubtitlesProgress {
+                        status: format!(
+                            "Gemini: '{active_model}' unavailable (404) — auto-switching to '{suggested}'…"
+                        ),
+                    });
+                    active_model = suggested;
+                    let retry_url = format!(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{active_model}:generateContent?key={key}"
+                    );
+                    agent.post(&retry_url).send_json(body).map_err(|e2| {
+                        format!(
+                            "Gemini ({active_model}) request failed: {}",
+                            format_ureq_error(e2)
+                        )
+                    })?
+                } else {
+                    return Err(format!("Gemini ({active_model}) request failed: {err_str}"));
+                }
+            }
+        };
         let val = resp
             .into_json::<serde_json::Value>()
             .map_err(|e| format!("Gemini returned invalid JSON response: {e}"))?;
@@ -851,13 +1099,13 @@ fn transcribe_with_gemini_chunks(
 
     if all_cues.is_empty() {
         return Err(format!(
-            "Gemini ({model}) completed but found no recognizable speech in '{}'. Verify the clip has audible voiceover.",
+            "Gemini ({active_model}) completed but found no recognizable speech in '{}'. Verify the clip has audible voiceover.",
             req.clip_display_name
         ));
     }
 
     let final_cues = finalize_parsed_cues(all_cues, req);
-    Ok((final_cues, format!("Gemini Audio ({model})")))
+    Ok((final_cues, format!("Gemini Audio ({active_model})")))
 }
 
 fn transcribe_with_openai_chunks(
@@ -875,7 +1123,7 @@ fn transcribe_with_openai_chunks(
         );
     }
     let model = if ai_config.openai_transcribe_model.trim().is_empty() {
-        "whisper-1"
+        "gpt-transcribe"
     } else {
         ai_config.openai_transcribe_model.trim()
     };
@@ -1518,10 +1766,11 @@ fn call_text_llm_for_provider(
         if key.trim().is_empty() {
             return Err("Gemini API key is not configured.".to_string());
         }
-        let m = if model.trim().is_empty() {
-            "gemini-2.5-flash"
+        let cleaned = model.trim().strip_prefix("models/").unwrap_or(model.trim());
+        let m = if cleaned.is_empty() {
+            "gemini-3.5-flash-lite"
         } else {
-            model.trim()
+            cleaned
         };
         let url = format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={}",
@@ -1530,10 +1779,24 @@ fn call_text_llm_for_provider(
         let body = serde_json::json!({
             "contents": [{"parts": [{"text": format!("{system_prompt}\n\n{user_prompt}")}]}]
         });
-        let resp = agent
-            .post(&url)
-            .send_json(body)
-            .map_err(format_ureq_error)?;
+        let resp = match agent.post(&url).send_json(body.clone()) {
+            Ok(r) => r,
+            Err(e) => {
+                let err_str = format_ureq_error(e);
+                if let Some(suggested) = extract_suggested_gemini_model(&err_str, m) {
+                    let retry_url = format!(
+                        "https://generativelanguage.googleapis.com/v1beta/models/{suggested}:generateContent?key={}",
+                        key.trim()
+                    );
+                    agent
+                        .post(&retry_url)
+                        .send_json(body)
+                        .map_err(format_ureq_error)?
+                } else {
+                    return Err(err_str);
+                }
+            }
+        };
         let val = resp
             .into_json::<serde_json::Value>()
             .map_err(|e| format!("Invalid Gemini JSON: {e}"))?;
@@ -1582,7 +1845,7 @@ fn call_text_llm_for_provider(
             return Err("Anthropic Claude API key is not configured.".to_string());
         }
         let m = if model.trim().is_empty() {
-            "claude-3-5-sonnet-latest"
+            "claude-sonnet-5-5"
         } else {
             model.trim()
         };
@@ -1755,5 +2018,26 @@ mod tests {
         );
         assert_eq!(language_to_iso_code("Hindi"), Some("hi"));
         assert_eq!(language_to_iso_code("Auto-Detect"), None);
+    }
+
+    #[test]
+    fn deprecated_model_migration_and_404_recovery_work() {
+        let mut cfg = AiProviderConfig::default();
+        cfg.gemini_model = "models/gemini-2.5-flash".to_string();
+        cfg.openai_model = "gpt-4o-mini".to_string();
+        cfg.openai_transcribe_model = "whisper-1".to_string();
+        cfg.claude_model = "claude-3-5-sonnet-latest".to_string();
+        let migrated = cfg.migrate_deprecated_models();
+        assert_eq!(migrated.len(), 4);
+        assert_eq!(cfg.gemini_model, "gemini-3.5-flash-lite");
+        assert_eq!(cfg.openai_model, "gpt-5-mini");
+        assert_eq!(cfg.openai_transcribe_model, "gpt-transcribe");
+        assert_eq!(cfg.claude_model, "claude-sonnet-5-5");
+
+        let err = "HTTP 404: This model models/gemini-2.5-flash is no longer available to new users. Please update your code to use models/gemini-3.5-flash-lite for the latest features.";
+        assert_eq!(
+            extract_suggested_gemini_model(err, "gemini-2.5-flash"),
+            Some("gemini-3.5-flash-lite".to_string())
+        );
     }
 }

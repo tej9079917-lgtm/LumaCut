@@ -1,7 +1,7 @@
 use crate::ai_assistant::{
-    run_ai_prompt_async, run_ai_script_to_captions_async, run_ai_transcribe_clip_async,
-    run_ai_translate_captions_async, test_ai_provider_key_async, AiCaptionStylePreset,
-    AiChatMessage, AiEditAction, AiSubtitleRequest,
+    fetch_provider_models_async, run_ai_prompt_async, run_ai_script_to_captions_async,
+    run_ai_transcribe_clip_async, run_ai_translate_captions_async, test_ai_provider_key_async,
+    AiCaptionStylePreset, AiChatMessage, AiEditAction, AiSubtitleRequest,
 };
 use crate::catalog::{default_export_presets, find_effect, OutroTemplate};
 use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService, LoudnessReport};
@@ -12,12 +12,13 @@ use crate::models::{
     KeyframeProperty, MediaAsset, MediaKind, OutroMotion, PerformanceMode, ProjectDocument,
     RecentProjectEntry, RenderJob, RenderJobStatus, RenderRangeMode, SubtitleCue,
     TextAppearEffect, TextOverlay, TimelineSequence, TransformKeyframe, VfxNodeGraph, VfxNodeKind,
-    VideoClip, VideoCodec, WorkspaceSettings,
+    VideoClip, VideoCodec, WorkspaceSettings, CLAUDE_MODEL_PRESETS, DEEPSEEK_MODEL_PRESETS,
+    GEMINI_MODEL_PRESETS, OPENAI_CHAT_MODEL_PRESETS, OPENAI_STT_MODEL_PRESETS,
 };
 use crate::offline_models::{find_model_spec, resolve_models_dir, OfflineModelManager};
 use crate::thumbnails::ThumbnailCache;
 use lumacut_mpv::{MpvGpuPlayer, MpvVisualParams};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -222,6 +223,10 @@ pub struct LumaCutState {
     pub ai_sub_replace_layer: bool,
     pub ai_key_test_busy: bool,
     pub ai_key_test_status: Option<(String, bool, String)>,
+    pub ai_models_fetching: bool,
+    pub fetched_provider_models: HashMap<AiProviderKind, Vec<String>>,
+    pub fetched_openai_stt_models: Vec<String>,
+    pub ai_models_fetch_status: Option<(bool, String)>,
 
     // Status & Background jobs
     pub status_banner: String,
@@ -242,7 +247,11 @@ pub struct LumaCutState {
 
 impl LumaCutState {
     pub fn new() -> Self {
-        let settings = load_workspace_settings();
+        let mut settings = load_workspace_settings();
+        let migrated = settings.ai_config.migrate_deprecated_models();
+        if !migrated.is_empty() {
+            save_workspace_settings(&settings);
+        }
         let default_dir = directories::UserDirs::new()
             .and_then(|u| u.video_dir().map(|p| p.to_path_buf()))
             .unwrap_or_else(|| PathBuf::from("."));
@@ -250,6 +259,11 @@ impl LumaCutState {
         let vst3_list = scan_vst3_directories();
         let models_dir = resolve_models_dir(&settings.ai_config.offline_models_dir);
         let offline_models = OfflineModelManager::new(&models_dir);
+        let initial_banner = if !migrated.is_empty() {
+            format!("Auto-upgraded AI models: {}", migrated.join(", "))
+        } else {
+            "LumaCut Studio Ready • Direct3D 11 / Vulkan GPU".to_string()
+        };
 
         Self {
             project: ProjectDocument::default(),
@@ -351,7 +365,11 @@ impl LumaCutState {
             ai_sub_replace_layer: true,
             ai_key_test_busy: false,
             ai_key_test_status: None,
-            status_banner: "LumaCut Studio Ready • Direct3D 11 / Vulkan GPU".to_string(),
+            ai_models_fetching: false,
+            fetched_provider_models: HashMap::new(),
+            fetched_openai_stt_models: Vec::new(),
+            ai_models_fetch_status: None,
+            status_banner: initial_banner,
             proxy_generating: HashSet::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
@@ -1027,6 +1045,75 @@ impl LumaCutState {
         test_ai_provider_key_async(provider, self.settings.ai_config.clone(), ffmpeg.sender());
     }
 
+    pub fn trigger_fetch_provider_models(
+        &mut self,
+        provider: AiProviderKind,
+        ffmpeg: &FfmpegService,
+    ) {
+        if self.ai_models_fetching {
+            return;
+        }
+        self.persist_settings();
+        self.ai_models_fetching = true;
+        self.ai_models_fetch_status = Some((
+            true,
+            format!("Fetching live {} models…", provider.label()),
+        ));
+        fetch_provider_models_async(provider, self.settings.ai_config.clone(), ffmpeg.sender());
+    }
+
+    /// Returns merged model IDs for a cloud provider: live fetched models first, followed by
+    /// latest 2026 presets and the currently selected custom model ID (deduplicated).
+    pub fn available_models_for(&self, provider: AiProviderKind) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push_unique = |s: &str| {
+            let clean = s.trim();
+            if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                out.push(clean.to_string());
+            }
+        };
+        if let Some(live) = self.fetched_provider_models.get(&provider) {
+            for m in live {
+                push_unique(m);
+            }
+        }
+        let (presets, current): (&[&str], &str) = match provider {
+            AiProviderKind::Gemini => (GEMINI_MODEL_PRESETS, &self.settings.ai_config.gemini_model),
+            AiProviderKind::OpenAi => {
+                (OPENAI_CHAT_MODEL_PRESETS, &self.settings.ai_config.openai_model)
+            }
+            AiProviderKind::Claude => (CLAUDE_MODEL_PRESETS, &self.settings.ai_config.claude_model),
+            AiProviderKind::DeepSeek => {
+                (DEEPSEEK_MODEL_PRESETS, &self.settings.ai_config.deepseek_model)
+            }
+            _ => (&[], ""),
+        };
+        for p in presets {
+            push_unique(p);
+        }
+        push_unique(current);
+        out
+    }
+
+    /// Returns merged OpenAI speech-to-text models (live fetched + 2026 presets + current custom ID).
+    pub fn available_openai_stt_models(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut push_unique = |s: &str| {
+            let clean = s.trim();
+            if !clean.is_empty() && !out.iter().any(|x| x == clean) {
+                out.push(clean.to_string());
+            }
+        };
+        for m in &self.fetched_openai_stt_models {
+            push_unique(m);
+        }
+        for p in OPENAI_STT_MODEL_PRESETS {
+            push_unique(p);
+        }
+        push_unique(&self.settings.ai_config.openai_transcribe_model);
+        out
+    }
+
     pub fn trigger_ai_translate_captions(&mut self, to_new_layer: bool, ffmpeg: &FfmpegService) {
         if self.ai_sub_busy {
             return;
@@ -1328,6 +1415,92 @@ impl LumaCutState {
                     self.ai_key_test_busy = false;
                     self.status_banner = format!("{provider}: {message}");
                     self.ai_key_test_status = Some((provider, ok, message));
+                }
+                BackgroundEvent::AiModelsFetched {
+                    provider,
+                    models,
+                    stt_models,
+                    error,
+                } => {
+                    self.ai_models_fetching = false;
+                    if let Some(err) = error {
+                        self.ai_models_fetch_status =
+                            Some((false, format!("{} fetch failed: {err}", provider.label())));
+                        self.status_banner = format!("{} models fetch failed", provider.label());
+                    } else {
+                        let count = models.len();
+                        let stt_count = stt_models.len();
+                        if !models.is_empty() {
+                            // If current model is missing from the live account catalog, select best flash/mini model
+                            match provider {
+                                AiProviderKind::Gemini => {
+                                    if !models.iter().any(|m| m == &self.settings.ai_config.gemini_model) {
+                                        let pick = models
+                                            .iter()
+                                            .find(|m| m.contains("flash-lite"))
+                                            .or_else(|| models.iter().find(|m| m.contains("flash")))
+                                            .unwrap_or(&models[0]);
+                                        self.settings.ai_config.gemini_model = pick.clone();
+                                        self.persist_settings();
+                                    }
+                                }
+                                AiProviderKind::OpenAi => {
+                                    if !models.iter().any(|m| m == &self.settings.ai_config.openai_model) {
+                                        let pick = models
+                                            .iter()
+                                            .find(|m| m.contains("mini"))
+                                            .unwrap_or(&models[0]);
+                                        self.settings.ai_config.openai_model = pick.clone();
+                                        self.persist_settings();
+                                    }
+                                }
+                                AiProviderKind::Claude => {
+                                    if !models.iter().any(|m| m == &self.settings.ai_config.claude_model) {
+                                        let pick = models
+                                            .iter()
+                                            .find(|m| m.contains("sonnet"))
+                                            .unwrap_or(&models[0]);
+                                        self.settings.ai_config.claude_model = pick.clone();
+                                        self.persist_settings();
+                                    }
+                                }
+                                AiProviderKind::DeepSeek => {
+                                    if !models.iter().any(|m| m == &self.settings.ai_config.deepseek_model) {
+                                        self.settings.ai_config.deepseek_model = models[0].clone();
+                                        self.persist_settings();
+                                    }
+                                }
+                                _ => {}
+                            }
+                            self.fetched_provider_models.insert(provider, models);
+                        }
+                        if !stt_models.is_empty() {
+                            if !stt_models
+                                .iter()
+                                .any(|m| m == &self.settings.ai_config.openai_transcribe_model)
+                            {
+                                let pick = stt_models
+                                    .iter()
+                                    .find(|m| m.as_str() == "gpt-transcribe")
+                                    .or_else(|| stt_models.iter().find(|m| m.contains("transcribe")))
+                                    .unwrap_or(&stt_models[0]);
+                                self.settings.ai_config.openai_transcribe_model = pick.clone();
+                                self.persist_settings();
+                            }
+                            self.fetched_openai_stt_models = stt_models;
+                        }
+                        let summary = if stt_count > 0 {
+                            format!(
+                                "Loaded {count} live {} models + {stt_count} audio transcription models",
+                                provider.label()
+                            )
+                        } else {
+                            format!("Loaded {count} live {} models", provider.label())
+                        };
+                        self.ai_models_fetch_status = Some((true, summary.clone()));
+                        self.ai_sub_last_error = None;
+                        self.status_banner = summary;
+                    }
                 }
                 BackgroundEvent::RenderJobProgress {
                     job_id,

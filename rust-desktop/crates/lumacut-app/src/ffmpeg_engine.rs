@@ -1,7 +1,7 @@
 use crate::catalog::find_effect;
 use crate::models::{
-    evaluate_clip_transform, ContainerFormat, EncoderMode, MediaAsset, MediaKind, ProjectDocument,
-    RenderJob, RenderRangeMode, SubtitleCue, VideoCodec, WatermarkPosition,
+    evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, MediaAsset, MediaKind,
+    ProjectDocument, RenderJob, RenderRangeMode, SubtitleCue, VideoCodec, WatermarkPosition,
 };
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -112,6 +112,12 @@ pub enum BackgroundEvent {
         provider: String,
         ok: bool,
         message: String,
+    },
+    AiModelsFetched {
+        provider: AiProviderKind,
+        models: Vec<String>,
+        stt_models: Vec<String>,
+        error: Option<String>,
     },
 }
 

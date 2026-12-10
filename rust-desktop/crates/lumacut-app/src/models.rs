@@ -2278,7 +2278,7 @@ impl ProjectDocument {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AiProviderKind {
     Auto,
     Gemini,
@@ -2403,17 +2403,38 @@ pub struct AiProviderConfig {
     pub selected_offline_llm_id: String,
 }
 
+pub const GEMINI_MODEL_PRESETS: &[&str] = &[
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.5-pro",
+    "gemini-3-flash",
+];
+pub const OPENAI_CHAT_MODEL_PRESETS: &[&str] = &["gpt-5-mini", "gpt-5", "gpt-4.1-mini", "gpt-4.1"];
+pub const OPENAI_STT_MODEL_PRESETS: &[&str] = &[
+    "gpt-transcribe",
+    "gpt-4o-mini-transcribe",
+    "gpt-4o-transcribe",
+    "whisper-1",
+];
+pub const CLAUDE_MODEL_PRESETS: &[&str] = &[
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-5-5",
+    "claude-sonnet-4-5",
+];
+pub const DEEPSEEK_MODEL_PRESETS: &[&str] = &["deepseek-chat", "deepseek-reasoner"];
+
 fn default_gemini_model() -> String {
-    "gemini-2.5-flash".to_string()
+    "gemini-3.5-flash-lite".to_string()
 }
 fn default_openai_model() -> String {
-    "gpt-4o-mini".to_string()
+    "gpt-5-mini".to_string()
 }
 fn default_openai_transcribe_model() -> String {
-    "whisper-1".to_string()
+    "gpt-transcribe".to_string()
 }
 fn default_claude_model() -> String {
-    "claude-3-5-sonnet-latest".to_string()
+    "claude-sonnet-5-5".to_string()
 }
 fn default_deepseek_model() -> String {
     "deepseek-chat".to_string()
@@ -2443,6 +2464,79 @@ impl AiProviderConfig {
         } else {
             self.preferred_provider
         }
+    }
+
+    /// Automatically migrates retired/deprecated saved model IDs (e.g. `gemini-2.5-flash`,
+    /// `gpt-4o-mini`, `whisper-1`, `claude-3-5-sonnet-latest`) to their latest active 2026
+    /// equivalents on startup while leaving custom or current model IDs untouched.
+    pub fn migrate_deprecated_models(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+
+        // Strip accidental "models/" prefix if pasted directly from Google API docs/errors
+        let gem_clean = self
+            .gemini_model
+            .trim()
+            .strip_prefix("models/")
+            .unwrap_or(self.gemini_model.trim())
+            .to_string();
+        if gem_clean != self.gemini_model {
+            self.gemini_model = gem_clean;
+        }
+
+        let gem_lower = self.gemini_model.to_lowercase();
+        if gem_lower.is_empty()
+            || gem_lower == "gemini-2.5-flash"
+            || gem_lower == "gemini-2.0-flash"
+            || gem_lower == "gemini-2.0-flash-exp"
+            || gem_lower.starts_with("gemini-1.5-")
+            || gem_lower.starts_with("gemini-1.0-")
+        {
+            let old = self.gemini_model.clone();
+            self.gemini_model = default_gemini_model();
+            notes.push(format!("Gemini {old} → {}", self.gemini_model));
+        } else if gem_lower == "gemini-2.5-pro" {
+            self.gemini_model = "gemini-3.5-pro".to_string();
+            notes.push("Gemini gemini-2.5-pro → gemini-3.5-pro".to_string());
+        }
+
+        let oai_lower = self.openai_model.trim().to_lowercase();
+        if oai_lower.is_empty() || oai_lower == "gpt-4o-mini" {
+            let old = self.openai_model.clone();
+            self.openai_model = default_openai_model();
+            notes.push(format!("OpenAI {old} → {}", self.openai_model));
+        } else if oai_lower == "gpt-4o" {
+            self.openai_model = "gpt-5".to_string();
+            notes.push("OpenAI gpt-4o → gpt-5".to_string());
+        }
+
+        let stt_lower = self.openai_transcribe_model.trim().to_lowercase();
+        if stt_lower.is_empty() || stt_lower == "whisper-1" {
+            let old = self.openai_transcribe_model.clone();
+            self.openai_transcribe_model = default_openai_transcribe_model();
+            notes.push(format!(
+                "OpenAI STT {old} → {}",
+                self.openai_transcribe_model
+            ));
+        }
+
+        let claude_lower = self.claude_model.trim().to_lowercase();
+        if claude_lower.is_empty()
+            || claude_lower == "claude-3-5-sonnet-latest"
+            || claude_lower == "claude-3-7-sonnet-latest"
+        {
+            let old = self.claude_model.clone();
+            self.claude_model = default_claude_model();
+            notes.push(format!("Claude {old} → {}", self.claude_model));
+        } else if claude_lower == "claude-3-5-haiku-latest" {
+            self.claude_model = "claude-haiku-5-5".to_string();
+            notes.push("Claude claude-3-5-haiku-latest → claude-haiku-5-5".to_string());
+        }
+
+        if self.deepseek_model.trim().is_empty() {
+            self.deepseek_model = default_deepseek_model();
+        }
+
+        notes
     }
 }
 

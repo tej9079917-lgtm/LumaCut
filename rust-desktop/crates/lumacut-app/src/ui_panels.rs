@@ -78,6 +78,7 @@ pub fn render_top_header(
 
                 ui.separator();
 
+                let narrow_screen = ui.ctx().screen_rect().width() < 1520.0;
                 if state.active_workspace == ActiveWorkspace::Edit {
                     if tab_chip(ui, "Media Pool", state.show_media_pool) {
                         state.show_media_pool = !state.show_media_pool;
@@ -90,12 +91,18 @@ pub fn render_top_header(
                         } else {
                             state.show_inspector = true;
                             state.right_dock_mode = RightDockMode::Library;
+                            if narrow_screen {
+                                state.show_ai_drawer = false;
+                            }
                         }
                     }
                 }
 
                 if tab_chip(ui, "✦ AI Studio", state.show_ai_drawer) {
                     state.show_ai_drawer = !state.show_ai_drawer;
+                    if state.show_ai_drawer && narrow_screen {
+                        state.show_inspector = false;
+                    }
                 }
 
                 ui.separator();
@@ -173,6 +180,9 @@ pub fn render_top_header(
                     if state.active_workspace == ActiveWorkspace::Edit {
                         if tab_chip(ui, "Inspector", state.show_inspector) {
                             state.show_inspector = !state.show_inspector;
+                            if state.show_inspector && narrow_screen {
+                                state.show_ai_drawer = false;
+                            }
                         }
                         if tab_chip(ui, "Mixer", state.show_inline_mixer) {
                             state.show_inline_mixer = !state.show_inline_mixer;
@@ -335,10 +345,12 @@ pub fn render_center_preview_card(
         }
 
         let transport_h = if compact_mode { 28.0 } else { 38.0 };
+        let clip_w = ui.clip_rect().width().max(80.0);
         let avail = ui.available_size();
+        let stage_w = avail.x.min(clip_w).max(80.0);
         let stage_area_h = (avail.y - transport_h).max(110.0);
         let (outer_rect, _) =
-            ui.allocate_exact_size(Vec2::new(avail.x, stage_area_h), egui::Sense::hover());
+            ui.allocate_exact_size(Vec2::new(stage_w, stage_area_h), egui::Sense::hover());
         let painter = ui.painter();
         painter.rect(
             outer_rect,
@@ -381,7 +393,10 @@ pub fn render_center_preview_card(
                 canvas_rect.center().y + canvas_h * (eval.offset_y_norm - 0.5),
             );
             let video_rect = Rect::from_center_size(center, Vec2::new(draw_w, draw_h));
-            let clipped_rect = video_rect.intersect(canvas_rect);
+            let clipped_rect = video_rect
+                .intersect(canvas_rect)
+                .intersect(outer_rect)
+                .intersect(ui.clip_rect());
 
             if clipped_rect.width() > 2.0 && clipped_rect.height() > 2.0 {
                 let mpv_cb = mpv_arc.clone();
@@ -1107,21 +1122,24 @@ fn render_ai_subtitles_tab(
                 }
             });
 
-            // Model-level dropdown matching the selected Captions engine
+            // Model-level dropdown + live Fetch button matching the selected Captions engine
             ui.add_space(3.0);
+            let fetch_busy = state.ai_models_fetching;
             match effective_engine {
                 AiCaptionsEngine::GeminiAudio => {
+                    let gemini_models = state.available_models_for(AiProviderKind::Gemini);
+                    let mut trigger_fetch = false;
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Gemini Model:").size(10.0).color(SILVER_MUTED));
                         let prev = state.settings.ai_config.gemini_model.clone();
                         egui::ComboBox::from_id_salt("ai_sub_gemini_model")
                             .selected_text(&state.settings.ai_config.gemini_model)
-                            .width((ui.available_width() - 8.0).max(120.0))
+                            .width((ui.available_width() - 62.0).max(105.0))
                             .show_ui(ui, |ui| {
-                                for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"] {
+                                for m in &gemini_models {
                                     ui.selectable_value(
                                         &mut state.settings.ai_config.gemini_model,
-                                        m.to_string(),
+                                        m.clone(),
                                         m,
                                     );
                                 }
@@ -1129,20 +1147,40 @@ fn render_ai_subtitles_tab(
                         if state.settings.ai_config.gemini_model != prev {
                             state.persist_settings();
                         }
+                        if ui
+                            .add_enabled(
+                                !fetch_busy && !state.settings.ai_config.gemini_api_key.trim().is_empty(),
+                                egui::Button::new(
+                                    RichText::new(if fetch_busy { "…" } else { "↻ Fetch" })
+                                        .size(9.5)
+                                        .color(ELECTRIC_LIME),
+                                )
+                                .fill(ELEVATED_CTRL),
+                            )
+                            .on_hover_text("Fetch active models directly from Google Gemini API")
+                            .clicked()
+                        {
+                            trigger_fetch = true;
+                        }
                     });
+                    if trigger_fetch {
+                        state.trigger_fetch_provider_models(AiProviderKind::Gemini, ffmpeg);
+                    }
                 }
                 AiCaptionsEngine::OpenAiWhisper => {
+                    let stt_models = state.available_openai_stt_models();
+                    let mut trigger_fetch = false;
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("OpenAI Model:").size(10.0).color(SILVER_MUTED));
+                        ui.label(RichText::new("OpenAI STT:").size(10.0).color(SILVER_MUTED));
                         let prev = state.settings.ai_config.openai_transcribe_model.clone();
                         egui::ComboBox::from_id_salt("ai_sub_openai_model")
                             .selected_text(&state.settings.ai_config.openai_transcribe_model)
-                            .width((ui.available_width() - 8.0).max(120.0))
+                            .width((ui.available_width() - 62.0).max(105.0))
                             .show_ui(ui, |ui| {
-                                for m in ["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"] {
+                                for m in &stt_models {
                                     ui.selectable_value(
                                         &mut state.settings.ai_config.openai_transcribe_model,
-                                        m.to_string(),
+                                        m.clone(),
                                         m,
                                     );
                                 }
@@ -1150,7 +1188,25 @@ fn render_ai_subtitles_tab(
                         if state.settings.ai_config.openai_transcribe_model != prev {
                             state.persist_settings();
                         }
+                        if ui
+                            .add_enabled(
+                                !fetch_busy && !state.settings.ai_config.openai_api_key.trim().is_empty(),
+                                egui::Button::new(
+                                    RichText::new(if fetch_busy { "…" } else { "↻ Fetch" })
+                                        .size(9.5)
+                                        .color(TRACK_AUDIO_EMERALD),
+                                )
+                                .fill(ELEVATED_CTRL),
+                            )
+                            .on_hover_text("Fetch active models directly from OpenAI API")
+                            .clicked()
+                        {
+                            trigger_fetch = true;
+                        }
                     });
+                    if trigger_fetch {
+                        state.trigger_fetch_provider_models(AiProviderKind::OpenAi, ffmpeg);
+                    }
                 }
                 AiCaptionsEngine::LocalWhisper => {
                     ui.horizontal(|ui| {
@@ -1193,6 +1249,19 @@ fn render_ai_subtitles_tab(
                 AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => {}
             }
 
+            if let Some((ok, msg)) = &state.ai_models_fetch_status {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(msg)
+                        .size(9.5)
+                        .color(if *ok {
+                            TRACK_AUDIO_EMERALD
+                        } else {
+                            ERROR_CRIMSON
+                        }),
+                );
+            }
+
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 pill_badge(ui, ready_badge, ready_color, ELEVATED_CTRL);
@@ -1216,6 +1285,7 @@ fn render_ai_subtitles_tab(
     ui.add_space(4.0);
     // Live Progress or Actionable Diagnostic Error Banner
     if let Some(ref err_text) = state.ai_sub_last_error.clone() {
+        let mut fetch_err_provider: Option<AiProviderKind> = None;
         egui::Frame::new()
             .fill(Color32::from_rgb(0x2B, 0x16, 0x18))
             .stroke(Stroke::new(1.0_f32, ERROR_CRIMSON))
@@ -1228,6 +1298,30 @@ fn render_ai_subtitles_tab(
                         .color(Color32::from_rgb(0xFF, 0xA8, 0xA8)),
                 );
                 ui.horizontal_wrapped(|ui| {
+                    if matches!(
+                        effective_engine,
+                        AiCaptionsEngine::GeminiAudio | AiCaptionsEngine::OpenAiWhisper
+                    ) {
+                        let target_prov = if effective_engine == AiCaptionsEngine::GeminiAudio {
+                            AiProviderKind::Gemini
+                        } else {
+                            AiProviderKind::OpenAi
+                        };
+                        if ui
+                            .add_enabled(
+                                !state.ai_models_fetching,
+                                egui::Button::new(
+                                    RichText::new("↻ Fetch Live Models")
+                                        .size(10.0)
+                                        .color(ELECTRIC_LIME),
+                                )
+                                .fill(ELEVATED_CTRL),
+                            )
+                            .clicked()
+                        {
+                            fetch_err_provider = Some(target_prov);
+                        }
+                    }
                     if ui
                         .small_button(RichText::new("Open API Keys").color(ELECTRIC_LIME))
                         .clicked()
@@ -1247,6 +1341,9 @@ fn render_ai_subtitles_tab(
                     }
                 });
             });
+        if let Some(prov) = fetch_err_provider {
+            state.trigger_fetch_provider_models(prov, ffmpeg);
+        }
     } else {
         egui::Frame::new()
             .fill(GRAPHITE_CANVAS)
@@ -1880,7 +1977,8 @@ pub fn render_settings_modal(
                                     });
                             });
 
-                            ui.horizontal(|ui| {
+                            let openai_stt_models = state.available_openai_stt_models();
+                            ui.horizontal_wrapped(|ui| {
                                 ui.label(
                                     RichText::new("OpenAI STT Model:")
                                         .color(SILVER_MUTED)
@@ -1888,20 +1986,23 @@ pub fn render_settings_modal(
                                 );
                                 egui::ComboBox::from_id_salt("settings_openai_stt_model_combo")
                                     .selected_text(&state.settings.ai_config.openai_transcribe_model)
-                                    .width(190.0)
+                                    .width(175.0)
                                     .show_ui(ui, |ui| {
-                                        for m in [
-                                            "whisper-1",
-                                            "gpt-4o-mini-transcribe",
-                                            "gpt-4o-transcribe",
-                                        ] {
+                                        for m in &openai_stt_models {
                                             ui.selectable_value(
                                                 &mut state.settings.ai_config.openai_transcribe_model,
-                                                m.to_string(),
+                                                m.clone(),
                                                 m,
                                             );
                                         }
                                     });
+                                ui.add(
+                                    egui::TextEdit::singleline(
+                                        &mut state.settings.ai_config.openai_transcribe_model,
+                                    )
+                                    .desired_width(150.0)
+                                    .hint_text("Custom STT ID…"),
+                                );
                             });
 
                             ui.add_space(3.0);
@@ -1967,71 +2068,104 @@ pub fn render_settings_modal(
                                     .size(10.5),
                                 );
                             }
+                            if let Some((ok, msg)) = &state.ai_models_fetch_status {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    RichText::new(format!("{} {msg}", if *ok { "↻" } else { "⚠" }))
+                                        .color(if *ok {
+                                            TRACK_OVERLAY_CYAN
+                                        } else {
+                                            ERROR_CRIMSON
+                                        })
+                                        .size(10.0),
+                                );
+                            }
                         });
                         ui.add_space(6.0);
 
                         // 1. Google Gemini
                         let test_busy = state.ai_key_test_busy;
-                        if ai_key_card(
+                        let fetch_busy = state.ai_models_fetching;
+                        let gemini_models = state.available_models_for(AiProviderKind::Gemini);
+                        let (gem_test, gem_fetch) = ai_key_card(
                             ui,
                             "Google Gemini",
-                            "Recommended for fast multimodal Audio Captions & editing plans (gemini-2.5-flash)",
+                            "Recommended for fast multimodal Audio Captions & editing plans (gemini-3.5-flash-lite / 3.5-flash)",
                             ELECTRIC_LIME,
                             &mut state.settings.ai_config.gemini_api_key,
                             &mut state.settings.ai_config.gemini_model,
-                            &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
+                            &gemini_models,
                             test_busy,
-                        ) {
+                            fetch_busy,
+                        );
+                        if gem_test {
                             state.trigger_test_ai_provider(AiProviderKind::Gemini, ffmpeg);
+                        }
+                        if gem_fetch {
+                            state.trigger_fetch_provider_models(AiProviderKind::Gemini, ffmpeg);
                         }
                         ui.add_space(5.0);
 
                         // 2. OpenAI
-                        if ai_key_card(
+                        let openai_models = state.available_models_for(AiProviderKind::OpenAi);
+                        let (oai_test, oai_fetch) = ai_key_card(
                             ui,
                             "OpenAI",
-                            "Whisper API for Captions + GPT-4o / GPT-4.1 for Assistant & Translation",
+                            "gpt-transcribe for Audio Captions + GPT-5 / GPT-4.1 for Assistant & Translation",
                             TRACK_AUDIO_EMERALD,
                             &mut state.settings.ai_config.openai_api_key,
                             &mut state.settings.ai_config.openai_model,
-                            &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
+                            &openai_models,
                             test_busy,
-                        ) {
+                            fetch_busy,
+                        );
+                        if oai_test {
                             state.trigger_test_ai_provider(AiProviderKind::OpenAi, ffmpeg);
+                        }
+                        if oai_fetch {
+                            state.trigger_fetch_provider_models(AiProviderKind::OpenAi, ffmpeg);
                         }
                         ui.add_space(5.0);
 
                         // 3. Anthropic Claude
-                        if ai_key_card(
+                        let claude_models = state.available_models_for(AiProviderKind::Claude);
+                        let (cl_test, cl_fetch) = ai_key_card(
                             ui,
                             "Anthropic Claude",
-                            "Claude 3.5 / 3.7 Sonnet for nuanced narrative, scripts & translation",
+                            "Claude 5.5 Sonnet / Haiku / Opus for nuanced narrative, scripts & translation",
                             TRACK_VFX_VIOLET,
                             &mut state.settings.ai_config.claude_api_key,
                             &mut state.settings.ai_config.claude_model,
-                            &[
-                                "claude-3-5-sonnet-latest",
-                                "claude-3-5-haiku-latest",
-                                "claude-3-7-sonnet-latest",
-                            ],
+                            &claude_models,
                             test_busy,
-                        ) {
+                            fetch_busy,
+                        );
+                        if cl_test {
                             state.trigger_test_ai_provider(AiProviderKind::Claude, ffmpeg);
+                        }
+                        if cl_fetch {
+                            state.trigger_fetch_provider_models(AiProviderKind::Claude, ffmpeg);
                         }
                         ui.add_space(5.0);
 
                         // 4. DeepSeek
-                        if ai_key_card(
+                        let ds_models = state.available_models_for(AiProviderKind::DeepSeek);
+                        let (ds_test, ds_fetch) = ai_key_card(
                             ui,
                             "DeepSeek",
                             "DeepSeek Chat / Reasoner OpenAI-compatible cloud models",
                             TRACK_OVERLAY_CYAN,
                             &mut state.settings.ai_config.deepseek_api_key,
                             &mut state.settings.ai_config.deepseek_model,
-                            &["deepseek-chat", "deepseek-reasoner"],
+                            &ds_models,
                             test_busy,
-                        ) {
+                            fetch_busy,
+                        );
+                        if ds_test {
                             state.trigger_test_ai_provider(AiProviderKind::DeepSeek, ffmpeg);
+                        }
+                        if ds_fetch {
+                            state.trigger_fetch_provider_models(AiProviderKind::DeepSeek, ffmpeg);
                         }
                         ui.add_space(5.0);
 
@@ -2341,10 +2475,12 @@ fn ai_key_card(
     accent: Color32,
     key_buf: &mut String,
     model_buf: &mut String,
-    preset_models: &[&str],
+    available_models: &[String],
     test_busy: bool,
-) -> bool {
+    fetch_busy: bool,
+) -> (bool, bool) {
     let mut test_clicked = false;
+    let mut fetch_clicked = false;
     inset_panel_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong().color(accent).size(11.5));
@@ -2374,6 +2510,25 @@ fn ai_key_card(
                 {
                     test_clicked = true;
                 }
+                if ui
+                    .add_enabled(
+                        has_key && !fetch_busy,
+                        egui::Button::new(
+                            RichText::new(if fetch_busy {
+                                "Fetching…"
+                            } else {
+                                "↻ Fetch Models"
+                            })
+                            .size(10.0)
+                            .color(accent),
+                        )
+                        .fill(ELEVATED_CTRL),
+                    )
+                    .on_hover_text("Query this provider's live API for your currently active models")
+                    .clicked()
+                {
+                    fetch_clicked = true;
+                }
             });
         });
         ui.label(RichText::new(subtitle).color(SLATE_DIM).size(9.5));
@@ -2389,15 +2544,23 @@ fn ai_key_card(
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Model:").color(SILVER_MUTED).size(10.5));
-            ui.add(egui::TextEdit::singleline(model_buf).desired_width(185.0));
-            for m in preset_models {
-                if ui.small_button(*m).clicked() {
-                    *model_buf = (*m).to_string();
-                }
-            }
+            egui::ComboBox::from_id_salt(format!("ai_card_model_combo_{title}"))
+                .selected_text(model_buf.as_str())
+                .width(195.0)
+                .show_ui(ui, |ui| {
+                    for m in available_models {
+                        ui.selectable_value(model_buf, m.clone(), m);
+                    }
+                });
+            ui.label(RichText::new("Custom ID:").color(SLATE_DIM).size(9.5));
+            ui.add(
+                egui::TextEdit::singleline(model_buf)
+                    .desired_width(165.0)
+                    .hint_text("Type any model ID…"),
+            );
         });
     });
-    test_clicked
+    (test_clicked, fetch_clicked)
 }
 
 pub fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) -> egui::Response {
