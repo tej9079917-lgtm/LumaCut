@@ -1930,6 +1930,8 @@ pub fn render_settings_modal(
                                 "Automatic 45s Crash-Recovery Autosave Snapshots",
                             );
                         });
+                        ui.add_space(8.0);
+                        render_clean_reset_card(ui, state);
                     }
                     SettingsTab::CloudAiKeys => {
                         ui.label(
@@ -2434,6 +2436,7 @@ pub fn render_settings_modal(
                             }
                             ui.add_space(6.0);
                         }
+                        render_clean_reset_card(ui, state);
                     }
                 });
 
@@ -2465,7 +2468,102 @@ pub fn render_settings_modal(
                 });
             });
         });
+    if !open {
+        state.confirm_clean_reset = false;
+    }
     state.show_settings_modal = open;
+}
+
+fn render_clean_reset_card(ui: &mut egui::Ui, state: &mut LumaCutState) {
+    let (models_b, cache_b, config_b) = state.calculate_app_data_usage_bytes();
+    let total_b = models_b.saturating_add(cache_b).saturating_add(config_b);
+    egui::Frame::new()
+        .fill(Color32::from_rgb(0x1E, 0x15, 0x17))
+        .stroke(Stroke::new(1.0_f32, ERROR_CRIMSON.linear_multiply(0.55)))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Storage & Clean Reset")
+                        .strong()
+                        .color(ERROR_CRIMSON)
+                        .size(11.5),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    pill_badge(
+                        ui,
+                        &format!("Total: {}", format_bytes_human(total_b)),
+                        CHALK_WHITE,
+                        Color32::from_rgb(0x36, 0x1D, 0x22),
+                    );
+                });
+            });
+            ui.add_space(3.0);
+            ui.label(
+                RichText::new(format!(
+                    "Offline AI Models: {}  •  Proxies & Thumbnails Cache: {}  •  Settings & Keys: {}",
+                    format_bytes_human(models_b),
+                    format_bytes_human(cache_b),
+                    format_bytes_human(config_b),
+                ))
+                .size(10.0)
+                .color(SILVER_MUTED),
+            );
+            ui.label(
+                RichText::new(
+                    "Note: Uninstalling LumaCut Studio on Windows also prompts you for a full Clean Uninstall.",
+                )
+                .size(9.5)
+                .color(SLATE_DIM),
+            );
+            ui.add_space(5.0);
+            if !state.confirm_clean_reset {
+                if ui
+                    .add(
+                        egui::Button::new(
+                            RichText::new("Clean Reset (Delete All AI Models, API Keys & Caches)")
+                                .strong()
+                                .color(CHALK_WHITE)
+                                .size(10.5),
+                        )
+                        .fill(PRO_CRIMSON),
+                    )
+                    .clicked()
+                {
+                    state.confirm_clean_reset = true;
+                }
+            } else {
+                ui.label(
+                    RichText::new(
+                        "⚠ Permanently delete all downloaded Whisper/GGUF models, saved API keys, autosaves, and caches?",
+                    )
+                    .strong()
+                    .color(Color32::from_rgb(0xFF, 0xB4, 0xB4))
+                    .size(10.5),
+                );
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Confirm Permanent Wipe")
+                                    .strong()
+                                    .color(CHALK_WHITE)
+                                    .size(10.5),
+                            )
+                            .fill(ERROR_CRIMSON),
+                        )
+                        .clicked()
+                    {
+                        state.perform_clean_reset();
+                    }
+                    if ui.button("Cancel").clicked() {
+                        state.confirm_clean_reset = false;
+                    }
+                });
+            }
+        });
 }
 
 fn ai_key_card(

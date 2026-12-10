@@ -327,7 +327,8 @@ fun EditorScreen(
     }
 
     val requiresGoogleSignInForCloud =
-        aiCredState.activeProvider == AiCaptionProvider.FIREBASE_BUILTIN && !authState.isSignedIn
+        aiCredState.effectiveProviderFor(com.example.ai.AiFeatureSlot.CAPTIONS) == AiCaptionProvider.FIREBASE_BUILTIN &&
+            !authState.isSignedIn
 
     DisposableEffect(viewModel) {
         mcpServer.attachBridge(viewModel.automationBridge)
@@ -667,7 +668,8 @@ fun EditorScreen(
                             onPickCutoutBackground = onPickCutoutBgAction,
                             onToggleVoiceover = onToggleVoiceover,
                             onToggleOfflineMic = onToggleOfflineMic,
-                            activeAiProviderBadge = aiCredState.activeProvider.shortBadge,
+                            activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
+                            activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                             requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
                             onGoogleSignIn = {
                                 val act = context.findHostActivity()
@@ -1257,7 +1259,8 @@ fun EditorScreen(
                                     onPickCutoutBackground = onPickCutoutBgAction,
                                     onToggleVoiceover = onToggleVoiceover,
                                     onToggleOfflineMic = onToggleOfflineMic,
-                                    activeAiProviderBadge = aiCredState.activeProvider.shortBadge,
+                                    activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
+                                    activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                                     requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
                                     onGoogleSignIn = {
                                         val act = context.findHostActivity()
@@ -1914,6 +1917,7 @@ private fun ActiveInspectorHost(
     onToggleVoiceover: () -> Unit,
     onToggleOfflineMic: (String, CaptionOutputMode) -> Unit,
     activeAiProviderBadge: String,
+    activeAssistantBadge: String = "Built-in Gemini",
     requiresGoogleSignInForCloud: Boolean = false,
     onGoogleSignIn: () -> Unit = {},
     onOpenLocalTtsStudio: () -> Unit = {},
@@ -2016,6 +2020,9 @@ private fun ActiveInspectorHost(
                 onMoveKeyframe = { id, newLocalMs -> viewModel.moveKeyframeToLocalMs(id, newLocalMs) },
                 onFinishMoveKeyframe = { viewModel.breakHistoryCoalescing() },
                 onUpdateActiveEasing = { viewModel.updateActiveKeyframeEasing(it) },
+                onUpdateActiveBezierHandles = { x1, y1, x2, y2 ->
+                    viewModel.updateActiveKeyframeBezierHandles(x1, y1, x2, y2)
+                },
                 onJumpToKeyframe = { viewModel.seekTo(it) },
                 onJumpPrevKeyframe = { viewModel.jumpToRelativeKeyframe(next = false) },
                 onJumpNextKeyframe = { viewModel.jumpToRelativeKeyframe(next = true) },
@@ -2211,6 +2218,8 @@ private fun ActiveInspectorHost(
                 aiColoristError = state.aiColoristError,
                 aiCaptionsLoading = state.aiCaptionsLoading,
                 aiCaptionsError = state.aiCaptionsError,
+                activeAssistantBadge = activeAssistantBadge,
+                onOpenAiSetup = onOpenAiLoginSetup,
                 onGenerateIdeas = { viewModel.generateAiHooksAndIdeas(it) },
                 onInsertHookOverlay = { viewModel.insertAiHookAsOverlay(it) },
                 onGenerateColorGrade = { viewModel.generateAiColorGrade(it) },

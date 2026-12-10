@@ -91,6 +91,7 @@ fun KeyframeInspector(
     onMoveKeyframe: (keyframeId: String, newLocalMs: Long) -> Unit = { _, _ -> },
     onFinishMoveKeyframe: () -> Unit = {},
     onUpdateActiveEasing: (KeyframeEasing) -> Unit,
+    onUpdateActiveBezierHandles: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onJumpToKeyframe: (Long) -> Unit,
     onJumpPrevKeyframe: () -> Unit,
     onJumpNextKeyframe: () -> Unit,
@@ -358,9 +359,10 @@ fun KeyframeInspector(
 
             // 3. Interactive Motion Curve Editor & Easing Selector (visible when layer has keyframes)
             if (sortedKeyframes.isNotEmpty()) {
-                val activeEasing = activeKeyframe?.easing
-                    ?: sortedKeyframes.lastOrNull { it.timeOffsetMs <= localMs }?.easing
-                    ?: KeyframeEasing.EASE_IN_OUT
+                val activeKf = activeKeyframe
+                    ?: sortedKeyframes.lastOrNull { it.timeOffsetMs <= localMs }
+                    ?: sortedKeyframes.first()
+                val activeEasing = activeKf.easing
                 val segProgress = remember(sortedKeyframes, localMs) {
                     if (sortedKeyframes.size < 2) {
                         0.5f
@@ -378,8 +380,13 @@ fun KeyframeInspector(
                 Spacer(modifier = Modifier.height(8.dp))
                 MotionCurveEditorCard(
                     easing = activeEasing,
+                    bezierX1 = activeKf.bezierX1,
+                    bezierY1 = activeKf.bezierY1,
+                    bezierX2 = activeKf.bezierX2,
+                    bezierY2 = activeKf.bezierY2,
                     segmentProgress = segProgress,
-                    onSelectEasing = onUpdateActiveEasing
+                    onSelectEasing = onUpdateActiveEasing,
+                    onUpdateBezierHandles = onUpdateActiveBezierHandles
                 )
             }
 
@@ -507,13 +514,42 @@ private fun KeyframeSliderRow(
     }
 }
 
+private data class BezierPresetSpec(
+    val label: String,
+    val x1: Float,
+    val y1: Float,
+    val x2: Float,
+    val y2: Float
+)
+
+private val BEZIER_PRESETS = listOf(
+    BezierPresetSpec("Smooth", 0.25f, 0.10f, 0.25f, 1.00f),
+    BezierPresetSpec("Snappy", 0.16f, 1.00f, 0.30f, 1.00f),
+    BezierPresetSpec("Ease Back", 0.34f, 1.45f, 0.64f, 1.00f),
+    BezierPresetSpec("Slow-Mo", 0.65f, 0.00f, 0.35f, 1.00f)
+)
+
 @Composable
 private fun MotionCurveEditorCard(
     easing: KeyframeEasing,
+    bezierX1: Float,
+    bezierY1: Float,
+    bezierX2: Float,
+    bezierY2: Float,
     segmentProgress: Float,
-    onSelectEasing: (KeyframeEasing) -> Unit
+    onSelectEasing: (KeyframeEasing) -> Unit,
+    onUpdateBezierHandles: (Float, Float, Float, Float) -> Unit
 ) {
-    val curveSamples = remember(easing) { KeyframeEvaluator.sampleCurve(easing, steps = 44) }
+    val curveSamples = remember(easing, bezierX1, bezierY1, bezierX2, bezierY2) {
+        KeyframeEvaluator.sampleCurve(
+            easing = easing,
+            steps = 44,
+            bezierX1 = bezierX1,
+            bezierY1 = bezierY1,
+            bezierX2 = bezierX2,
+            bezierY2 = bezierY2
+        )
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -536,7 +572,11 @@ private fun MotionCurveEditorCard(
                 color = CinemaAmber
             )
             Text(
-                text = "Velocity Graph",
+                text = if (easing == KeyframeEasing.BEZIER) {
+                    String.format("(%.2f, %.2f) → (%.2f, %.2f)", bezierX1, bezierY1, bezierX2, bezierY2)
+                } else {
+                    "Velocity Graph"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = SilverMuted
             )
@@ -545,13 +585,13 @@ private fun MotionCurveEditorCard(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(74.dp)
+                .height(84.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .background(InspectorCharcoal)
                 .testTag("kf_curve_canvas")
         ) {
-            val padX = 14f
-            val padY = 12f
+            val padX = 16f
+            val padY = 16f
             val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
             val plotH = (size.height - padY * 2f).coerceAtLeast(1f)
 
@@ -581,10 +621,31 @@ private fun MotionCurveEditorCard(
                 strokeWidth = 1.5f
             )
 
+            // Cubic Bezier tangent handles when active
+            if (easing == KeyframeEasing.BEZIER) {
+                val p0 = Offset(padX, padY + plotH)
+                val p1 = Offset(
+                    padX + bezierX1.coerceIn(0f, 1f) * plotW,
+                    padY + plotH - bezierY1.coerceIn(-0.35f, 1.35f) * plotH
+                )
+                val p2 = Offset(
+                    padX + bezierX2.coerceIn(0f, 1f) * plotW,
+                    padY + plotH - bezierY2.coerceIn(-0.35f, 1.35f) * plotH
+                )
+                val p3 = Offset(padX + plotW, padY)
+
+                drawLine(color = ChalkWhite.copy(alpha = 0.45f), start = p0, end = p1, strokeWidth = 2f)
+                drawLine(color = ChalkWhite.copy(alpha = 0.45f), start = p3, end = p2, strokeWidth = 2f)
+                drawCircle(color = CinemaAmber, radius = 5.5f, center = p1)
+                drawCircle(color = ChalkWhite, radius = 2.5f, center = p1)
+                drawCircle(color = CinemaAmber, radius = 5.5f, center = p2)
+                drawCircle(color = ChalkWhite, radius = 2.5f, center = p2)
+            }
+
             // Plotted easing curve
             val path = Path()
             curveSamples.forEachIndexed { idx, (tx, ty) ->
-                val clampedY = ty.coerceIn(-0.15f, 1.15f)
+                val clampedY = ty.coerceIn(-0.35f, 1.35f)
                 val px = padX + tx * plotW
                 val py = padY + plotH - clampedY * plotH
                 if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
@@ -596,7 +657,14 @@ private fun MotionCurveEditorCard(
             )
 
             // Live playhead dot along the active keyframe curve segment
-            val liveY = KeyframeEvaluator.applyEasing(segmentProgress, easing).coerceIn(-0.15f, 1.15f)
+            val liveY = KeyframeEvaluator.applyEasing(
+                segmentProgress,
+                easing,
+                bezierX1,
+                bezierY1,
+                bezierX2,
+                bezierY2
+            ).coerceIn(-0.35f, 1.35f)
             val dotCenter = Offset(
                 x = padX + segmentProgress.coerceIn(0f, 1f) * plotW,
                 y = padY + plotH - liveY * plotH
@@ -624,7 +692,7 @@ private fun MotionCurveEditorCard(
                             CircleShape
                         )
                         .clickable { onSelectEasing(preset) }
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
                         .testTag("kf_easing_${preset.name.lowercase()}")
                 ) {
                     Text(
@@ -635,5 +703,105 @@ private fun MotionCurveEditorCard(
                 }
             }
         }
+
+        if (easing == KeyframeEasing.BEZIER) {
+            // Quick Bezier curve presets (Windows parity)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BEZIER_PRESETS.forEach { spec ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(ActiveRail)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(7.dp))
+                            .clickable { onUpdateBezierHandles(spec.x1, spec.y1, spec.x2, spec.y2) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("kf_bezier_preset_${spec.label.lowercase().replace(" ", "_")}")
+                    ) {
+                        Text(
+                            text = spec.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChalkWhite
+                        )
+                    }
+                }
+            }
+
+            // Custom Cubic Bezier handle sliders (X1, Y1, X2, Y2)
+            BezierHandleSliderRow(
+                label = "P1 X",
+                value = bezierX1,
+                range = 0f..1f,
+                onValueChange = { onUpdateBezierHandles(it, bezierY1, bezierX2, bezierY2) },
+                testTag = "slider_kf_bezier_x1"
+            )
+            BezierHandleSliderRow(
+                label = "P1 Y",
+                value = bezierY1,
+                range = -0.5f..1.5f,
+                onValueChange = { onUpdateBezierHandles(bezierX1, it, bezierX2, bezierY2) },
+                testTag = "slider_kf_bezier_y1"
+            )
+            BezierHandleSliderRow(
+                label = "P2 X",
+                value = bezierX2,
+                range = 0f..1f,
+                onValueChange = { onUpdateBezierHandles(bezierX1, bezierY1, it, bezierY2) },
+                testTag = "slider_kf_bezier_x2"
+            )
+            BezierHandleSliderRow(
+                label = "P2 Y",
+                value = bezierY2,
+                range = -0.5f..1.5f,
+                onValueChange = { onUpdateBezierHandles(bezierX1, bezierY1, bezierX2, it) },
+                testTag = "slider_kf_bezier_y2"
+            )
+        }
+    }
+}
+
+@Composable
+private fun BezierHandleSliderRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = SilverMuted,
+            modifier = Modifier.width(42.dp)
+        )
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = CinemaAmber,
+                activeTrackColor = CinemaAmber,
+                inactiveTrackColor = ActiveRail
+            ),
+            modifier = Modifier
+                .weight(1f)
+                .height(28.dp)
+                .testTag(testTag)
+        )
+        Text(
+            text = String.format("%.2f", value),
+            style = MaterialTheme.typography.labelSmall,
+            color = CinemaAmber,
+            modifier = Modifier.width(40.dp)
+        )
     }
 }

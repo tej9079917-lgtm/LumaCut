@@ -123,12 +123,6 @@ fun AiCaptionSetupBottomSheet(
     val needsSpeechSetup by offlineManager.needsSpeechServicesSetup.collectAsStateWithLifecycle()
 
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
-    var focusedProvider by remember(aiCredState.activeProvider) { mutableStateOf(aiCredState.activeProvider) }
-    var apiKeyDraft by remember(focusedProvider) { mutableStateOf("") }
-    var showSecret by remember { mutableStateOf(false) }
-    var verifying by remember { mutableStateOf(false) }
-    var verifyMessage by remember { mutableStateOf<String?>(null) }
-    var verifyError by remember { mutableStateOf<String?>(null) }
     var langSearch by remember { mutableStateOf("") }
     var speechDiagnostic by remember { mutableStateOf(SpeechDiagnosticReport(isChecking = true)) }
 
@@ -156,9 +150,9 @@ fun AiCaptionSetupBottomSheet(
                 Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(22.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Auto Captions Engine & Models", style = MaterialTheme.typography.titleMedium, color = ChalkWhite)
+                    Text("AI Engine, Models & Routing", style = MaterialTheme.typography.titleMedium, color = ChalkWhite)
                     Text(
-                        text = "Active Cloud: ${aiCredState.activeProvider.shortBadge}",
+                        text = "Captions: ${aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = CinemaAmber
                     )
@@ -318,184 +312,10 @@ fun AiCaptionSetupBottomSheet(
                         }
                     }
 
-                    Text(
-                        text = "Or connect a personal Gemini, Groq Whisper, or OpenAI key encrypted on-device with Android Keystore.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SilverMuted
+                    AiProviderHubPanel(
+                        credentialStore = credentialStore,
+                        containerBackground = false
                     )
-
-                    AiCaptionProvider.entries.forEach { provider ->
-                        val isSelected = focusedProvider == provider
-                        val isActive = aiCredState.activeProvider == provider
-                        val connected = aiCredState.hasKeyFor(provider)
-
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) AmberContainer.copy(alpha = 0.55f) else StudioSlate)
-                                .border(
-                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                    color = if (isSelected) CinemaAmber else BorderHairline,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    focusedProvider = provider
-                                    verifyMessage = null
-                                    verifyError = null
-                                    if (!provider.requiresUserKey || connected) {
-                                        credentialStore.setActiveAiProvider(provider)
-                                    }
-                                }
-                                .padding(12.dp)
-                                .testTag("ai_provider_${provider.name.lowercase()}")
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(provider.displayName, style = MaterialTheme.typography.titleSmall, color = ChalkWhite)
-                                    Text(provider.description, style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                val badgeText = when {
-                                    isActive && connected -> "ACTIVE"
-                                    connected && provider.requiresUserKey -> "SAVED"
-                                    !provider.requiresUserKey -> "BUILT-IN"
-                                    else -> "LOGIN"
-                                }
-                                val badgeColor = when {
-                                    isActive && connected -> TrackOverlayEmerald
-                                    connected -> TrackVideoBlue
-                                    else -> SilverMuted
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(badgeColor.copy(alpha = 0.16f))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(badgeText, style = MaterialTheme.typography.labelSmall, color = badgeColor)
-                                }
-                            }
-
-                            if (isSelected && provider.requiresUserKey) {
-                                Spacer(modifier = Modifier.height(10.dp))
-                                if (connected && aiCredState.activeProvider == provider && aiCredState.maskedActiveKey.isNotEmpty()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Connected key: ${aiCredState.maskedActiveKey}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = TrackOverlayEmerald
-                                        )
-                                        TextButton(
-                                            onClick = {
-                                                credentialStore.clearAiApiKey(provider)
-                                                apiKeyDraft = ""
-                                                verifyMessage = "Signed out of ${provider.displayName}"
-                                            }
-                                        ) {
-                                            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = ErrorCrimson, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Sign Out", color = ErrorCrimson, style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                }
-
-                                OutlinedTextField(
-                                    value = apiKeyDraft,
-                                    onValueChange = {
-                                        apiKeyDraft = it
-                                        verifyError = null
-                                    },
-                                    label = { Text("Paste ${provider.shortBadge} API Key") },
-                                    placeholder = { Text(provider.keyHint) },
-                                    singleLine = true,
-                                    visualTransformation = if (showSecret) VisualTransformation.None else PasswordVisualTransformation(),
-                                    trailingIcon = {
-                                        IconButton(onClick = { showSecret = !showSecret }) {
-                                            Icon(
-                                                imageVector = if (showSecret) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = "Toggle key visibility",
-                                                tint = SilverMuted
-                                            )
-                                        }
-                                    },
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = CinemaAmber,
-                                        unfocusedBorderColor = BorderHairline,
-                                        focusedTextColor = ChalkWhite,
-                                        unfocusedTextColor = ChalkWhite
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("ai_provider_key_input")
-                                )
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            runCatching {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.signupUrl)))
-                                            }
-                                        },
-                                        modifier = Modifier.weight(1f).height(44.dp)
-                                    ) {
-                                        Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Get Free Key", color = ChalkWhite, style = MaterialTheme.typography.labelMedium)
-                                    }
-                                    Button(
-                                        enabled = !verifying && apiKeyDraft.isNotBlank(),
-                                        onClick = {
-                                            verifying = true
-                                            verifyError = null
-                                            verifyMessage = null
-                                            scope.launch {
-                                                val res = MultiProviderTranscriptionEngine.verifyCredentials(provider, apiKeyDraft)
-                                                verifying = false
-                                                res.onSuccess { msg ->
-                                                    credentialStore.saveAiApiKey(provider, apiKeyDraft)
-                                                    apiKeyDraft = ""
-                                                    verifyMessage = msg
-                                                }.onFailure { err ->
-                                                    verifyError = err.localizedMessage ?: "Verification failed."
-                                                }
-                                            }
-                                        },
-                                        colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(44.dp)
-                                            .testTag("verify_ai_key_button")
-                                    ) {
-                                        if (verifying) {
-                                            CircularProgressIndicator(
-                                                color = OnAmber,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        } else {
-                                            Text("Verify & Connect", style = MaterialTheme.typography.labelLarge)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (verifyMessage != null) {
-                        Text(verifyMessage!!, style = MaterialTheme.typography.labelMedium, color = TrackOverlayEmerald)
-                    }
-                    if (verifyError != null) {
-                        Text(verifyError!!, style = MaterialTheme.typography.labelMedium, color = ErrorCrimson)
-                    }
                 }
             } else {
                 // Tab 2: Downloadable Offline All-Language Speech Models

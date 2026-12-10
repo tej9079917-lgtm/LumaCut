@@ -628,7 +628,9 @@ enum class KeyframeEasing(val displayName: String) {
     EASE_IN("Ease In"),
     EASE_OUT("Ease Out"),
     EASE_IN_OUT("Ease In-Out"),
+    BEZIER("Cubic Bezier"),
     SPRING("Spring"),
+    BOUNCE("Bounce"),
     HOLD("Hold")
 }
 
@@ -665,7 +667,11 @@ data class TransformKeyframe(
     val scale: Float = 1f,
     val rotationDegrees: Float = 0f,
     val opacity: Float = 1f,
-    val easing: KeyframeEasing = KeyframeEasing.EASE_IN_OUT
+    val easing: KeyframeEasing = KeyframeEasing.EASE_IN_OUT,
+    val bezierX1: Float = 0.25f,
+    val bezierY1: Float = 0.1f,
+    val bezierX2: Float = 0.25f,
+    val bezierY2: Float = 1.0f
 ) {
     fun toTransform(): ClipTransform = ClipTransform(
         offsetX = offsetX,

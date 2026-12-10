@@ -138,7 +138,7 @@ object OnlineVoiceCloneTtsEngine {
                     .build()
 
                 OnlineVoiceCloneProvider.GEMINI_TTS -> Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash")
+                    .url("https://generativelanguage.googleapis.com/v1beta/models?pageSize=5")
                     .addHeader("x-goog-api-key", key)
                     .get()
                     .build()
@@ -531,7 +531,7 @@ object OnlineVoiceCloneTtsEngine {
                                 )
                         )
                     Request.Builder()
-                        .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent")
+                        .url("https://generativelanguage.googleapis.com/v1beta/models/${com.example.ai.AiModelCatalog.DEFAULT_GEMINI_TTS_MODEL}:generateContent")
                         .addHeader("x-goog-api-key", apiKey)
                         .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()

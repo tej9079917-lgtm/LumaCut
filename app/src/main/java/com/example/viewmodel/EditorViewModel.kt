@@ -2451,6 +2451,72 @@ class EditorViewModel(
         )
     }
 
+    fun updateActiveKeyframeBezierHandles(x1: Float, y1: Float, x2: Float, y2: Float) {
+        val cx1 = x1.coerceIn(0f, 1f)
+        val cy1 = y1.coerceIn(-0.5f, 1.5f)
+        val cx2 = x2.coerceIn(0f, 1f)
+        val cy2 = y2.coerceIn(-0.5f, 1.5f)
+        val state = _uiState.value
+        val selOverlay = state.selectedOverlay
+        if (selOverlay != null && selOverlay.keyframes.isNotEmpty()) {
+            val localMs = (state.playheadMs - selOverlay.startTimeMs).coerceIn(0L, selOverlay.durationMs.coerceAtLeast(1L))
+            val targetKf = KeyframeEvaluator.findKeyframeNearList(selOverlay.keyframes, localMs, toleranceMs = 90L)
+                ?: selOverlay.keyframes.sortedBy { it.timeOffsetMs }.lastOrNull { it.timeOffsetMs <= localMs }
+                ?: selOverlay.keyframes.first()
+            val updated = selOverlay.keyframes.map {
+                if (it.id == targetKf.id) {
+                    it.copy(
+                        easing = KeyframeEasing.BEZIER,
+                        bezierX1 = cx1,
+                        bezierY1 = cy1,
+                        bezierX2 = cx2,
+                        bezierY2 = cy2
+                    )
+                } else it
+            }
+            dispatchCommand(
+                OverlayPropertyCommand(
+                    overlayId = selOverlay.id,
+                    before = selOverlay,
+                    after = selOverlay.copy(keyframes = updated),
+                    label = "Bezier Curve",
+                    mergeKey = "overlay_bezier_${selOverlay.id}_${targetKf.id}"
+                )
+            )
+            return
+        }
+        val targetId = resolveTargetMainClipId() ?: return
+        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == targetId } ?: return
+        val clip = range.clip
+        if (clip.keyframes.isEmpty()) return
+        val localMs = (state.playheadMs - range.startMs).coerceIn(0L, clip.durationMs)
+        val targetKf = KeyframeEvaluator.findKeyframeNear(clip, localMs, toleranceMs = 90L)
+            ?: clip.keyframes.sortedBy { it.timeOffsetMs }.lastOrNull { it.timeOffsetMs <= localMs }
+            ?: clip.keyframes.first()
+        val updated = clip.keyframes.map {
+            if (it.id == targetKf.id) {
+                it.copy(
+                    easing = KeyframeEasing.BEZIER,
+                    bezierX1 = cx1,
+                    bezierY1 = cy1,
+                    bezierX2 = cx2,
+                    bezierY2 = cy2
+                )
+            } else it
+        }
+        dispatchCommand(
+            ClipKeyframesCommand(
+                clipId = clip.id,
+                beforeBaseTransform = clip.baseTransform,
+                beforeKeyframes = clip.keyframes,
+                afterBaseTransform = clip.baseTransform,
+                afterKeyframes = updated,
+                label = "Bezier Curve",
+                mergeKey = "clip_bezier_${clip.id}_${targetKf.id}"
+            )
+        )
+    }
+
     fun jumpToRelativeKeyframe(next: Boolean) {
         pausePlayback()
         val state = _uiState.value
@@ -3935,7 +4001,8 @@ class EditorViewModel(
             return
         }
 
-        val activeProvider = SecureCredentialStore.getInstance(appContext).aiState.value.activeProvider
+        val activeProvider = SecureCredentialStore.getInstance(appContext).aiState.value
+            .effectiveProviderFor(com.example.ai.AiFeatureSlot.CAPTIONS)
         viewModelScope.launch {
             _uiState.update {
                 it.copy(

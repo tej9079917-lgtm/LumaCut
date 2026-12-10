@@ -1040,6 +1040,7 @@ pub enum EasingCurve {
     EaseIn,
     EaseOut,
     EaseInOut,
+    Bezier,
     Overshoot,
     Bounce,
 }
@@ -1051,11 +1052,12 @@ impl Default for EasingCurve {
 }
 
 impl EasingCurve {
-    pub const ALL: [EasingCurve; 6] = [
+    pub const ALL: [EasingCurve; 7] = [
         EasingCurve::Linear,
         EasingCurve::EaseIn,
         EasingCurve::EaseOut,
         EasingCurve::EaseInOut,
+        EasingCurve::Bezier,
         EasingCurve::Overshoot,
         EasingCurve::Bounce,
     ];
@@ -1066,12 +1068,17 @@ impl EasingCurve {
             EasingCurve::EaseIn => "Ease In",
             EasingCurve::EaseOut => "Ease Out",
             EasingCurve::EaseInOut => "Ease In-Out",
+            EasingCurve::Bezier => "Cubic Bezier",
             EasingCurve::Overshoot => "Spring Back",
             EasingCurve::Bounce => "Bounce Out",
         }
     }
 
     pub fn evaluate(self, raw_t: f32) -> f32 {
+        self.evaluate_with_handles(raw_t, 0.42, 0.0, 0.58, 1.0)
+    }
+
+    pub fn evaluate_with_handles(self, raw_t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
         let t = raw_t.clamp(0.0, 1.0);
         match self {
             EasingCurve::Linear => t,
@@ -1084,6 +1091,7 @@ impl EasingCurve {
                     1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
                 }
             }
+            EasingCurve::Bezier => evaluate_cubic_bezier(t, x1, y1, x2, y2),
             EasingCurve::Overshoot => {
                 let c1 = 1.70158_f32;
                 let c3 = c1 + 1.0;
@@ -1107,6 +1115,41 @@ impl EasingCurve {
             }
         }
     }
+}
+
+/// Evaluates a standard CSS/NLE cubic Bezier timing curve `P0=(0,0), P1=(x1,y1), P2=(x2,y2), P3=(1,1)`
+/// at normalized time `x in [0, 1]` using 16-step monotonic binary search on `x(u) = t`.
+pub fn evaluate_cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    let target_x = t.clamp(0.0, 1.0);
+    if target_x <= 0.0 {
+        return 0.0;
+    }
+    if target_x >= 1.0 {
+        return 1.0;
+    }
+    let cx1 = x1.clamp(0.0, 1.0);
+    let cx2 = x2.clamp(0.0, 1.0);
+    let cy1 = y1.clamp(-0.6, 1.6);
+    let cy2 = y2.clamp(-0.6, 1.6);
+
+    let bez = |u: f32, p1: f32, p2: f32| -> f32 {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut u = target_x;
+    for _ in 0..16 {
+        u = 0.5 * (lo + hi);
+        let x = bez(u, cx1, cx2);
+        if x < target_x {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    bez(u, cy1, cy2)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1152,6 +1195,21 @@ pub struct TransformKeyframe {
     #[serde(rename = "offsetYNorm")]
     pub offset_y_norm: f32,
     pub easing: EasingCurve,
+    #[serde(default = "default_bez_x1")]
+    pub bezier_x1: f32,
+    #[serde(default)]
+    pub bezier_y1: f32,
+    #[serde(default = "default_bez_x2")]
+    pub bezier_x2: f32,
+    #[serde(default = "default_one")]
+    pub bezier_y2: f32,
+}
+
+fn default_bez_x1() -> f32 {
+    0.42
+}
+fn default_bez_x2() -> f32 {
+    0.58
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1215,7 +1273,9 @@ pub fn evaluate_clip_transform(clip: &VideoClip, local_ms: u64) -> EvaluatedTran
         if local_ms >= a.time_offset_ms && local_ms <= b.time_offset_ms {
             let span = (b.time_offset_ms.saturating_sub(a.time_offset_ms)).max(1) as f32;
             let t = ((local_ms - a.time_offset_ms) as f32 / span).clamp(0.0, 1.0);
-            let e = b.easing.evaluate(t);
+            let e = b
+                .easing
+                .evaluate_with_handles(t, b.bezier_x1, b.bezier_y1, b.bezier_x2, b.bezier_y2);
             return EvaluatedTransform {
                 scale: lerp(a.scale, b.scale, e).clamp(0.05, 3.5),
                 opacity: lerp(a.opacity, b.opacity, e).clamp(0.0, 1.0),
@@ -1407,6 +1467,8 @@ pub struct VideoClip {
     pub chroma_key_blend: f32,
     #[serde(default)]
     pub chroma_spill_suppress: bool,
+    #[serde(default = "default_chroma_spill_amount")]
+    pub chroma_key_spill: f32,
     #[serde(default)]
     pub incoming_transition_id: Option<String>,
     #[serde(default)]
@@ -1427,6 +1489,9 @@ pub struct VideoClip {
 
 fn default_chroma_blend() -> f32 {
     0.12
+}
+fn default_chroma_spill_amount() -> f32 {
+    0.45
 }
 
 fn default_one() -> f32 {
@@ -1476,6 +1541,55 @@ impl VideoClip {
         }
         self.file_path.as_str()
     }
+
+    /// Detects whether the configured Chroma Key color is blue-dominant or green-dominant
+    /// for FFmpeg `despill=type=...` spill suppression.
+    pub fn chroma_despill_type(&self) -> &'static str {
+        let [_, g, b] = parse_hex_rgb(&self.chroma_key_color_hex);
+        if b > g {
+            "blue"
+        } else {
+            "green"
+        }
+    }
+
+    /// Compiles the live FFmpeg/libmpv Chroma Key + Spill Suppression video filter chain.
+    pub fn build_chroma_key_vf(&self) -> Option<String> {
+        if !self.chroma_key_enabled {
+            return None;
+        }
+        let rgb = parse_hex_rgb(&self.chroma_key_color_hex);
+        let hex = format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]);
+        let sim = self.chroma_key_similarity.clamp(0.01, 0.70);
+        let blend = self.chroma_key_blend.clamp(0.00, 0.45);
+        let mut chain = format!("chromakey=0x{hex}:{sim:.3}:{blend:.3}");
+        if self.chroma_spill_suppress && self.chroma_key_spill > 0.01 {
+            let spill = self.chroma_key_spill.clamp(0.01, 1.0);
+            let dtype = self.chroma_despill_type();
+            chain.push_str(&format!(",despill=type={dtype}:mix={spill:.2}:expand=0.1"));
+        }
+        Some(chain)
+    }
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` into `[r, g, b]`, defaulting to chroma green `#00B140`.
+pub fn parse_hex_rgb(hex: &str) -> [u8; 3] {
+    let clean = hex.trim().trim_start_matches('#');
+    if clean.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        ) {
+            return [r, g, b];
+        }
+    }
+    [0, 177, 64]
+}
+
+/// Formats `[r, g, b]` into an uppercase `#RRGGBB` string.
+pub fn format_hex_rgb(rgb: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])
 }
 
 #[derive(Debug, Clone)]
@@ -2699,5 +2813,16 @@ mod tests {
         let json = serde_json::to_string(&doc).expect("serialize");
         let parsed: ProjectDocument = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(doc, parsed);
+    }
+
+    #[test]
+    fn cubic_bezier_and_chroma_key_filter_compile_accurately() {
+        let mid = evaluate_cubic_bezier(0.5, 0.42, 0.0, 0.58, 1.0);
+        assert!((mid - 0.5).abs() < 0.02);
+        let fast_start = evaluate_cubic_bezier(0.3, 0.0, 0.9, 0.2, 1.0);
+        assert!(fast_start > 0.5);
+
+        assert_eq!(parse_hex_rgb("#0047BB"), [0, 71, 187]);
+        assert_eq!(format_hex_rgb([0, 177, 64]), "#00B140");
     }
 }

@@ -5,7 +5,7 @@ import kotlin.math.abs
 /**
  * Pure keyframe interpolation engine shared by live Compose preview and
  * Media3 Transformer export so animated position, scale, and rotation
- * match frame-for-frame.
+ * match frame-for-frame, including custom Cubic Bezier handles and Bounce.
  */
 object KeyframeEvaluator {
 
@@ -27,7 +27,14 @@ object KeyframeEvaluator {
                         if (clampedMs in k0.timeOffsetMs..k1.timeOffsetMs) {
                             val span = (k1.timeOffsetMs - k0.timeOffsetMs).coerceAtLeast(1L)
                             val rawT = ((clampedMs - k0.timeOffsetMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                            val t = applyEasing(rawT, k1.easing)
+                            val t = applyEasing(
+                                t = rawT,
+                                easing = k1.easing,
+                                bezierX1 = k1.bezierX1,
+                                bezierY1 = k1.bezierY1,
+                                bezierX2 = k1.bezierX2,
+                                bezierY2 = k1.bezierY2
+                            )
                             found = ClipTransform(
                                 offsetX = lerpFloat(k0.offsetX, k1.offsetX, t),
                                 offsetY = lerpFloat(k0.offsetY, k1.offsetY, t),
@@ -72,7 +79,14 @@ object KeyframeEvaluator {
         )
     }
 
-    fun applyEasing(t: Float, easing: KeyframeEasing): Float {
+    fun applyEasing(
+        t: Float,
+        easing: KeyframeEasing,
+        bezierX1: Float = 0.25f,
+        bezierY1: Float = 0.1f,
+        bezierX2: Float = 0.25f,
+        bezierY2: Float = 1.0f
+    ): Float {
         val x = t.coerceIn(0f, 1f)
         return when (easing) {
             KeyframeEasing.LINEAR -> x
@@ -89,6 +103,13 @@ object KeyframeEvaluator {
                     1f - (f * f * f) / 2f
                 }
             }
+            KeyframeEasing.BEZIER -> solveCubicBezier(
+                x = x,
+                x1 = bezierX1.coerceIn(0f, 1f),
+                y1 = bezierY1.coerceIn(-0.5f, 1.5f),
+                x2 = bezierX2.coerceIn(0f, 1f),
+                y2 = bezierY2.coerceIn(-0.5f, 1.5f)
+            )
             KeyframeEasing.SPRING -> {
                 // Smooth cinematic overshoot ease-out (back easing)
                 val c1 = 1.70158f
@@ -96,15 +117,91 @@ object KeyframeEvaluator {
                 val d = x - 1f
                 1f + c3 * d * d * d + c1 * d * d
             }
+            KeyframeEasing.BOUNCE -> bounceOut(x)
             KeyframeEasing.HOLD -> if (x >= 0.999f) 1f else 0f
         }
     }
 
-    fun sampleCurve(easing: KeyframeEasing, steps: Int = 40): List<Pair<Float, Float>> {
+    /**
+     * Evaluates a standard CSS/motion-graphics cubic Bezier curve `P0=(0,0), P1=(x1,y1), P2=(x2,y2), P3=(1,1)`
+     * by solving `Bx(u) = x` via Newton-Raphson with bisection fallback and returning `By(u)`.
+     */
+    fun solveCubicBezier(x: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        val target = x.coerceIn(0f, 1f)
+        if (target <= 0f) return 0f
+        if (target >= 1f) return 1f
+
+        val cx = 3f * x1
+        val bx = 3f * (x2 - x1) - cx
+        val ax = 1f - cx - bx
+
+        val cy = 3f * y1
+        val by = 3f * (y2 - y1) - cy
+        val ay = 1f - cy - by
+
+        fun sampleX(u: Float): Float = ((ax * u + bx) * u + cx) * u
+        fun sampleDX(u: Float): Float = (3f * ax * u + 2f * bx) * u + cx
+        fun sampleY(u: Float): Float = ((ay * u + by) * u + cy) * u
+
+        var u = target
+        var solved = false
+        for (i in 0 until 8) {
+            val err = sampleX(u) - target
+            if (abs(err) < 1e-5f) {
+                solved = true
+                break
+            }
+            val dx = sampleDX(u)
+            if (abs(dx) < 1e-6f) break
+            u = (u - err / dx).coerceIn(0f, 1f)
+        }
+
+        if (!solved) {
+            var lo = 0f
+            var hi = 1f
+            u = target
+            for (i in 0 until 16) {
+                val curX = sampleX(u)
+                if (abs(curX - target) < 1e-5f) break
+                if (curX < target) lo = u else hi = u
+                u = 0.5f * (lo + hi)
+            }
+        }
+        return sampleY(u)
+    }
+
+    private fun bounceOut(t: Float): Float {
+        val n1 = 7.5625f
+        val d1 = 2.75f
+        return when {
+            t < 1f / d1 -> n1 * t * t
+            t < 2f / d1 -> {
+                val u = t - 1.5f / d1
+                n1 * u * u + 0.75f
+            }
+            t < 2.5f / d1 -> {
+                val u = t - 2.25f / d1
+                n1 * u * u + 0.9375f
+            }
+            else -> {
+                val u = t - 2.625f / d1
+                n1 * u * u + 0.984375f
+            }
+        }
+    }
+
+    fun sampleCurve(
+        easing: KeyframeEasing,
+        steps: Int = 40,
+        bezierX1: Float = 0.25f,
+        bezierY1: Float = 0.1f,
+        bezierX2: Float = 0.25f,
+        bezierY2: Float = 1.0f
+    ): List<Pair<Float, Float>> {
         val count = steps.coerceIn(8, 120)
         return (0..count).map { i ->
             val x = i.toFloat() / count.toFloat()
-            x to applyEasing(x, easing)
+            x to applyEasing(x, easing, bezierX1, bezierY1, bezierX2, bezierY2)
         }
     }
 
@@ -129,7 +226,14 @@ object KeyframeEvaluator {
                     if (clampedMs in k0.timeOffsetMs..k1.timeOffsetMs) {
                         val span = (k1.timeOffsetMs - k0.timeOffsetMs).coerceAtLeast(1L)
                         val rawT = ((clampedMs - k0.timeOffsetMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                        val t = applyEasing(rawT, k1.easing)
+                        val t = applyEasing(
+                            t = rawT,
+                            easing = k1.easing,
+                            bezierX1 = k1.bezierX1,
+                            bezierY1 = k1.bezierY1,
+                            bezierX2 = k1.bezierX2,
+                            bezierY2 = k1.bezierY2
+                        )
                         found = ClipTransform(
                             offsetX = lerpFloat(k0.offsetX, k1.offsetX, t),
                             offsetY = lerpFloat(k0.offsetY, k1.offsetY, t),

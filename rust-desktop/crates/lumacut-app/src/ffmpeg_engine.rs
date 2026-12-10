@@ -1,8 +1,10 @@
 use crate::catalog::find_effect;
 use crate::models::{
-    evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, MediaAsset, MediaKind,
-    ProjectDocument, RenderJob, RenderRangeMode, SubtitleCue, VideoCodec, WatermarkPosition,
+    evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, EvaluatedTransform,
+    MediaAsset, MediaKind, ProjectDocument, RenderJob, RenderRangeMode, SubtitleCue, VideoClip,
+    VideoCodec, WatermarkPosition,
 };
+use crate::theme::find_system_unicode_font_path;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -731,9 +733,20 @@ pub fn build_render_ffmpeg_args(
                 c.saturation.clamp(0.0, 2.5)
             ));
         }
-        if eval.rotation_deg.abs() > 0.5 {
+        if c.keyframes.len() >= 2
+            && c.keyframes
+                .iter()
+                .any(|k| (k.rotation_deg - eval.rotation_deg).abs() > 0.25)
+        {
+            let rot_expr =
+                compile_keyframe_time_expr(c, 0.0, |ev| ev.rotation_deg.to_radians());
+            vf.push(format!("rotate='{rot_expr}':fillcolor=black"));
+        } else if eval.rotation_deg.abs() > 0.5 {
             let rad = eval.rotation_deg.to_radians();
             vf.push(format!("rotate={rad:.4}:fillcolor=black"));
+        }
+        if let Some(ck_vf) = c.build_chroma_key_vf() {
+            vf.push(format!("format=rgba,{ck_vf}"));
         }
         if !c.effect_bypass {
             if let Some(fx) = find_effect(c.effect_id.as_deref()) {
@@ -846,11 +859,25 @@ pub fn build_render_ffmpeg_args(
             format!("scale={ov_w}:{ov_h}:force_original_aspect_ratio=decrease,format=rgba"),
             format!("setpts=PTS-STARTPTS+{start_s:.3}/TB"),
         ];
-        if c.chroma_key_enabled {
-            let hex = c.chroma_key_color_hex.trim().trim_start_matches('#');
+        if let Some(ck_vf) = c.build_chroma_key_vf() {
+            ov_vf.push(ck_vf);
+        }
+        if c.keyframes.len() >= 2
+            && c.keyframes
+                .iter()
+                .any(|k| (k.rotation_deg - eval.rotation_deg).abs() > 0.25)
+        {
+            let rot_expr =
+                compile_keyframe_time_expr(c, start_s, |ev| ev.rotation_deg.to_radians());
+            ov_vf.push(format!("rotate='{rot_expr}':fillcolor=none"));
+        } else if eval.rotation_deg.abs() > 0.5 {
+            let rad = eval.rotation_deg.to_radians();
+            ov_vf.push(format!("rotate={rad:.4}:fillcolor=none"));
+        }
+        if eval.opacity < 0.99 {
             ov_vf.push(format!(
-                "colorkey=0x{hex}:{:.2}:0.12",
-                c.chroma_key_similarity.clamp(0.05, 0.7)
+                "colorchannelmixer=aa={:.2}",
+                eval.opacity.clamp(0.0, 1.0)
             ));
         }
         ov_vf.extend(c.color_graph.compile_vf());
@@ -859,8 +886,28 @@ pub fn build_render_ffmpeg_args(
         let ov_lbl = format!("ovsrc{ov_i}");
         let comp_lbl = format!("ovcomp{ov_i}");
         filter_parts.push(format!("[{idx}:v]{}[{ov_lbl}]", ov_vf.join(",")));
-        let x_expr = format!("(W*{:.3}-w/2)", eval.offset_x_norm.clamp(0.0, 1.0));
-        let y_expr = format!("(H*{:.3}-h/2)", eval.offset_y_norm.clamp(0.0, 1.0));
+        let x_expr = if c.keyframes.len() >= 2
+            && c.keyframes
+                .iter()
+                .any(|k| (k.offset_x_norm - eval.offset_x_norm).abs() > 0.002)
+        {
+            let kx =
+                compile_keyframe_time_expr(c, start_s, |ev| ev.offset_x_norm.clamp(0.0, 1.0));
+            format!("'(W*({kx})-w/2)'")
+        } else {
+            format!("(W*{:.3}-w/2)", eval.offset_x_norm.clamp(0.0, 1.0))
+        };
+        let y_expr = if c.keyframes.len() >= 2
+            && c.keyframes
+                .iter()
+                .any(|k| (k.offset_y_norm - eval.offset_y_norm).abs() > 0.002)
+        {
+            let ky =
+                compile_keyframe_time_expr(c, start_s, |ev| ev.offset_y_norm.clamp(0.0, 1.0));
+            format!("'(H*({ky})-h/2)'")
+        } else {
+            format!("(H*{:.3}-h/2)", eval.offset_y_norm.clamp(0.0, 1.0))
+        };
         filter_parts.push(format!(
             "[{current_v}][{ov_lbl}]overlay=x={x_expr}:y={y_expr}:enable='between(t,{start_s:.3},{end_s:.3})':eof_action=pass[{comp_lbl}]"
         ));
@@ -903,6 +950,8 @@ pub fn build_render_ffmpeg_args(
         audio_mix_labels.push(format!("[{a_lbl}]"));
     }
 
+    let unicode_font_opt = ffmpeg_drawtext_fontfile_opt();
+
     // Brand Watermark Burn-In
     if doc.watermark.enabled && !doc.watermark.text.trim().is_empty() {
         let clean = doc
@@ -922,7 +971,7 @@ pub fn build_render_ffmpeg_args(
         let sz = doc.watermark.font_size.clamp(14.0, 72.0).round() as u32;
         let wm_lbl = "vwm".to_string();
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}':fontcolor=white@{alpha:.2}:fontsize={sz}:x={x}:y={y}[{wm_lbl}]"
+            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor=white@{alpha:.2}:fontsize={sz}:x={x}:y={y}[{wm_lbl}]"
         ));
         current_v = wm_lbl;
     }
@@ -961,13 +1010,13 @@ pub fn build_render_ffmpeg_args(
         };
         let t_lbl = format!("vtxt{ti}");
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}':fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
+            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
         ));
         current_v = t_lbl;
     }
 
-    // Subtitle Burn-In (when cues exist across Sub1..Subn)
-    for (si, cue) in seq.subtitle_cues.iter().take(60).enumerate() {
+    // Subtitle Burn-In (when cues exist across Sub1..Subn, Unicode fontfile enabled)
+    for (si, cue) in seq.subtitle_cues.iter().take(200).enumerate() {
         if seq.hidden_subtitle_tracks.contains(&cue.track_index) {
             continue;
         }
@@ -978,15 +1027,24 @@ pub fn build_render_ffmpeg_args(
         let st = cue.start_ms as f64 / 1000.0;
         let en = cue.end_ms.max(cue.start_ms + 250) as f64 / 1000.0;
         let sz = cue.font_size_px.clamp(16.0, 64.0).round() as u32;
+        let hex = cue.color_hex.trim().trim_start_matches('#');
+        let fcol = if hex.len() == 6 {
+            format!("0x{hex}")
+        } else {
+            "white".to_string()
+        };
         let sub_lbl = format!("vsub{si}");
         let box_part = if cue.background_plate {
-            format!(":box=1:boxcolor=black@{:.2}:boxborderw=8", cue.plate_opacity.clamp(0.1, 1.0))
+            format!(
+                ":box=1:boxcolor=black@{:.2}:boxborderw=10",
+                cue.plate_opacity.clamp(0.1, 1.0)
+            )
         } else {
             String::new()
         };
         let y_norm = cue.pos_y_norm.clamp(0.1, 0.95);
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}':fontcolor=white:fontsize={sz}{box_part}:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
+            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.75:shadowx=2:shadowy=2:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
         ));
         current_v = sub_lbl;
     }
@@ -1399,6 +1457,66 @@ fn kill_process_by_pid(pid: u32) {
     {
         let _ = Command::new("kill").args(["-9", &pid_str]).output();
     }
+}
+
+fn ffmpeg_drawtext_fontfile_opt() -> String {
+    let Some(path) = find_system_unicode_font_path() else {
+        return String::new();
+    };
+    let escaped = path
+        .replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "");
+    format!(":fontfile='{escaped}'")
+}
+
+/// Compiles a clip's keyframe animation (supporting Linear, Ease, Cubic Bezier, Spring, and Bounce)
+/// into a piecewise FFmpeg `t` expression sampled across keyframe intervals.
+fn compile_keyframe_time_expr(
+    clip: &VideoClip,
+    time_offset_s: f64,
+    extract: impl Fn(&EvaluatedTransform) -> f32,
+) -> String {
+    let mut kfs = clip.keyframes.clone();
+    kfs.sort_by_key(|k| k.time_offset_ms);
+    if kfs.is_empty() {
+        let v = extract(&evaluate_clip_transform(clip, 0));
+        return format!("{v:.4}");
+    }
+    let start_ms = kfs.first().map(|k| k.time_offset_ms).unwrap_or(0);
+    let end_ms = kfs.last().map(|k| k.time_offset_ms).unwrap_or(start_ms);
+    if end_ms <= start_ms {
+        let v = extract(&evaluate_clip_transform(clip, start_ms));
+        return format!("{v:.4}");
+    }
+
+    // Build up to 16 sampled knots across the animated span so Bezier/Spring/Bounce curves render smoothly
+    let steps: usize = 16;
+    let mut samples: Vec<(f64, f32)> = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let frac = (i as f64) / (steps as f64);
+        let local_ms = start_ms + (((end_ms - start_ms) as f64) * frac).round() as u64;
+        let t_s = time_offset_s + (local_ms as f64 / 1000.0);
+        let val = extract(&evaluate_clip_transform(clip, local_ms));
+        samples.push((t_s, val));
+    }
+
+    let last_val = samples.last().map(|s| s.1).unwrap_or(0.0);
+    let mut expr = format!("{last_val:.4}");
+    for win in samples.windows(2).rev() {
+        let (t0, v0) = win[0];
+        let (t1, v1) = win[1];
+        let dt = (t1 - t0).max(0.001);
+        let dv = v1 - v0;
+        let seg = if dv.abs() < 0.0001 {
+            format!("{v0:.4}")
+        } else {
+            format!("({v0:.4}+({dv:.4})*(t-{t0:.3})/{dt:.3})")
+        };
+        expr = format!("if(lt(t,{t1:.3}),{seg},{expr})");
+    }
+    let (first_t, first_v) = samples[0];
+    format!("if(lt(t,{first_t:.3}),{first_v:.4},{expr})")
 }
 
 #[cfg(test)]

@@ -365,8 +365,7 @@ internal object LightweightJsonParser {
 
     fun parseObject(input: String): Map<String, Any?>? {
         val parser = Cursor(input)
-        parser.skipWs()
-        return runCatching { parser.readValue() as? Map<String, Any?> }.getOrNull()
+        return runCatching { parser.readRootObject() }.getOrNull()
     }
 
     private class Cursor(private val s: String) {
@@ -374,6 +373,11 @@ internal object LightweightJsonParser {
 
         fun skipWs() {
             while (pos < s.length && s[pos].isWhitespace()) pos++
+        }
+
+        fun readRootObject(): Map<String, Any?>? {
+            skipWs()
+            return if (pos < s.length && s[pos] == '{') readObject() else null
         }
 
         fun readValue(): Any? {

@@ -127,6 +127,7 @@ pub struct LumaCutState {
     pub show_toolbox: bool,
     pub show_settings_modal: bool,
     pub show_shortcuts_modal: bool,
+    pub confirm_clean_reset: bool,
     pub right_dock_mode: RightDockMode,
     pub settings_tab: SettingsTab,
 
@@ -281,6 +282,7 @@ impl LumaCutState {
             show_toolbox: false,
             show_settings_modal: false,
             show_shortcuts_modal: false,
+            confirm_clean_reset: false,
             right_dock_mode: RightDockMode::Inspector,
             settings_tab: SettingsTab::Hardware,
             welcome_new_project_open: false,
@@ -1641,6 +1643,7 @@ impl LumaCutState {
             shadows: 0.0,
             chroma_key_blend: 0.12,
             chroma_spill_suppress: false,
+            chroma_key_spill: 0.45,
             incoming_transition_id: None,
             transition_curve: EasingCurve::EaseInOut,
             retime_optical_flow: false,
@@ -2106,6 +2109,10 @@ impl LumaCutState {
                     offset_x_norm: eval.offset_x_norm,
                     offset_y_norm: eval.offset_y_norm,
                     easing: EasingCurve::EaseInOut,
+                    bezier_x1: 0.42,
+                    bezier_y1: 0.0,
+                    bezier_x2: 0.58,
+                    bezier_y2: 1.0,
                 };
                 self.selected_kf_id = Some(kf.id.clone());
                 clip.keyframes.push(kf);
@@ -2183,6 +2190,248 @@ impl LumaCutState {
             clip.keyframes.retain(|k| k.id != kf_id);
             self.status_banner = "Deleted keyframe".to_string();
         }
+    }
+
+    pub fn placed_start_ms_for_clip(&self, clip_id: &str) -> u64 {
+        self.project
+            .active_seq()
+            .placed_video_clips()
+            .into_iter()
+            .find(|p| p.clip.id == clip_id)
+            .map(|p| p.start_ms)
+            .unwrap_or(0)
+    }
+
+    pub fn upsert_clip_keyframe_values(
+        &mut self,
+        clip_id: &str,
+        local_ms: u64,
+        scale: f32,
+        offset_x_norm: f32,
+        offset_y_norm: f32,
+        rotation_deg: f32,
+        opacity: f32,
+    ) {
+        if let Some(clip) = self
+            .project
+            .active_seq_mut()
+            .video_clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+        {
+            let clamped_ms = local_ms.min(clip.duration_ms());
+            if let Some(existing) = clip
+                .keyframes
+                .iter_mut()
+                .find(|k| k.time_offset_ms.abs_diff(clamped_ms) <= 60)
+            {
+                existing.scale = scale;
+                existing.offset_x_norm = offset_x_norm;
+                existing.offset_y_norm = offset_y_norm;
+                existing.rotation_deg = rotation_deg;
+                existing.opacity = opacity;
+                self.selected_kf_id = Some(existing.id.clone());
+            } else {
+                let kf = TransformKeyframe {
+                    id: new_id(),
+                    time_offset_ms: clamped_ms,
+                    scale,
+                    opacity,
+                    rotation_deg,
+                    offset_x_norm,
+                    offset_y_norm,
+                    easing: EasingCurve::EaseInOut,
+                    bezier_x1: 0.42,
+                    bezier_y1: 0.0,
+                    bezier_x2: 0.58,
+                    bezier_y2: 1.0,
+                };
+                self.selected_kf_id = Some(kf.id.clone());
+                clip.keyframes.push(kf);
+                clip.keyframes.sort_by_key(|k| k.time_offset_ms);
+            }
+            self.unsaved_changes = true;
+        }
+    }
+
+    pub fn toggle_clip_keyframe_at_playhead(&mut self, clip_id: &str) {
+        let clip_start = self.placed_start_ms_for_clip(clip_id);
+        let local_ms = self.playhead_ms.saturating_sub(clip_start);
+        let existing_id = self
+            .project
+            .active_seq()
+            .video_clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| {
+                c.keyframes
+                    .iter()
+                    .find(|k| k.time_offset_ms.abs_diff(local_ms) <= 60)
+                    .map(|k| k.id.clone())
+            });
+        if let Some(kid) = existing_id {
+            self.push_undo_snapshot();
+            if let Some(clip) = self
+                .project
+                .active_seq_mut()
+                .video_clips
+                .iter_mut()
+                .find(|c| c.id == clip_id)
+            {
+                clip.keyframes.retain(|k| k.id != kid);
+                if self.selected_kf_id.as_deref() == Some(kid.as_str()) {
+                    self.selected_kf_id = clip.keyframes.first().map(|k| k.id.clone());
+                }
+                self.status_banner = "Removed keyframe at playhead".to_string();
+            }
+        } else {
+            let eval = self
+                .project
+                .active_seq()
+                .video_clips
+                .iter()
+                .find(|c| c.id == clip_id)
+                .map(|c| evaluate_clip_transform(c, local_ms));
+            if let Some(ev) = eval {
+                self.push_undo_snapshot();
+                self.upsert_clip_keyframe_values(
+                    clip_id,
+                    local_ms,
+                    ev.scale,
+                    ev.offset_x_norm,
+                    ev.offset_y_norm,
+                    ev.rotation_deg,
+                    ev.opacity,
+                );
+                self.status_banner = "Added keyframe at playhead".to_string();
+            }
+        }
+    }
+
+    pub fn jump_to_adjacent_keyframe(&mut self, clip_id: &str, forward: bool) {
+        let clip_start = self.placed_start_ms_for_clip(clip_id);
+        let local_ms = self.playhead_ms.saturating_sub(clip_start);
+        let target = self
+            .project
+            .active_seq()
+            .video_clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| {
+                let mut sorted: Vec<&TransformKeyframe> = c.keyframes.iter().collect();
+                sorted.sort_by_key(|k| k.time_offset_ms);
+                if forward {
+                    sorted
+                        .into_iter()
+                        .find(|k| k.time_offset_ms > local_ms.saturating_add(40))
+                        .map(|k| (k.id.clone(), k.time_offset_ms))
+                } else {
+                    sorted
+                        .into_iter()
+                        .rev()
+                        .find(|k| k.time_offset_ms.saturating_add(40) < local_ms)
+                        .map(|k| (k.id.clone(), k.time_offset_ms))
+                }
+            });
+        if let Some((kid, offset_ms)) = target {
+            self.selected_kf_id = Some(kid);
+            self.playhead_ms = clip_start.saturating_add(offset_ms);
+            self.is_playing = false;
+            self.status_banner = format!("Jumped to keyframe at {:.2}s", offset_ms as f32 / 1000.0);
+        }
+    }
+
+    pub fn clear_clip_keyframes(&mut self, clip_id: &str) {
+        self.push_undo_snapshot();
+        if let Some(clip) = self
+            .project
+            .active_seq_mut()
+            .video_clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+        {
+            clip.keyframes.clear();
+            self.selected_kf_id = None;
+            self.status_banner = "Cleared all keyframes on clip".to_string();
+        }
+    }
+
+    pub fn move_clip_to_overlay_track(&mut self, clip_id: &str) {
+        let placed_start = self.placed_start_ms_for_clip(clip_id);
+        self.push_undo_snapshot();
+        let seq = self.project.active_seq_mut();
+        if seq.video_track_count < 2 {
+            seq.video_track_count = 2;
+        }
+        if let Some(clip) = seq.video_clips.iter_mut().find(|c| c.id == clip_id) {
+            clip.track_index = 1;
+            clip.start_time_ms = placed_start;
+            self.status_banner = format!("Moved '{}' to Overlay Track V2", clip.display_name);
+        }
+    }
+
+    /// Computes live disk usage `(offline_models_bytes, cache_bytes, config_bytes)` for Clean Reset.
+    pub fn calculate_app_data_usage_bytes(&self) -> (u64, u64, u64) {
+        let models_dir = resolve_models_dir(&self.settings.ai_config.offline_models_dir);
+        let models_bytes = dir_size_bytes(&models_dir);
+
+        let cache_dir = directories::ProjectDirs::from("com", "LumaCut", "LumaCutStudio")
+            .map(|d| d.cache_dir().to_path_buf())
+            .unwrap_or_else(|| std::env::temp_dir().join("lumacut_cache"));
+        let cache_bytes = dir_size_bytes(&cache_dir);
+
+        let cfg_dir = config_dir();
+        let config_bytes = dir_size_bytes(&cfg_dir);
+
+        (models_bytes, cache_bytes, config_bytes)
+    }
+
+    /// Permanently removes all downloaded AI models, saved API keys/settings, autosave snapshots,
+    /// proxy files, and thumbnail caches, resetting LumaCut Studio to a clean factory state.
+    pub fn perform_clean_reset(&mut self) {
+        let custom_models_dir = resolve_models_dir(&self.settings.ai_config.offline_models_dir);
+        let default_models_dir = resolve_models_dir("");
+
+        safe_remove_dir_contents(&custom_models_dir);
+        if default_models_dir != custom_models_dir {
+            safe_remove_dir_contents(&default_models_dir);
+        }
+
+        if let Some(dirs) = directories::ProjectDirs::from("com", "LumaCut", "LumaCutStudio") {
+            safe_remove_dir_contents(dirs.cache_dir());
+            safe_remove_dir_contents(dirs.config_dir());
+        } else {
+            let _ = std::fs::remove_file(settings_file_path());
+            let _ = std::fs::remove_file(autosave_file_path());
+        }
+
+        // Remove temporary FFmpeg / Whisper scratch artifacts in system temp
+        if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name.starts_with("lumacut_") {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        let _ = std::fs::remove_dir_all(&p);
+                    } else {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+
+        self.settings = WorkspaceSettings::default();
+        self.thumbnails = ThumbnailCache::new();
+        self.offline_models = OfflineModelManager::new(&resolve_models_dir(""));
+        self.recovery_available = false;
+        self.confirm_clean_reset = false;
+        self.fetched_provider_models.clear();
+        self.fetched_openai_stt_models.clear();
+        self.ai_key_test_status = None;
+        self.ai_models_fetch_status = None;
+        self.status_banner =
+            "Clean Reset complete — all AI models, API keys, settings, and caches deleted."
+                .to_string();
     }
 
     pub fn selected_video_id(&self) -> Option<String> {
@@ -2382,6 +2631,9 @@ impl LumaCutState {
         if clip.flip_v {
             vf_parts.push("vflip".to_string());
         }
+        if let Some(ck_vf) = clip.build_chroma_key_vf() {
+            vf_parts.push(format!("lavfi=[{ck_vf}]"));
+        }
         if !clip.effect_bypass {
             if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
                 vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
@@ -2500,5 +2752,41 @@ fn save_workspace_settings(settings: &WorkspaceSettings) {
     let p = settings_file_path();
     if let Ok(json) = serde_json::to_string_pretty(settings) {
         let _ = std::fs::write(p, json);
+    }
+}
+
+fn dir_size_bytes(path: &std::path::Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return path.metadata().map(|m| m.len()).unwrap_or(0);
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            total = total.saturating_add(dir_size_bytes(&p));
+        } else if let Ok(meta) = p.metadata() {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn safe_remove_dir_contents(path: &std::path::Path) {
+    // Guard against empty paths or filesystem roots (e.g. C:\ or /)
+    if path.as_os_str().is_empty() || path.parent().is_none() || !path.exists() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
     }
 }

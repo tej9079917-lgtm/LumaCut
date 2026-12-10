@@ -80,7 +80,7 @@ object SpeechServicesDiagnosticEngine {
 
         val recognitionServices = runCatching {
             val queryIntent = Intent("android.speech.RecognitionService")
-            if (apiLevel >= Build.VERSION_CODES.TIRAMISU) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 pm.queryIntentServices(queryIntent, PackageManager.ResolveInfoFlags.of(0))
             } else {
                 @Suppress("DEPRECATION")
@@ -89,13 +89,13 @@ object SpeechServicesDiagnosticEngine {
         }.getOrDefault(emptyList())
 
         val isSystemAvail = runCatching { SpeechRecognizer.isRecognitionAvailable(appContext) }.getOrDefault(false)
-        val isOnDeviceAvail = if (apiLevel >= Build.VERSION_CODES.TIRAMISU) {
+        val isOnDeviceAvail = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(appContext) }.getOrDefault(false)
         } else {
             false
         }
 
-        val supportSnapshot = if (apiLevel >= Build.VERSION_CODES.TIRAMISU && (isOnDeviceAvail || isSystemAvail)) {
+        val supportSnapshot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && (isOnDeviceAvail || isSystemAvail)) {
             querySupportSnapshot(appContext, preferOnDevice = isOnDeviceAvail)
         } else {
             null

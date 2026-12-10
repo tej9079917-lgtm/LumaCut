@@ -77,6 +77,8 @@ fun AiCreativeStudioInspector(
     aiColoristError: String?,
     aiCaptionsLoading: Boolean,
     aiCaptionsError: String?,
+    activeAssistantBadge: String = "Built-in Gemini",
+    onOpenAiSetup: () -> Unit = {},
     onGenerateIdeas: (String) -> Unit,
     onInsertHookOverlay: (String) -> Unit,
     onGenerateColorGrade: (String) -> Unit,
@@ -103,10 +105,40 @@ fun AiCreativeStudioInspector(
                 .padding(bottom = 14.dp)
         ) {
             InspectorHeader(
-                title = "Gemini AI Studio",
+                title = "LumaCut AI Studio",
                 onClose = onClose,
                 helpTopic = FeatureHelpTopic.AUTO_CAPTIONS
             )
+
+            // Active Assistant Provider & Model Routing Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianBg)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .clickable { onOpenAiSetup() }
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("ai_studio_provider_badge"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Engine: $activeAssistantBadge",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TrackOverlayEmerald,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "Models & Keys ›",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaAmber
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Sub-tab switcher
             Row(

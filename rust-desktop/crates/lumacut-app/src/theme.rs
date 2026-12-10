@@ -87,6 +87,112 @@ pub fn apply_lumacut_theme(ctx: &egui::Context) {
     visuals.widgets.active.corner_radius = CornerRadius::same(4);
 
     ctx.set_visuals(visuals);
+    install_unicode_fallback_fonts(ctx);
+}
+
+/// Candidate system Unicode font files covering Indic (Telugu, Hindi/Devanagari, Tamil, Kannada,
+/// Malayalam, Bengali), Arabic, UI Symbols, and East Asian (Korean, Japanese, Chinese) scripts.
+/// Appending these as fallback families prevents tofu boxes (`☐☐☐`) in live captions and timeline labels.
+fn unicode_fallback_font_candidates() -> &'static [(&'static str, &'static str)] {
+    #[cfg(windows)]
+    {
+        &[
+            // Windows 10/11 Pan-Indic UI font (Telugu, Hindi, Tamil, Kannada, Malayalam, Bengali, Gujarati, etc.)
+            ("nirmala_ttf", r"C:\Windows\Fonts\Nirmala.ttf"),
+            ("nirmala_ui_ttf", r"C:\Windows\Fonts\NirmalaUI.ttf"),
+            ("nirmala_ttc", r"C:\Windows\Fonts\Nirmala.ttc"),
+            // Dedicated Windows Indic fallback fonts
+            ("gautami_telugu", r"C:\Windows\Fonts\gautami.ttf"),
+            ("vani_telugu", r"C:\Windows\Fonts\Vani.ttf"),
+            ("mangal_hindi", r"C:\Windows\Fonts\mangal.ttf"),
+            ("latha_tamil", r"C:\Windows\Fonts\latha.ttf"),
+            // Windows UI Symbols & pan-European / Arabic / Hebrew coverage
+            ("segoe_ui", r"C:\Windows\Fonts\segoeui.ttf"),
+            ("segoe_sym", r"C:\Windows\Fonts\seguisym.ttf"),
+            ("tahoma", r"C:\Windows\Fonts\tahoma.ttf"),
+            ("arial", r"C:\Windows\Fonts\arial.ttf"),
+            // East Asian (Korean, Chinese, Japanese)
+            ("malgun_ko", r"C:\Windows\Fonts\malgun.ttf"),
+            ("msyh_zh", r"C:\Windows\Fonts\msyh.ttc"),
+            ("yugoth_ja", r"C:\Windows\Fonts\YuGothR.ttc"),
+            ("meiryo_ja", r"C:\Windows\Fonts\meiryo.ttc"),
+        ]
+    }
+    #[cfg(not(windows))]
+    {
+        &[
+            ("noto_telugu", "/usr/share/fonts/truetype/noto/NotoSansTelugu-Regular.ttf"),
+            ("noto_devanagari", "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"),
+            ("noto_tamil", "/usr/share/fonts/truetype/noto/NotoSansTamil-Regular.ttf"),
+            ("noto_sans", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
+            ("dejavu_sans", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            ("mac_telugu", "/System/Library/Fonts/Supplemental/Telugu MN.ttc"),
+            ("mac_arial_uni", "/Library/Fonts/Arial Unicode.ttf"),
+        ]
+    }
+}
+
+/// Returns the first available pan-Unicode system font file on disk (e.g. `C:\Windows\Fonts\Nirmala.ttf`)
+/// so FFmpeg `drawtext` caption burn-in renders Telugu, Hindi, Tamil, and international scripts properly.
+pub fn find_system_unicode_font_path() -> Option<String> {
+    for (_, path) in unicode_fallback_font_candidates() {
+        if std::path::Path::new(path).is_file() {
+            return Some((*path).to_string());
+        }
+    }
+    None
+}
+
+/// Registers system Unicode fallback fonts into `egui::FontDefinitions` behind the default UI font
+/// so international captions (Telugu, Hindi, Tamil, Arabic, Korean, Japanese) and symbols render cleanly.
+pub fn install_unicode_fallback_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut loaded_names: Vec<String> = Vec::new();
+    let mut loaded_indic = false;
+    let mut loaded_cjk = 0usize;
+
+    for (id, path) in unicode_fallback_font_candidates() {
+        // Avoid loading redundant Indic duplicates once Nirmala is loaded
+        if loaded_indic
+            && matches!(
+                *id,
+                "nirmala_ui_ttf" | "nirmala_ttc" | "gautami_telugu" | "vani_telugu" | "mangal_hindi" | "latha_tamil"
+            )
+        {
+            continue;
+        }
+        // Cap heavy CJK fallback files to keep startup fast
+        if matches!(*id, "malgun_ko" | "msyh_zh" | "yugoth_ja" | "meiryo_ja") && loaded_cjk >= 2 {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(path) {
+            if bytes.len() < 1024 {
+                continue;
+            }
+            let key = (*id).to_string();
+            fonts.font_data.insert(
+                key.clone(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            loaded_names.push(key);
+            if matches!(*id, "nirmala_ttf" | "nirmala_ui_ttf" | "nirmala_ttc") {
+                loaded_indic = true;
+            }
+            if matches!(*id, "malgun_ko" | "msyh_zh" | "yugoth_ja" | "meiryo_ja") {
+                loaded_cjk += 1;
+            }
+        }
+    }
+
+    if !loaded_names.is_empty() {
+        if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
+            prop.extend(loaded_names.iter().cloned());
+        }
+        if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
+            mono.extend(loaded_names);
+        }
+        ctx.set_fonts(fonts);
+    }
 }
 
 pub fn studio_card_frame() -> egui::Frame {
