@@ -1,12 +1,15 @@
-use crate::ai_assistant::{AiCaptionStylePreset, AI_CAPTION_LANGUAGES};
+use crate::ai_assistant::{
+    resolve_effective_captions_engine, AiCaptionStylePreset, AI_CAPTION_LANGUAGES,
+};
 use crate::editor_state::{AiStudioTab, LumaCutState, RightDockMode, SettingsTab};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    evaluate_clip_transform, format_timecode, ActiveWorkspace, AiProviderKind, AspectRatio,
-    PerformanceMode, WatermarkPosition,
+    evaluate_clip_transform, format_timecode, ActiveWorkspace, AiCaptionsEngine, AiProviderKind,
+    AspectRatio, PerformanceMode, WatermarkPosition,
 };
 use crate::offline_models::{
-    format_bytes_human, OfflineModelCategory, OfflineModelStatus, OFFLINE_MODEL_CATALOG,
+    detect_whisper_cli_binary, find_model_spec, format_bytes_human, OfflineModelCategory,
+    OfflineModelStatus, OFFLINE_MODEL_CATALOG,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
@@ -856,11 +859,45 @@ fn render_ai_assistant_tab(
     state: &mut LumaCutState,
     ffmpeg: &FfmpegService,
 ) {
-    ui.label(
-        RichText::new("Non-destructive & undoable (Ctrl+Z). Runs locally via FFmpeg + optional Cloud/Offline AI models.")
-            .color(SILVER_MUTED)
-            .size(10.5),
-    );
+    // Inline Assistant AI Model Selector
+    egui::Frame::new()
+        .fill(GRAPHITE_CANVAS)
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
+        .corner_radius(CornerRadius::same(5))
+        .inner_margin(egui::Margin::symmetric(7, 5))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Assistant Model:")
+                        .strong()
+                        .color(SILVER_MUTED)
+                        .size(10.5),
+                );
+                let prev = state.settings.ai_config.assistant_provider;
+                egui::ComboBox::from_id_salt("ai_studio_assistant_provider")
+                    .selected_text(state.settings.ai_config.assistant_provider.label())
+                    .width((ui.available_width() - 8.0).max(120.0))
+                    .show_ui(ui, |ui| {
+                        for kind in AiProviderKind::ALL {
+                            ui.selectable_value(
+                                &mut state.settings.ai_config.assistant_provider,
+                                kind,
+                                kind.label(),
+                            );
+                        }
+                    });
+                if state.settings.ai_config.assistant_provider != prev {
+                    state.persist_settings();
+                }
+            });
+            ui.label(
+                RichText::new(
+                    "Non-destructive & undoable (Ctrl+Z). Combines your selected AI model with local timeline edits.",
+                )
+                .color(SLATE_DIM)
+                .size(9.5),
+            );
+        });
     ui.add_space(6.0);
 
     // Quick One-Click AI Post-Production Actions
@@ -997,59 +1034,244 @@ fn render_ai_subtitles_tab(
     state: &mut LumaCutState,
     ffmpeg: &FfmpegService,
 ) {
-    // Active Transcription Engine Status Row
-    let engine_label = if !state.settings.ai_config.gemini_api_key.trim().is_empty() {
-        ("Gemini Audio STT", ELECTRIC_LIME)
-    } else if !state.settings.ai_config.openai_api_key.trim().is_empty() {
-        ("OpenAI Whisper", TRACK_OVERLAY_CYAN)
-    } else if state.offline_models.downloaded_count() > 0 {
-        ("Offline AI + FFmpeg", TRACK_SUBTITLE_TEAL)
-    } else {
-        ("Local FFmpeg Speech", TRACK_TITLE_AMBER)
+    let models_dir = state.models_dir();
+    let downloaded_whisper = state
+        .offline_models
+        .resolve_downloaded_whisper_model(&state.settings.ai_config.selected_offline_whisper_id);
+    let has_whisper_model = downloaded_whisper.is_some();
+    let has_whisper_cli = detect_whisper_cli_binary(&models_dir).is_some();
+    let effective_engine = resolve_effective_captions_engine(
+        &state.settings.ai_config,
+        has_whisper_model,
+        has_whisper_cli,
+    );
+
+    let (ready_badge, ready_color) = match effective_engine {
+        AiCaptionsEngine::GeminiAudio => {
+            if !state.settings.ai_config.gemini_api_key.trim().is_empty() {
+                ("✓ Gemini Ready", ELECTRIC_LIME)
+            } else {
+                ("⚠ Gemini Key Missing", ERROR_CRIMSON)
+            }
+        }
+        AiCaptionsEngine::OpenAiWhisper => {
+            if !state.settings.ai_config.openai_api_key.trim().is_empty() {
+                ("✓ OpenAI Ready", TRACK_OVERLAY_CYAN)
+            } else {
+                ("⚠ OpenAI Key Missing", ERROR_CRIMSON)
+            }
+        }
+        AiCaptionsEngine::LocalWhisper => {
+            if has_whisper_model && has_whisper_cli {
+                ("✓ Local Whisper Ready", TRACK_SUBTITLE_TEAL)
+            } else if !has_whisper_model {
+                ("⚠ Download Whisper Model", TRACK_TITLE_AMBER)
+            } else {
+                ("⚠ whisper-cli.exe Missing", ERROR_CRIMSON)
+            }
+        }
+        AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => {
+            ("FFmpeg Speech Timing", TRACK_TITLE_AMBER)
+        }
     };
 
-    ui.horizontal_wrapped(|ui| {
-        pill_badge(ui, engine_label.0, engine_label.1, ELEVATED_CTRL);
-        if ui
-            .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
-            .clicked()
-        {
-            state.settings_tab = SettingsTab::CloudAiKeys;
-            state.show_settings_modal = true;
-        }
-        if ui
-            .small_button(RichText::new("⬇ Whisper").color(TRACK_OVERLAY_CYAN))
-            .clicked()
-        {
-            state.settings_tab = SettingsTab::OfflineModels;
-            state.show_settings_modal = true;
-        }
-    });
-
-    ui.add_space(4.0);
+    // Per-Feature Captions AI Engine & Model Selector Card
     egui::Frame::new()
         .fill(GRAPHITE_CANVAS)
-        .stroke(Stroke::new(
-            1.0_f32,
-            if state.ai_sub_busy {
-                ELECTRIC_LIME
-            } else {
-                BORDER_HAIRLINE
-            },
-        ))
+        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
         .corner_radius(CornerRadius::same(5))
-        .inner_margin(egui::Margin::symmetric(7, 5))
+        .inner_margin(egui::Margin::symmetric(7, 6))
         .show(ui, |ui| {
-            ui.label(
-                RichText::new(&state.ai_sub_status)
-                    .size(10.5)
-                    .color(if state.ai_sub_busy {
-                        ELECTRIC_LIME
-                    } else {
-                        SILVER_MUTED
-                    }),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Captions Engine:")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(10.5),
+                );
+                let prev_engine = state.settings.ai_config.captions_engine;
+                egui::ComboBox::from_id_salt("ai_sub_engine_combo")
+                    .selected_text(state.settings.ai_config.captions_engine.label())
+                    .width((ui.available_width() - 8.0).max(130.0))
+                    .show_ui(ui, |ui| {
+                        for eng in AiCaptionsEngine::ALL {
+                            ui.selectable_value(
+                                &mut state.settings.ai_config.captions_engine,
+                                eng,
+                                eng.label(),
+                            );
+                        }
+                    });
+                if state.settings.ai_config.captions_engine != prev_engine {
+                    state.persist_settings();
+                }
+            });
+
+            // Model-level dropdown matching the selected Captions engine
+            ui.add_space(3.0);
+            match effective_engine {
+                AiCaptionsEngine::GeminiAudio => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Gemini Model:").size(10.0).color(SILVER_MUTED));
+                        let prev = state.settings.ai_config.gemini_model.clone();
+                        egui::ComboBox::from_id_salt("ai_sub_gemini_model")
+                            .selected_text(&state.settings.ai_config.gemini_model)
+                            .width((ui.available_width() - 8.0).max(120.0))
+                            .show_ui(ui, |ui| {
+                                for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"] {
+                                    ui.selectable_value(
+                                        &mut state.settings.ai_config.gemini_model,
+                                        m.to_string(),
+                                        m,
+                                    );
+                                }
+                            });
+                        if state.settings.ai_config.gemini_model != prev {
+                            state.persist_settings();
+                        }
+                    });
+                }
+                AiCaptionsEngine::OpenAiWhisper => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("OpenAI Model:").size(10.0).color(SILVER_MUTED));
+                        let prev = state.settings.ai_config.openai_transcribe_model.clone();
+                        egui::ComboBox::from_id_salt("ai_sub_openai_model")
+                            .selected_text(&state.settings.ai_config.openai_transcribe_model)
+                            .width((ui.available_width() - 8.0).max(120.0))
+                            .show_ui(ui, |ui| {
+                                for m in ["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"] {
+                                    ui.selectable_value(
+                                        &mut state.settings.ai_config.openai_transcribe_model,
+                                        m.to_string(),
+                                        m,
+                                    );
+                                }
+                            });
+                        if state.settings.ai_config.openai_transcribe_model != prev {
+                            state.persist_settings();
+                        }
+                    });
+                }
+                AiCaptionsEngine::LocalWhisper => {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Whisper Model:").size(10.0).color(SILVER_MUTED));
+                        let cur_name = find_model_spec(
+                            &state.settings.ai_config.selected_offline_whisper_id,
+                        )
+                        .map(|s| s.name)
+                        .unwrap_or("Whisper Base (GGML)");
+                        let prev = state.settings.ai_config.selected_offline_whisper_id.clone();
+                        egui::ComboBox::from_id_salt("ai_sub_whisper_model")
+                            .selected_text(cur_name)
+                            .width((ui.available_width() - 8.0).max(120.0))
+                            .show_ui(ui, |ui| {
+                                for spec in OFFLINE_MODEL_CATALOG
+                                    .iter()
+                                    .filter(|m| m.category == OfflineModelCategory::SpeechWhisper)
+                                {
+                                    let installed = matches!(
+                                        state.offline_models.status(spec.id),
+                                        OfflineModelStatus::Downloaded { .. }
+                                    );
+                                    let lbl = if installed {
+                                        format!("✓ {}", spec.name)
+                                    } else {
+                                        format!("{} (not downloaded)", spec.name)
+                                    };
+                                    ui.selectable_value(
+                                        &mut state.settings.ai_config.selected_offline_whisper_id,
+                                        spec.id.to_string(),
+                                        lbl,
+                                    );
+                                }
+                            });
+                        if state.settings.ai_config.selected_offline_whisper_id != prev {
+                            state.persist_settings();
+                        }
+                    });
+                }
+                AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => {}
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                pill_badge(ui, ready_badge, ready_color, ELEVATED_CTRL);
+                if ui
+                    .small_button(RichText::new("⚙ API Keys").color(ELECTRIC_LIME))
+                    .clicked()
+                {
+                    state.settings_tab = SettingsTab::CloudAiKeys;
+                    state.show_settings_modal = true;
+                }
+                if ui
+                    .small_button(RichText::new("⬇ Whisper").color(TRACK_OVERLAY_CYAN))
+                    .clicked()
+                {
+                    state.settings_tab = SettingsTab::OfflineModels;
+                    state.show_settings_modal = true;
+                }
+            });
         });
+
+    ui.add_space(4.0);
+    // Live Progress or Actionable Diagnostic Error Banner
+    if let Some(ref err_text) = state.ai_sub_last_error.clone() {
+        egui::Frame::new()
+            .fill(Color32::from_rgb(0x2B, 0x16, 0x18))
+            .stroke(Stroke::new(1.0_f32, ERROR_CRIMSON))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(7, 5))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(format!("⚠ {err_text}"))
+                        .size(10.5)
+                        .color(Color32::from_rgb(0xFF, 0xA8, 0xA8)),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .small_button(RichText::new("Open API Keys").color(ELECTRIC_LIME))
+                        .clicked()
+                    {
+                        state.settings_tab = SettingsTab::CloudAiKeys;
+                        state.show_settings_modal = true;
+                    }
+                    if ui
+                        .small_button(RichText::new("Open Offline Models").color(TRACK_OVERLAY_CYAN))
+                        .clicked()
+                    {
+                        state.settings_tab = SettingsTab::OfflineModels;
+                        state.show_settings_modal = true;
+                    }
+                    if ui.small_button("Dismiss").clicked() {
+                        state.ai_sub_last_error = None;
+                    }
+                });
+            });
+    } else {
+        egui::Frame::new()
+            .fill(GRAPHITE_CANVAS)
+            .stroke(Stroke::new(
+                1.0_f32,
+                if state.ai_sub_busy {
+                    ELECTRIC_LIME
+                } else {
+                    BORDER_HAIRLINE
+                },
+            ))
+            .corner_radius(CornerRadius::same(5))
+            .inner_margin(egui::Margin::symmetric(7, 5))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(&state.ai_sub_status)
+                        .size(10.5)
+                        .color(if state.ai_sub_busy {
+                            ELECTRIC_LIME
+                        } else {
+                            SILVER_MUTED
+                        }),
+                );
+            });
+    }
     ui.add_space(5.0);
 
     egui::ScrollArea::vertical()
@@ -1266,11 +1488,31 @@ fn render_ai_subtitles_tab(
             // 4. AI TRANSLATE CAPTIONS CARD
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("4. AI Translate Captions")
+                    RichText::new("4. AI Translate Captions & Script Model")
                         .strong()
                         .color(CHALK_WHITE)
                         .size(11.0),
                 );
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("AI Model:").size(10.5).color(SILVER_MUTED));
+                    let prev_tr = state.settings.ai_config.translation_provider;
+                    egui::ComboBox::from_id_salt("ai_sub_translation_provider_combo")
+                        .selected_text(state.settings.ai_config.translation_provider.label())
+                        .width((ui.available_width() - 8.0).max(120.0))
+                        .show_ui(ui, |ui| {
+                            for kind in AiProviderKind::ALL {
+                                ui.selectable_value(
+                                    &mut state.settings.ai_config.translation_provider,
+                                    kind,
+                                    kind.label(),
+                                );
+                            }
+                        });
+                    if state.settings.ai_config.translation_provider != prev_tr {
+                        state.persist_settings();
+                    }
+                });
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Translate to:").size(10.5).color(SILVER_MUTED));
@@ -1600,58 +1842,170 @@ pub fn render_settings_modal(
                         );
                         ui.add_space(6.0);
 
+                        // Per-Feature AI Model Routing Card
                         inset_panel_frame().show(ui, |ui| {
+                            ui.label(
+                                RichText::new("Per-Feature AI Model Routing")
+                                    .strong()
+                                    .color(ELECTRIC_LIME)
+                                    .size(11.5),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Choose which AI engine powers Captions, the Creative Assistant, and Translation/Scripts independently.",
+                                )
+                                .color(SLATE_DIM)
+                                .size(9.5),
+                            );
+                            ui.add_space(4.0);
+
+                            // 1. Captions / Transcription Engine
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Active AI Provider:")
-                                        .strong()
-                                        .color(ELECTRIC_LIME)
-                                        .size(11.5),
+                                    RichText::new("Captions & Subtitles:")
+                                        .color(CHALK_WHITE)
+                                        .size(10.5),
                                 );
-                                egui::ComboBox::from_id_salt("ai_provider_combo")
-                                    .selected_text(state.settings.ai_config.preferred_provider.label())
+                                egui::ComboBox::from_id_salt("settings_captions_engine_combo")
+                                    .selected_text(state.settings.ai_config.captions_engine.label())
+                                    .width(235.0)
+                                    .show_ui(ui, |ui| {
+                                        for eng in AiCaptionsEngine::ALL {
+                                            ui.selectable_value(
+                                                &mut state.settings.ai_config.captions_engine,
+                                                eng,
+                                                eng.label(),
+                                            );
+                                        }
+                                    });
+                            });
+
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("OpenAI STT Model:")
+                                        .color(SILVER_MUTED)
+                                        .size(10.0),
+                                );
+                                egui::ComboBox::from_id_salt("settings_openai_stt_model_combo")
+                                    .selected_text(&state.settings.ai_config.openai_transcribe_model)
+                                    .width(190.0)
+                                    .show_ui(ui, |ui| {
+                                        for m in [
+                                            "whisper-1",
+                                            "gpt-4o-mini-transcribe",
+                                            "gpt-4o-transcribe",
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut state.settings.ai_config.openai_transcribe_model,
+                                                m.to_string(),
+                                                m,
+                                            );
+                                        }
+                                    });
+                            });
+
+                            ui.add_space(3.0);
+                            // 2. Creative Assistant Provider
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("AI Creative Assistant:")
+                                        .color(CHALK_WHITE)
+                                        .size(10.5),
+                                );
+                                egui::ComboBox::from_id_salt("settings_assistant_provider_combo")
+                                    .selected_text(
+                                        state.settings.ai_config.assistant_provider.label(),
+                                    )
+                                    .width(235.0)
                                     .show_ui(ui, |ui| {
                                         for kind in AiProviderKind::ALL {
                                             ui.selectable_value(
-                                                &mut state.settings.ai_config.preferred_provider,
+                                                &mut state.settings.ai_config.assistant_provider,
                                                 kind,
                                                 kind.label(),
                                             );
                                         }
                                     });
                             });
+
+                            // 3. Translation & Script Captions Provider
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("Translation & Scripts:")
+                                        .color(CHALK_WHITE)
+                                        .size(10.5),
+                                );
+                                egui::ComboBox::from_id_salt("settings_translation_provider_combo")
+                                    .selected_text(
+                                        state.settings.ai_config.translation_provider.label(),
+                                    )
+                                    .width(235.0)
+                                    .show_ui(ui, |ui| {
+                                        for kind in AiProviderKind::ALL {
+                                            ui.selectable_value(
+                                                &mut state.settings.ai_config.translation_provider,
+                                                kind,
+                                                kind.label(),
+                                            );
+                                        }
+                                    });
+                            });
+
+                            if let Some((prov, ok, msg)) = &state.ai_key_test_status {
+                                ui.add_space(4.0);
+                                let col = if *ok {
+                                    TRACK_AUDIO_EMERALD
+                                } else {
+                                    ERROR_CRIMSON
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {prov}: {msg}",
+                                        if *ok { "✓" } else { "⚠" }
+                                    ))
+                                    .color(col)
+                                    .size(10.5),
+                                );
+                            }
                         });
                         ui.add_space(6.0);
 
                         // 1. Google Gemini
-                        ai_key_card(
+                        let test_busy = state.ai_key_test_busy;
+                        if ai_key_card(
                             ui,
                             "Google Gemini",
-                            "Recommended for fast multimodal & editing plans (gemini-2.5-flash)",
+                            "Recommended for fast multimodal Audio Captions & editing plans (gemini-2.5-flash)",
                             ELECTRIC_LIME,
                             &mut state.settings.ai_config.gemini_api_key,
                             &mut state.settings.ai_config.gemini_model,
                             &["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"],
-                        );
+                            test_busy,
+                        ) {
+                            state.trigger_test_ai_provider(AiProviderKind::Gemini, ffmpeg);
+                        }
                         ui.add_space(5.0);
 
                         // 2. OpenAI
-                        ai_key_card(
+                        if ai_key_card(
                             ui,
                             "OpenAI",
-                            "GPT-4o / GPT-4.1 models for creative script & timeline edits",
+                            "Whisper API for Captions + GPT-4o / GPT-4.1 for Assistant & Translation",
                             TRACK_AUDIO_EMERALD,
                             &mut state.settings.ai_config.openai_api_key,
                             &mut state.settings.ai_config.openai_model,
                             &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini"],
-                        );
+                            test_busy,
+                        ) {
+                            state.trigger_test_ai_provider(AiProviderKind::OpenAi, ffmpeg);
+                        }
                         ui.add_space(5.0);
 
                         // 3. Anthropic Claude
-                        ai_key_card(
+                        if ai_key_card(
                             ui,
                             "Anthropic Claude",
-                            "Claude 3.5 / 3.7 Sonnet for nuanced narrative & color direction",
+                            "Claude 3.5 / 3.7 Sonnet for nuanced narrative, scripts & translation",
                             TRACK_VFX_VIOLET,
                             &mut state.settings.ai_config.claude_api_key,
                             &mut state.settings.ai_config.claude_model,
@@ -1660,11 +2014,14 @@ pub fn render_settings_modal(
                                 "claude-3-5-haiku-latest",
                                 "claude-3-7-sonnet-latest",
                             ],
-                        );
+                            test_busy,
+                        ) {
+                            state.trigger_test_ai_provider(AiProviderKind::Claude, ffmpeg);
+                        }
                         ui.add_space(5.0);
 
                         // 4. DeepSeek
-                        ai_key_card(
+                        if ai_key_card(
                             ui,
                             "DeepSeek",
                             "DeepSeek Chat / Reasoner OpenAI-compatible cloud models",
@@ -1672,7 +2029,10 @@ pub fn render_settings_modal(
                             &mut state.settings.ai_config.deepseek_api_key,
                             &mut state.settings.ai_config.deepseek_model,
                             &["deepseek-chat", "deepseek-reasoner"],
-                        );
+                            test_busy,
+                        ) {
+                            state.trigger_test_ai_provider(AiProviderKind::DeepSeek, ffmpeg);
+                        }
                         ui.add_space(5.0);
 
                         // 5. ElevenLabs (Optional Voiceover / TTS)
@@ -1698,6 +2058,7 @@ pub fn render_settings_modal(
                     }
                     SettingsTab::OfflineModels => {
                         let models_dir = state.models_dir();
+                        let detected_whisper_cli = detect_whisper_cli_binary(&models_dir);
                         inset_panel_frame().show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -1729,6 +2090,28 @@ pub fn render_settings_modal(
                                     .color(SILVER_MUTED)
                                     .size(10.0),
                             );
+                            ui.add_space(4.0);
+                            match detected_whisper_cli {
+                                Some(ref bin) => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "✓ Offline Whisper Engine Ready: {}",
+                                            bin.display()
+                                        ))
+                                        .color(TRACK_AUDIO_EMERALD)
+                                        .size(10.0),
+                                    );
+                                }
+                                None => {
+                                    ui.label(
+                                        RichText::new(
+                                            "⚠ whisper-cli.exe not found yet — bundled automatically in LumaCut Windows releases, or place whisper-cli.exe in the models folder above.",
+                                        )
+                                        .color(TRACK_TITLE_AMBER)
+                                        .size(10.0),
+                                    );
+                                }
+                            }
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -1959,7 +2342,9 @@ fn ai_key_card(
     key_buf: &mut String,
     model_buf: &mut String,
     preset_models: &[&str],
-) {
+    test_busy: bool,
+) -> bool {
+    let mut test_clicked = false;
     inset_panel_frame().show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong().color(accent).size(11.5));
@@ -1974,6 +2359,22 @@ fn ai_key_card(
                 },
                 ELEVATED_CTRL,
             );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(
+                        has_key && !test_busy,
+                        egui::Button::new(
+                            RichText::new(if test_busy { "Testing…" } else { "Test Key" })
+                                .size(10.0)
+                                .color(CHALK_WHITE),
+                        )
+                        .fill(ELEVATED_CTRL),
+                    )
+                    .clicked()
+                {
+                    test_clicked = true;
+                }
+            });
         });
         ui.label(RichText::new(subtitle).color(SLATE_DIM).size(9.5));
         ui.add_space(3.0);
@@ -1996,6 +2397,7 @@ fn ai_key_card(
             }
         });
     });
+    test_clicked
 }
 
 pub fn pill_badge(ui: &mut egui::Ui, label: &str, fg: Color32, bg: Color32) -> egui::Response {

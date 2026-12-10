@@ -238,6 +238,7 @@ impl eframe::App for LumaCutApp {
             || self.state.ai_sub_busy
             || any_rendering
             || self.state.offline_models.any_downloading()
+            || self.state.ai_key_test_busy
         {
             ctx.request_repaint_after(Duration::from_millis(16));
         }

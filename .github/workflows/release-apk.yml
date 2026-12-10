@@ -122,8 +122,10 @@ jobs:
         shell: pwsh
         run: cargo build --release --manifest-path rust-desktop/Cargo.toml -p lumacut-app
 
-      - name: Stage native binary and bundle libmpv-2.dll + FFmpeg + FFprobe
+      - name: Stage native binary and bundle libmpv-2.dll + FFmpeg + Whisper CLI
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $stageDir = "dist/windows-portable"
           New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
@@ -139,10 +141,10 @@ jobs:
           }
 
           # 1. Download latest libmpv-2.dll (x86_64 baseline build for wide laptop compatibility)
+          $headers = @{ "User-Agent" = "LumaCut-CI" }
+          if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
           try {
             Write-Host "Querying latest libmpv Windows build from shinchiro/mpv-winbuild-cmake..."
-            $headers = @{ "User-Agent" = "LumaCut-CI" }
-            if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $($env:GITHUB_TOKEN)" }
             $release = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers -TimeoutSec 60
             $mpvAsset = $release.assets | Where-Object { $_.name -match '^mpv-dev-x86_64-\d{8}.*\.7z$' } | Select-Object -First 1
             if (-not $mpvAsset) {
@@ -183,6 +185,38 @@ jobs:
             Write-Host "Bundled ffmpeg.exe and ffprobe.exe successfully."
           } catch {
             Write-Warning "Could not download FFmpeg essentials automatically ($($_.Exception.Message)); continuing without bundled FFmpeg."
+          }
+
+          # 3. Download prebuilt Windows Whisper CLI (whisper-cli.exe + runtime DLLs) for offline captions
+          try {
+            Write-Host "Querying latest whisper.cpp Windows x64 binaries from ggml-org/whisper.cpp..."
+            $whisperRel = Invoke-RestMethod -Uri "https://api.github.com/repos/ggml-org/whisper.cpp/releases/latest" -Headers $headers -TimeoutSec 60
+            $whisperAsset = $whisperRel.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+            if (-not $whisperAsset) {
+              $whisperAsset = $whisperRel.assets | Where-Object { $_.name -match 'whisper.*bin.*x64.*\.zip$' } | Select-Object -First 1
+            }
+            if ($whisperAsset) {
+              $wZip = "$env:TEMP\whisper-bin-x64.zip"
+              $wExtract = "$env:TEMP\whisper-bin-extracted"
+              Write-Host "Downloading $($whisperAsset.name)..."
+              Invoke-WebRequest -Uri $whisperAsset.browser_download_url -OutFile $wZip -TimeoutSec 180
+              Expand-Archive -Path $wZip -DestinationPath $wExtract -Force
+              $whisperCli = Get-ChildItem -Path $wExtract -Recurse -Filter "whisper-cli.exe" | Select-Object -First 1
+              if ($whisperCli) {
+                Copy-Item $whisperCli.FullName -Destination "$stageDir/whisper-cli.exe" -Force
+                $dlls = Get-ChildItem -Path $whisperCli.DirectoryName -Filter "*.dll"
+                foreach ($dll in $dlls) {
+                  Copy-Item $dll.FullName -Destination "$stageDir/$($dll.Name)" -Force
+                }
+                Write-Host "Bundled whisper-cli.exe and $($dlls.Count) runtime DLL(s) successfully."
+              } else {
+                Write-Warning "whisper-cli.exe was not found inside $($whisperAsset.name)."
+              }
+            } else {
+              Write-Warning "No whisper-bin-x64.zip asset found in latest ggml-org/whisper.cpp release."
+            }
+          } catch {
+            Write-Warning "Could not bundle whisper-cli.exe automatically ($($_.Exception.Message)); continuing without bundled Whisper CLI."
           }
 
           Get-ChildItem $stageDir | Format-Table Name, Length

@@ -106,6 +106,197 @@ pub fn format_vtt(cues: &[SubtitleCue]) -> String {
     out
 }
 
+/// Resilient multi-format parser for AI transcription output.
+/// Supports:
+/// 1) JSON arrays or `{cues/segments: [...]}` with `start_ms`/`end_ms`, float seconds `start`/`end`, or string timestamps
+/// 2) Standard `.srt` and `.vtt` blocks
+/// 3) Loose bracketed timestamps like `[00:01 - 00:04] text` or `[00:00:01,200 --> 00:00:04,500] text`
+pub fn parse_ai_caption_output(raw: &str) -> Vec<SubtitleCue> {
+    let trimmed = strip_markdown_fences(raw);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. Try JSON cue array / OpenAI verbose_json / Gemini structured JSON
+    if let Some(json_cues) = try_parse_json_cues(&trimmed) {
+        if !json_cues.is_empty() {
+            return json_cues;
+        }
+    }
+
+    // 2. Try standard SRT / VTT
+    let srt_cues = parse_subtitles(&trimmed);
+    if !srt_cues.is_empty() {
+        return srt_cues;
+    }
+
+    // 3. Try loose bracketed timestamp lines `[00:01 - 00:04] Hello` or `[00:01.200 --> 00:04.500] Hello`
+    parse_bracketed_timestamp_lines(&trimmed)
+}
+
+fn strip_markdown_fences(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.find('\n').map(|i| &rest[i + 1..]).unwrap_or(rest);
+        if let Some(end) = after_lang.rfind("```") {
+            return after_lang[..end].trim().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
+fn try_parse_json_cues(text: &str) -> Option<Vec<SubtitleCue>> {
+    let start_idx = text.find(|c| c == '[' || c == '{')?;
+    let end_idx = text.rfind(|c| c == ']' || c == '}')?;
+    if end_idx <= start_idx {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(&text[start_idx..=end_idx]).ok()?;
+    let items = if let Some(arr) = val.as_array() {
+        arr
+    } else if let Some(arr) = val.get("cues").and_then(|v| v.as_array()) {
+        arr
+    } else if let Some(arr) = val.get("segments").and_then(|v| v.as_array()) {
+        arr
+    } else if let Some(arr) = val.get("subtitles").and_then(|v| v.as_array()) {
+        arr
+    } else {
+        return None;
+    };
+
+    let mut cues = Vec::with_capacity(items.len());
+    for item in items {
+        let raw_text = item
+            .get("text")
+            .or_else(|| item.get("caption"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        if raw_text.is_empty() {
+            continue;
+        }
+        let start_ms = parse_json_time_ms(item, &["start_ms", "startMs", "start", "from"])?;
+        let end_ms = parse_json_time_ms(item, &["end_ms", "endMs", "end", "to"])
+            .unwrap_or(start_ms + 2_500);
+        let explicit_speaker = item
+            .get("speaker")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let (parsed_spk, clean_text) = extract_speaker_prefix(raw_text);
+        let speaker = if !explicit_speaker.is_empty() {
+            explicit_speaker
+        } else {
+            parsed_spk
+        };
+        cues.push(SubtitleCue {
+            id: new_id(),
+            start_ms,
+            end_ms: end_ms.max(start_ms + 250),
+            text: clean_text,
+            track_index: 0,
+            speaker,
+            language: "en".to_string(),
+            font_size_px: 34.0,
+            color_hex: "#FFFFFF".to_string(),
+            background_plate: true,
+            pos_y_norm: 0.90,
+            outline_enabled: true,
+            plate_opacity: 0.72,
+            word_pop: false,
+        });
+    }
+    cues.sort_by_key(|c| c.start_ms);
+    Some(cues)
+}
+
+fn parse_json_time_ms(obj: &serde_json::Value, keys: &[&str]) -> Option<u64> {
+    for &key in keys {
+        let Some(v) = obj.get(key) else {
+            continue;
+        };
+        let is_ms_key = key.ends_with("ms") || key.ends_with("Ms");
+        if let Some(u) = v.as_u64() {
+            return Some(if is_ms_key { u } else { u * 1_000 });
+        }
+        if let Some(f) = v.as_f64() {
+            if f.is_finite() && f >= 0.0 {
+                return Some(if is_ms_key {
+                    f.round() as u64
+                } else {
+                    (f * 1_000.0).round() as u64
+                });
+            }
+        }
+        if let Some(s) = v.as_str() {
+            if let Some(ms) = parse_timestamp(s) {
+                return Some(ms);
+            }
+            if let Ok(f) = s.trim().parse::<f64>() {
+                if f.is_finite() && f >= 0.0 {
+                    return Some(if is_ms_key {
+                        f.round() as u64
+                    } else {
+                        (f * 1_000.0).round() as u64
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_bracketed_timestamp_lines(raw: &str) -> Vec<SubtitleCue> {
+    let mut cues = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix('[') else {
+            continue;
+        };
+        let Some((ts_part, text_part)) = rest.split_once(']') else {
+            continue;
+        };
+        let text_clean = text_part.trim();
+        if text_clean.is_empty() {
+            continue;
+        }
+        let range = if ts_part.contains("-->") {
+            parse_timing_range(ts_part)
+        } else if let Some((a, b)) = ts_part.split_once('-') {
+            match (parse_timestamp(a), parse_timestamp(b)) {
+                (Some(s), Some(e)) => Some((s, e)),
+                _ => None,
+            }
+        } else {
+            parse_timestamp(ts_part).map(|s| (s, s + 2_500))
+        };
+        if let Some((start_ms, end_ms)) = range {
+            let (speaker, clean_text) = extract_speaker_prefix(text_clean);
+            if !clean_text.is_empty() {
+                cues.push(SubtitleCue {
+                    id: new_id(),
+                    start_ms,
+                    end_ms: end_ms.max(start_ms + 250),
+                    text: clean_text,
+                    track_index: 0,
+                    speaker,
+                    language: "en".to_string(),
+                    font_size_px: 34.0,
+                    color_hex: "#FFFFFF".to_string(),
+                    background_plate: true,
+                    pos_y_norm: 0.90,
+                    outline_enabled: true,
+                    plate_opacity: 0.72,
+                    word_pop: false,
+                });
+            }
+        }
+    }
+    cues.sort_by_key(|c| c.start_ms);
+    cues
+}
+
 fn parse_timing_range(line: &str) -> Option<(u64, u64)> {
     let mut parts = line.split("-->");
     let start_str = parts.next()?.trim().split_whitespace().next()?;
@@ -114,7 +305,10 @@ fn parse_timing_range(line: &str) -> Option<(u64, u64)> {
 }
 
 fn parse_timestamp(ts: &str) -> Option<u64> {
-    let clean = ts.trim().replace(',', ".");
+    let clean = ts
+        .trim()
+        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ','))
+        .replace(',', ".");
     let segs: Vec<&str> = clean.split(':').collect();
     let (h, m, s_part) = match segs.len() {
         3 => (
@@ -127,7 +321,12 @@ fn parse_timestamp(ts: &str) -> Option<u64> {
     };
     let mut sec_split = s_part.split('.');
     let secs = sec_split.next()?.parse::<u64>().ok()?;
-    let ms_raw = sec_split.next().unwrap_or("0");
+    let ms_raw: String = sec_split
+        .next()
+        .unwrap_or("0")
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
     let ms = match ms_raw.len() {
         0 => 0,
         1 => ms_raw.parse::<u64>().ok()? * 100,
@@ -186,5 +385,31 @@ mod tests {
 
         let exported_srt = format_srt(&reparsed);
         assert!(exported_srt.contains("00:00:01,250 --> 00:00:04,500"));
+    }
+
+    #[test]
+    fn ai_caption_parser_handles_json_whisper_and_bracketed_lines() {
+        let gemini_json = r#"```json
+[{"start_ms": 500, "end_ms": 2800, "text": "Hello from Gemini"}, {"start": "00:03.000", "end": "00:06.250", "text": "Second line"}]
+```"#;
+        let cues = parse_ai_caption_output(gemini_json);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].start_ms, 500);
+        assert_eq!(cues[0].end_ms, 2800);
+        assert_eq!(cues[1].start_ms, 3000);
+        assert_eq!(cues[1].end_ms, 6250);
+
+        let whisper_verbose = r#"{"segments":[{"start":0.25,"end":3.5,"text":" Spoken audio line "}]}"#;
+        let wcues = parse_ai_caption_output(whisper_verbose);
+        assert_eq!(wcues.len(), 1);
+        assert_eq!(wcues[0].start_ms, 250);
+        assert_eq!(wcues[0].end_ms, 3500);
+        assert_eq!(wcues[0].text, "Spoken audio line");
+
+        let bracketed = "[00:01 - 00:04] Quick clip caption\n[00:05.500 --> 00:08.000] Next caption";
+        let bcues = parse_ai_caption_output(bracketed);
+        assert_eq!(bcues.len(), 2);
+        assert_eq!(bcues[0].start_ms, 1000);
+        assert_eq!(bcues[1].start_ms, 5500);
     }
 }

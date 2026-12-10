@@ -2316,10 +2316,63 @@ impl AiProviderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AiCaptionsEngine {
+    Auto,
+    GeminiAudio,
+    OpenAiWhisper,
+    LocalWhisper,
+    FfmpegSpeechTiming,
+}
+
+impl Default for AiCaptionsEngine {
+    fn default() -> Self {
+        Self::Auto
+    }
+}
+
+impl AiCaptionsEngine {
+    pub const ALL: [AiCaptionsEngine; 5] = [
+        AiCaptionsEngine::Auto,
+        AiCaptionsEngine::GeminiAudio,
+        AiCaptionsEngine::OpenAiWhisper,
+        AiCaptionsEngine::LocalWhisper,
+        AiCaptionsEngine::FfmpegSpeechTiming,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AiCaptionsEngine::Auto => "Auto (Best Ready Engine)",
+            AiCaptionsEngine::GeminiAudio => "Google Gemini Audio",
+            AiCaptionsEngine::OpenAiWhisper => "OpenAI Whisper API",
+            AiCaptionsEngine::LocalWhisper => "Local Whisper (Offline GGML)",
+            AiCaptionsEngine::FfmpegSpeechTiming => "FFmpeg Speech Timing (Offline)",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            AiCaptionsEngine::Auto => "Auto",
+            AiCaptionsEngine::GeminiAudio => "Gemini Audio",
+            AiCaptionsEngine::OpenAiWhisper => "OpenAI Whisper",
+            AiCaptionsEngine::LocalWhisper => "Local Whisper",
+            AiCaptionsEngine::FfmpegSpeechTiming => "FFmpeg Timing",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AiProviderConfig {
     #[serde(default)]
     pub preferred_provider: AiProviderKind,
+    #[serde(default)]
+    pub captions_engine: AiCaptionsEngine,
+    #[serde(default = "default_openai_transcribe_model")]
+    pub openai_transcribe_model: String,
+    #[serde(default)]
+    pub assistant_provider: AiProviderKind,
+    #[serde(default)]
+    pub translation_provider: AiProviderKind,
     #[serde(default)]
     pub gemini_api_key: String,
     #[serde(default = "default_gemini_model")]
@@ -2356,6 +2409,9 @@ fn default_gemini_model() -> String {
 fn default_openai_model() -> String {
     "gpt-4o-mini".to_string()
 }
+fn default_openai_transcribe_model() -> String {
+    "whisper-1".to_string()
+}
 fn default_claude_model() -> String {
     "claude-3-5-sonnet-latest".to_string()
 }
@@ -2372,10 +2428,32 @@ fn default_gguf_id() -> String {
     "qwen25_1_5b".to_string()
 }
 
+impl AiProviderConfig {
+    pub fn effective_assistant_provider(&self) -> AiProviderKind {
+        if self.assistant_provider != AiProviderKind::Auto {
+            self.assistant_provider
+        } else {
+            self.preferred_provider
+        }
+    }
+
+    pub fn effective_translation_provider(&self) -> AiProviderKind {
+        if self.translation_provider != AiProviderKind::Auto {
+            self.translation_provider
+        } else {
+            self.preferred_provider
+        }
+    }
+}
+
 impl Default for AiProviderConfig {
     fn default() -> Self {
         Self {
             preferred_provider: AiProviderKind::Auto,
+            captions_engine: AiCaptionsEngine::Auto,
+            openai_transcribe_model: default_openai_transcribe_model(),
+            assistant_provider: AiProviderKind::Auto,
+            translation_provider: AiProviderKind::Auto,
             gemini_api_key: String::new(),
             gemini_model: default_gemini_model(),
             openai_api_key: String::new(),

@@ -1,19 +1,20 @@
 use crate::ai_assistant::{
     run_ai_prompt_async, run_ai_script_to_captions_async, run_ai_transcribe_clip_async,
-    run_ai_translate_captions_async, AiCaptionStylePreset, AiChatMessage, AiEditAction,
-    AiSubtitleRequest,
+    run_ai_translate_captions_async, test_ai_provider_key_async, AiCaptionStylePreset,
+    AiChatMessage, AiEditAction, AiSubtitleRequest,
 };
 use crate::catalog::{default_export_presets, find_effect, OutroTemplate};
 use crate::ffmpeg_engine::{BackgroundEvent, FfmpegService, LoudnessReport};
 use crate::models::{
-    evaluate_clip_transform, new_id, ActiveWorkspace, AspectRatio, AudioClip, ChapterMarker,
-    ColorGradeGraph, ColorNode, ColorSpace, CompositeMode, ContainerFormat, CustomOutroConfig,
-    EasingCurve, EditTool, EncoderMode, ExportPreset, GalleryStill, KeyframeProperty, MediaAsset,
-    MediaKind, OutroMotion, PerformanceMode, ProjectDocument, RecentProjectEntry, RenderJob,
-    RenderJobStatus, RenderRangeMode, SubtitleCue, TextAppearEffect, TextOverlay, TimelineSequence,
-    TransformKeyframe, VfxNodeGraph, VfxNodeKind, VideoClip, VideoCodec, WorkspaceSettings,
+    evaluate_clip_transform, new_id, ActiveWorkspace, AiProviderKind, AspectRatio, AudioClip,
+    ChapterMarker, ColorGradeGraph, ColorNode, ColorSpace, CompositeMode, ContainerFormat,
+    CustomOutroConfig, EasingCurve, EditTool, EncoderMode, ExportPreset, GalleryStill,
+    KeyframeProperty, MediaAsset, MediaKind, OutroMotion, PerformanceMode, ProjectDocument,
+    RecentProjectEntry, RenderJob, RenderJobStatus, RenderRangeMode, SubtitleCue,
+    TextAppearEffect, TextOverlay, TimelineSequence, TransformKeyframe, VfxNodeGraph, VfxNodeKind,
+    VideoClip, VideoCodec, WorkspaceSettings,
 };
-use crate::offline_models::{resolve_models_dir, OfflineModelManager};
+use crate::offline_models::{find_model_spec, resolve_models_dir, OfflineModelManager};
 use crate::thumbnails::ThumbnailCache;
 use lumacut_mpv::{MpvGpuPlayer, MpvVisualParams};
 use std::collections::HashSet;
@@ -210,6 +211,7 @@ pub struct LumaCutState {
     pub ai_messages: Vec<AiChatMessage>,
     pub ai_sub_busy: bool,
     pub ai_sub_status: String,
+    pub ai_sub_last_error: Option<String>,
     pub ai_sub_script_input: String,
     pub ai_sub_language: String,
     pub ai_sub_translate_lang: String,
@@ -218,6 +220,8 @@ pub struct LumaCutState {
     pub ai_sub_uppercase: bool,
     pub ai_sub_include_speaker: bool,
     pub ai_sub_replace_layer: bool,
+    pub ai_key_test_busy: bool,
+    pub ai_key_test_status: Option<(String, bool, String)>,
 
     // Status & Background jobs
     pub status_banner: String,
@@ -335,7 +339,8 @@ impl LumaCutState {
                 badge: Some("Local + BYOK".to_string()),
             }],
             ai_sub_busy: false,
-            ai_sub_status: "Ready — Auto-transcribe timeline audio, convert a script to timed captions, or translate layers.".to_string(),
+            ai_sub_status: "Ready — Choose your Captions AI model above and auto-transcribe, paste a script, or translate layers.".to_string(),
+            ai_sub_last_error: None,
             ai_sub_script_input: String::new(),
             ai_sub_language: "Auto-Detect".to_string(),
             ai_sub_translate_lang: "English".to_string(),
@@ -344,6 +349,8 @@ impl LumaCutState {
             ai_sub_uppercase: false,
             ai_sub_include_speaker: false,
             ai_sub_replace_layer: true,
+            ai_key_test_busy: false,
+            ai_key_test_status: None,
             status_banner: "LumaCut Studio Ready • Direct3D 11 / Vulkan GPU".to_string(),
             proxy_generating: HashSet::new(),
             undo_stack: Vec::new(),
@@ -862,37 +869,80 @@ impl LumaCutState {
         if self.ai_sub_busy {
             return;
         }
-        let target: Option<(String, String, u64)> = self
-            .selected_video_clip()
-            .or_else(|| self.project.active_seq().video_clips.first())
-            .map(|c| {
-                (
-                    c.file_path.clone(),
-                    c.display_name.clone(),
-                    c.duration_ms(),
-                )
-            })
-            .or_else(|| {
+        // Resolve the selected (or first) placed video clip with exact timeline offset, trim range, and speed
+        let selected_vid_id = self.selected_video_id().map(|s| s.to_string());
+        let placed_list = self.project.active_seq().placed_video_clips();
+        let target_placed = selected_vid_id
+            .as_deref()
+            .and_then(|id| placed_list.iter().find(|p| p.clip.id == id))
+            .or_else(|| placed_list.first());
+
+        let target: Option<(String, String, u64, u64, u64, f32, u64)> =
+            if let Some(p) = target_placed {
+                let trim_start = p.clip.trim_start_ms;
+                let src_dur = p.clip.trim_end_ms.saturating_sub(trim_start);
+                let trim_end = if src_dur > 250 {
+                    p.clip.trim_end_ms
+                } else {
+                    trim_start + p.clip.duration_ms().max(4_000)
+                };
+                Some((
+                    p.clip.file_path.clone(),
+                    p.clip.display_name.clone(),
+                    p.start_ms,
+                    trim_start,
+                    trim_end,
+                    p.clip.speed.clamp(0.25, 4.0),
+                    p.clip.duration_ms().max(4_000),
+                ))
+            } else {
                 self.project.active_seq().audio_clips.first().map(|a| {
+                    let dur = a.duration_ms.max(4_000);
                     (
                         a.file_path.clone(),
                         a.display_name.clone(),
-                        a.duration_ms.max(4_000),
+                        a.start_time_ms,
+                        0,
+                        dur,
+                        1.0_f32,
+                        dur,
                     )
                 })
-            });
+            };
 
-        let Some((path, name, dur_ms)) = target else {
-            self.ai_sub_status =
+        let Some((path, name, timeline_start_ms, trim_start, trim_end, speed, dur_ms)) = target
+        else {
+            let msg =
                 "Place a video or audio clip on the timeline first to auto-transcribe.".to_string();
-            self.status_banner = self.ai_sub_status.clone();
+            self.ai_sub_last_error = Some(msg.clone());
+            self.ai_sub_status = msg.clone();
+            self.status_banner = msg;
             return;
+        };
+
+        let models_dir_path = self.models_dir();
+        let models_dir = models_dir_path.to_string_lossy().to_string();
+        let resolved_whisper = self
+            .offline_models
+            .resolve_downloaded_whisper_model(&self.settings.ai_config.selected_offline_whisper_id);
+        let (whisper_model_path, whisper_model_label) = match resolved_whisper {
+            Some((id, p)) => {
+                let lbl = find_model_spec(&id)
+                    .map(|s| s.name.to_string())
+                    .unwrap_or(id);
+                (Some(p.to_string_lossy().to_string()), lbl)
+            }
+            None => (None, "Whisper".to_string()),
         };
 
         let req = AiSubtitleRequest {
             source_media_path: Some(path),
             clip_display_name: name.clone(),
-            timeline_duration_ms: self.project.active_seq().total_duration_ms().max(dur_ms),
+            timeline_start_ms,
+            source_trim_start_ms: trim_start,
+            source_trim_end_ms: trim_end,
+            playback_speed: speed,
+            timeline_duration_ms: dur_ms,
             script_text: String::new(),
             language: self.ai_sub_language.clone(),
             max_words_per_cue: self.ai_sub_max_words,
@@ -901,10 +951,15 @@ impl LumaCutState {
             include_speaker: self.ai_sub_include_speaker,
             track_index: self.active_subtitle_track,
             replace_layer: self.ai_sub_replace_layer,
+            models_dir,
+            whisper_model_path,
+            whisper_model_label,
         };
         self.ai_sub_busy = true;
+        self.ai_sub_last_error = None;
         self.ai_sub_status = format!(
-            "Transcribing '{name}' → Sub{} ({})…",
+            "Starting {} transcription for '{name}' → Sub{} ({})…",
+            self.settings.ai_config.captions_engine.short_label(),
             self.active_subtitle_track + 1,
             self.ai_sub_language
         );
@@ -931,6 +986,10 @@ impl LumaCutState {
         let req = AiSubtitleRequest {
             source_media_path: None,
             clip_display_name: self.project.title.clone(),
+            timeline_start_ms: 0,
+            source_trim_start_ms: 0,
+            source_trim_end_ms: duration_ms,
+            playback_speed: 1.0,
             timeline_duration_ms: duration_ms,
             script_text: self.ai_sub_script_input.clone(),
             language: self.ai_sub_language.clone(),
@@ -940,14 +999,32 @@ impl LumaCutState {
             include_speaker: self.ai_sub_include_speaker,
             track_index: self.active_subtitle_track,
             replace_layer: self.ai_sub_replace_layer,
+            models_dir: self.models_dir().to_string_lossy().to_string(),
+            whisper_model_path: None,
+            whisper_model_label: String::new(),
         };
         self.ai_sub_busy = true;
+        self.ai_sub_last_error = None;
         self.ai_sub_status = format!(
             "Generating timed AI captions on Sub{}…",
             self.active_subtitle_track + 1
         );
         self.status_banner = self.ai_sub_status.clone();
         run_ai_script_to_captions_async(req, self.settings.ai_config.clone(), ffmpeg.sender());
+    }
+
+    pub fn trigger_test_ai_provider(&mut self, provider: AiProviderKind, ffmpeg: &FfmpegService) {
+        if self.ai_key_test_busy {
+            return;
+        }
+        self.persist_settings();
+        self.ai_key_test_busy = true;
+        self.ai_key_test_status = Some((
+            provider.label().to_string(),
+            true,
+            "Testing connection…".to_string(),
+        ));
+        test_ai_provider_key_async(provider, self.settings.ai_config.clone(), ffmpeg.sender());
     }
 
     pub fn trigger_ai_translate_captions(&mut self, to_new_layer: bool, ffmpeg: &FfmpegService) {
@@ -983,6 +1060,7 @@ impl LumaCutState {
             source_track
         };
         self.ai_sub_busy = true;
+        self.ai_sub_last_error = None;
         self.ai_sub_status = format!(
             "Translating {} cues to {} on Sub{}…",
             source_cues.len(),
@@ -1209,6 +1287,10 @@ impl LumaCutState {
                         }),
                     });
                 }
+                BackgroundEvent::AiSubtitlesProgress { status } => {
+                    self.ai_sub_status = status.clone();
+                    self.status_banner = status;
+                }
                 BackgroundEvent::AiSubtitlesReady {
                     cues,
                     track_index,
@@ -1217,6 +1299,7 @@ impl LumaCutState {
                     engine_badge,
                 } => {
                     self.ai_sub_busy = false;
+                    self.ai_sub_last_error = None;
                     self.push_undo_snapshot();
                     let seq = self.project.active_seq_mut();
                     if seq.subtitle_track_count <= track_index {
@@ -1233,8 +1316,18 @@ impl LumaCutState {
                 }
                 BackgroundEvent::AiSubtitlesFailed { error } => {
                     self.ai_sub_busy = false;
-                    self.ai_sub_status = format!("Error: {error}");
+                    self.ai_sub_last_error = Some(error.clone());
+                    self.ai_sub_status = format!("Failed: {error}");
                     self.status_banner = format!("AI Subtitles: {error}");
+                }
+                BackgroundEvent::AiKeyTestResult {
+                    provider,
+                    ok,
+                    message,
+                } => {
+                    self.ai_key_test_busy = false;
+                    self.status_banner = format!("{provider}: {message}");
+                    self.ai_key_test_status = Some((provider, ok, message));
                 }
                 BackgroundEvent::RenderJobProgress {
                     job_id,

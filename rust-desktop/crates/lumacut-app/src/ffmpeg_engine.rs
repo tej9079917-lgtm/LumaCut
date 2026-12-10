@@ -95,6 +95,9 @@ pub enum BackgroundEvent {
         model_id: String,
         error: String,
     },
+    AiSubtitlesProgress {
+        status: String,
+    },
     AiSubtitlesReady {
         cues: Vec<SubtitleCue>,
         track_index: usize,
@@ -104,6 +107,11 @@ pub enum BackgroundEvent {
     },
     AiSubtitlesFailed {
         error: String,
+    },
+    AiKeyTestResult {
+        provider: String,
+        ok: bool,
+        message: String,
     },
 }
 

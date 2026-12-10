@@ -188,6 +188,25 @@ impl OfflineModelManager {
             .count()
     }
 
+    pub fn resolve_downloaded_whisper_model(&self, preferred_id: &str) -> Option<(String, PathBuf)> {
+        if let Some(OfflineModelStatus::Downloaded { path, .. }) = self.statuses.get(preferred_id) {
+            if path.exists() {
+                return Some((preferred_id.to_string(), path.clone()));
+            }
+        }
+        for spec in OFFLINE_MODEL_CATALOG {
+            if spec.category != OfflineModelCategory::SpeechWhisper {
+                continue;
+            }
+            if let Some(OfflineModelStatus::Downloaded { path, .. }) = self.statuses.get(spec.id) {
+                if path.exists() {
+                    return Some((spec.id.to_string(), path.clone()));
+                }
+            }
+        }
+        None
+    }
+
     pub fn status(&self, model_id: &str) -> OfflineModelStatus {
         self.statuses
             .get(model_id)
@@ -364,6 +383,55 @@ impl OfflineModelManager {
                 .insert(model_id, OfflineModelStatus::Failed(error));
         }
     }
+}
+
+/// Locates a local `whisper-cli.exe` / `whisper-cli` binary for offline GGML speech transcription.
+/// Checks: (1) alongside the LumaCut executable, (2) inside `models_dir` and `models_dir/bin`, (3) system `PATH`.
+pub fn detect_whisper_cli_binary(models_dir: &Path) -> Option<PathBuf> {
+    let candidates: &[&str] = if cfg!(windows) {
+        &["whisper-cli.exe", "whisper.exe", "main.exe"]
+    } else {
+        &["whisper-cli", "whisper"]
+    };
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            for name in candidates {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+            for name in candidates {
+                let p = dir.join("whisper").join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    for sub in [models_dir.to_path_buf(), models_dir.join("bin")] {
+        for name in candidates {
+            let p = sub.join(name);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            for name in candidates {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+
+    None
 }
 
 pub fn format_bytes_human(bytes: u64) -> String {
