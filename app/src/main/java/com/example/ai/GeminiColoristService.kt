@@ -544,21 +544,8 @@ object GeminiColoristService {
                 }
             )
 
-            val json = JSONObject(AiProviderClient.extractJsonObject(rawJson))
-            val arr = json.optJSONArray("segments")
-            val rawSegments = mutableListOf<RawCaptionSegment>()
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val text = obj.optString("text", "").trim()
-                    if (text.isEmpty()) continue
-                    rawSegments += RawCaptionSegment(
-                        startMs = obj.optLong("startMs", 0L),
-                        endMs = obj.optLong("endMs", 0L),
-                        text = text
-                    )
-                }
-            }
+            val parsed = TranscriptionPayloadParsers.parseGeminiSegmentsJson(rawJson)
+            val rawSegments = parsed.segments
             if (rawSegments.isEmpty()) {
                 return Result.failure(
                     IllegalStateException("No clear speech detected in this clip. Try a clip with dialogue or use Live Mic Dictation.")

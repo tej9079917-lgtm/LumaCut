@@ -49,6 +49,32 @@ object MultiProviderTranscriptionEngine {
         val store = SecureCredentialStore.getInstance(context)
         val state = store.aiState.value
         val provider = state.effectiveProviderFor(AiFeatureSlot.CAPTIONS)
+        return transcribeWithProvider(
+            context = context,
+            provider = provider,
+            payload = payload,
+            clipStartOnTimelineMs = clipStartOnTimelineMs,
+            languageHint = languageHint,
+            outputMode = outputMode,
+            targetOutputLanguage = targetOutputLanguage
+        )
+    }
+
+    /**
+     * Runs transcription directly against [provider] without mutating the user's saved default.
+     * Used by both [transcribe] and the in-app Live Transcription Diagnostic Probe.
+     */
+    suspend fun transcribeWithProvider(
+        context: Context,
+        provider: AiCaptionProvider,
+        payload: ExtractedAudioPayload,
+        clipStartOnTimelineMs: Long,
+        languageHint: String,
+        outputMode: CaptionOutputMode = CaptionOutputMode.ORIGINAL_SCRIPT,
+        targetOutputLanguage: String = "English"
+    ): Result<List<CaptionClip>> {
+        val store = SecureCredentialStore.getInstance(context)
+        val state = store.aiState.value
 
         val baseResult = when (provider) {
             AiCaptionProvider.FIREBASE_BUILTIN -> GeminiColoristService.transcribeAudioTrack(
@@ -379,22 +405,8 @@ object MultiProviderTranscriptionEngine {
                 if (textPayload.isEmpty()) {
                     return Result.failure(IllegalStateException("Personal Gemini ($modelId) returned an empty response."))
                 }
-                val cleanJson = AiProviderClient.extractJsonObject(textPayload)
-                val parsed = JSONObject(cleanJson)
-                val arr = parsed.optJSONArray("segments")
-                val segments = mutableListOf<RawCaptionSegment>()
-                if (arr != null) {
-                    for (i in 0 until arr.length()) {
-                        val obj = arr.optJSONObject(i) ?: continue
-                        val line = obj.optString("text", "").trim()
-                        if (line.isEmpty()) continue
-                        segments += RawCaptionSegment(
-                            startMs = obj.optLong("startMs", 0L),
-                            endMs = obj.optLong("endMs", 0L),
-                            text = line
-                        )
-                    }
-                }
+                val parsed = TranscriptionPayloadParsers.parseGeminiSegmentsJson(textPayload)
+                val segments = parsed.segments
                 if (segments.isEmpty()) {
                     return Result.failure(IllegalStateException("No speech detected in audio clip."))
                 }
@@ -467,34 +479,11 @@ object MultiProviderTranscriptionEngine {
                         IllegalStateException("$providerLabel ($cleanModel) HTTP ${resp.code}: ${detail.ifBlank { "check key & model" }}")
                     )
                 }
-                val root = JSONObject(bodyStr)
-                val segArr = root.optJSONArray("segments")
-                val rawSegments = mutableListOf<RawCaptionSegment>()
-                if (segArr != null && segArr.length() > 0) {
-                    for (i in 0 until segArr.length()) {
-                        val obj = segArr.optJSONObject(i) ?: continue
-                        val txt = obj.optString("text", "").trim()
-                        if (txt.isEmpty()) continue
-                        val startMs = (obj.optDouble("start", 0.0) * 1000.0).toLong()
-                        val endMs = (obj.optDouble("end", 0.0) * 1000.0).toLong()
-                        rawSegments += RawCaptionSegment(startMs, endMs, txt)
-                    }
-                } else {
-                    val fullText = root.optString("text", "").trim()
-                    if (fullText.isNotEmpty()) {
-                        // Split long transcript into clean timed chunks when model returns flat json
-                        val words = fullText.split(Regex("\\s+")).filter { it.isNotBlank() }
-                        val chunkSize = 6
-                        val chunks = words.chunked(chunkSize).map { it.joinToString(" ") }
-                        val durPerChunk = (payload.durationMs.coerceAtLeast(1500L) / chunks.size.coerceAtLeast(1)).coerceAtLeast(900L)
-                        chunks.forEachIndexed { idx, line ->
-                            val s = idx * durPerChunk
-                            val e = ((idx + 1) * durPerChunk).coerceAtMost(payload.durationMs.coerceAtLeast(s + 800L))
-                            rawSegments += RawCaptionSegment(s, e, line)
-                        }
-                    }
-                }
-
+                val parsed = TranscriptionPayloadParsers.parseWhisperTranscriptionJson(
+                    rawPayload = bodyStr,
+                    clipDurationMs = payload.durationMs
+                )
+                val rawSegments = parsed.segments
                 if (rawSegments.isEmpty()) {
                     return@withContext Result.failure(IllegalStateException("$providerLabel detected no speech in this clip."))
                 }

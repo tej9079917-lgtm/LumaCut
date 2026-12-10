@@ -31,4 +31,10 @@
     <string name="audio_mixer_master_badge">MASTER</string>
     <string name="audio_mixer_mute_all_clips_subtitle">Globally mutes imported video audio tracks while preserving background music</string>
     <string name="cd_mute_all_clips_master">Mute all imported video clips master toggle</string>
+    <string name="transcription_diag_lab_title">Gemini &amp; Whisper Diagnostic Lab</string>
+    <string name="transcription_diag_lab_subtitle">Validate English &amp; Indic WER/CER accuracy and subtitle sync</string>
+    <string name="transcription_diag_open_lab">Open Lab</string>
+    <string name="cd_transcription_diagnostic_lab">Gemini and Whisper transcription diagnostic lab</string>
+    <string name="cd_copy_diagnostic_report">Copy diagnostic report</string>
+    <string name="cd_close_diagnostic_lab">Close transcription diagnostic lab</string>
 </resources>

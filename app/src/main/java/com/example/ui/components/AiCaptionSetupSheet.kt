@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.filled.AccountCircle
 import com.example.ai.MultiProviderTranscriptionEngine
+import com.example.ai.diagnostics.DiagnosticSuiteReport
 import com.example.media.OfflineLanguagePackState
 import com.example.media.OfflinePackStatus
 import com.example.media.OfflineSpeechModelManager
@@ -125,6 +126,8 @@ fun AiCaptionSetupBottomSheet(
     var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) }
     var langSearch by remember { mutableStateOf("") }
     var speechDiagnostic by remember { mutableStateOf(SpeechDiagnosticReport(isChecking = true)) }
+    var transcriptionLabReport by remember { mutableStateOf<DiagnosticSuiteReport?>(null) }
+    var showTranscriptionLab by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         offlineManager.refreshInstalledModels()
@@ -316,6 +319,11 @@ fun AiCaptionSetupBottomSheet(
                         credentialStore = credentialStore,
                         containerBackground = false
                     )
+
+                    TranscriptionDiagnosticEntryCard(
+                        lastReport = transcriptionLabReport,
+                        onOpenLab = { showTranscriptionLab = true }
+                    )
                 }
             } else {
                 // Tab 2: Downloadable Offline All-Language Speech Models
@@ -404,6 +412,14 @@ fun AiCaptionSetupBottomSheet(
                 }
             }
         }
+    }
+
+    if (showTranscriptionLab) {
+        TranscriptionDiagnosticLabSheet(
+            initialReport = transcriptionLabReport,
+            onReportUpdated = { transcriptionLabReport = it },
+            onDismiss = { showTranscriptionLab = false }
+        )
     }
 }
 

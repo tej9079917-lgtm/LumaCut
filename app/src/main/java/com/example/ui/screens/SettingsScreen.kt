@@ -86,8 +86,11 @@ import com.example.model.FeatureHelpTopic
 import com.example.security.AiCaptionProvider
 import com.example.security.OnlineVoiceCloneProvider
 import com.example.security.SecureCredentialStore
+import com.example.ai.diagnostics.DiagnosticSuiteReport
 import com.example.ui.components.FeatureHelpButton
 import com.example.ui.components.SpeechServicesDiagnosticCard
+import com.example.ui.components.TranscriptionDiagnosticEntryCard
+import com.example.ui.components.TranscriptionDiagnosticLabSheet
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
@@ -134,6 +137,8 @@ fun SettingsScreen(
     }
 
     var diagnosticReport by remember { mutableStateOf(SpeechDiagnosticReport(isChecking = true)) }
+    var transcriptionLabReport by remember { mutableStateOf<DiagnosticSuiteReport?>(null) }
+    var showTranscriptionLab by remember { mutableStateOf(false) }
     var languageFilter by remember { mutableStateOf(LanguageFilter.ALL) }
 
     // Voice Clone & Neural TTS API key section state (ElevenLabs, OpenAI, Gemini TTS, Cartesia)
@@ -349,6 +354,14 @@ fun SettingsScreen(
                 SpeechServicesDiagnosticCard(
                     report = diagnosticReport,
                     onRunDiagnostic = { triggerDiagnosticAndRefresh() }
+                )
+            }
+
+            // 2b. Gemini & Whisper Transcription Accuracy & Sync Diagnostic Lab
+            item {
+                TranscriptionDiagnosticEntryCard(
+                    lastReport = transcriptionLabReport,
+                    onOpenLab = { showTranscriptionLab = true }
                 )
             }
 
@@ -704,6 +717,14 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showTranscriptionLab) {
+        TranscriptionDiagnosticLabSheet(
+            initialReport = transcriptionLabReport,
+            onReportUpdated = { transcriptionLabReport = it },
+            onDismiss = { showTranscriptionLab = false }
+        )
     }
 }
 
