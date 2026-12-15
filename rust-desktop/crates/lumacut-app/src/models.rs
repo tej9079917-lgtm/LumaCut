@@ -2446,12 +2446,22 @@ impl Default for AiCaptionsEngine {
 }
 
 impl AiCaptionsEngine {
+    #[allow(dead_code)]
     pub const ALL: [AiCaptionsEngine; 5] = [
         AiCaptionsEngine::Auto,
         AiCaptionsEngine::GeminiAudio,
         AiCaptionsEngine::OpenAiWhisper,
         AiCaptionsEngine::LocalWhisper,
         AiCaptionsEngine::FfmpegSpeechTiming,
+    ];
+
+    /// User-selectable speech-to-text engines shown in dropdowns (hides legacy
+    /// placeholder `FfmpegSpeechTiming` so subtitles always use real AI STT).
+    pub const USER_SELECTABLE: [AiCaptionsEngine; 4] = [
+        AiCaptionsEngine::Auto,
+        AiCaptionsEngine::GeminiAudio,
+        AiCaptionsEngine::OpenAiWhisper,
+        AiCaptionsEngine::LocalWhisper,
     ];
 
     pub fn label(self) -> &'static str {
@@ -2648,6 +2658,11 @@ impl AiProviderConfig {
 
         if self.deepseek_model.trim().is_empty() {
             self.deepseek_model = default_deepseek_model();
+        }
+
+        if self.captions_engine == AiCaptionsEngine::FfmpegSpeechTiming {
+            self.captions_engine = AiCaptionsEngine::Auto;
+            notes.push("Captions engine FFmpeg Speech Timing → Auto (AI STT)".to_string());
         }
 
         notes

@@ -828,14 +828,16 @@ pub fn remap_chunk_cues_to_timeline(
     }
 }
 
-/// Resolves which transcription engine runs when `AiCaptionsEngine::Auto` is selected.
+/// Resolves which real AI speech-to-text engine runs when `Auto` (or legacy
+/// `FfmpegSpeechTiming`) is selected. Never falls back to placeholder speech blocks:
+/// returns `AiCaptionsEngine::Auto` when no API key or Local Whisper model is ready.
 pub fn resolve_effective_captions_engine(
     ai_config: &AiProviderConfig,
     has_downloaded_whisper: bool,
     has_whisper_cli: bool,
 ) -> AiCaptionsEngine {
     match ai_config.captions_engine {
-        AiCaptionsEngine::Auto => {
+        AiCaptionsEngine::Auto | AiCaptionsEngine::FfmpegSpeechTiming => {
             if !ai_config.gemini_api_key.trim().is_empty() {
                 AiCaptionsEngine::GeminiAudio
             } else if !ai_config.openai_api_key.trim().is_empty() {
@@ -843,7 +845,7 @@ pub fn resolve_effective_captions_engine(
             } else if has_downloaded_whisper && has_whisper_cli {
                 AiCaptionsEngine::LocalWhisper
             } else {
-                AiCaptionsEngine::FfmpegSpeechTiming
+                AiCaptionsEngine::Auto
             }
         }
         explicit => explicit,
@@ -1365,133 +1367,9 @@ fn transcribe_with_local_whisper(
     ))
 }
 
-fn transcribe_with_ffmpeg_speech_timing(
-    req: &AiSubtitleRequest,
-    ffmpeg_bin: &str,
-    ffmpeg_available: bool,
-    src_path: &str,
-) -> (Vec<SubtitleCue>, String) {
-    let src_start = req.source_trim_start_ms;
-    let total_src_ms = req
-        .source_trim_end_ms
-        .saturating_sub(src_start)
-        .max(req.timeline_duration_ms)
-        .max(4_000);
-    let mut speech_spans: Vec<(u64, u64)> = Vec::new();
-
-    if ffmpeg_available {
-        let start_sec = format!("{:.3}", src_start as f64 / 1000.0);
-        let dur_sec = format!("{:.3}", total_src_ms as f64 / 1000.0);
-        if let Ok(out) = hidden_cmd(ffmpeg_bin)
-            .args([
-                "-hide_banner",
-                "-ss",
-                &start_sec,
-                "-t",
-                &dur_sec,
-                "-i",
-                src_path,
-                "-af",
-                "silencedetect=noise=-32dB:d=0.45",
-                "-f",
-                "null",
-                "-",
-            ])
-            .output()
-        {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let mut silences: Vec<(u64, u64)> = Vec::new();
-            let mut cur_start: Option<u64> = None;
-            for line in stderr.lines() {
-                if let Some(p) = line.find("silence_start:") {
-                    if let Ok(s) = line[p + 14..]
-                        .trim()
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .parse::<f64>()
-                    {
-                        cur_start = Some((s * 1000.0).round() as u64);
-                    }
-                } else if let Some(p) = line.find("silence_end:") {
-                    if let Ok(e) = line[p + 12..]
-                        .trim()
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .parse::<f64>()
-                    {
-                        let end_ms = (e * 1000.0).round() as u64;
-                        let start_ms = cur_start.take().unwrap_or(end_ms.saturating_sub(500));
-                        silences.push((start_ms, end_ms));
-                    }
-                }
-            }
-            let mut cursor = 0u64;
-            for (s0, s1) in silences {
-                if s0 > cursor + 400 {
-                    speech_spans.push((cursor, s0));
-                }
-                cursor = s1.max(cursor);
-            }
-            if total_src_ms > cursor + 400 {
-                speech_spans.push((cursor, total_src_ms));
-            }
-        }
-    }
-
-    if speech_spans.is_empty() {
-        let step = 3_200u64;
-        let mut t = 0u64;
-        while t < total_src_ms && speech_spans.len() < 80 {
-            speech_spans.push((t, (t + step).min(total_src_ms)));
-            t += step;
-        }
-    }
-
-    let mut cues = Vec::new();
-    for (idx, (s, e)) in speech_spans.into_iter().take(120).enumerate() {
-        let mut cur = s;
-        let mut sub_part = 0usize;
-        while cur < e && cues.len() < 160 {
-            let end = (cur + 3_500).min(e);
-            let label = if sub_part == 0 {
-                format!("Speech block {} (edit caption)", idx + 1)
-            } else {
-                format!("Speech block {}.{} (edit caption)", idx + 1, sub_part + 1)
-            };
-            cues.push(SubtitleCue {
-                id: new_id(),
-                start_ms: cur,
-                end_ms: end.max(cur + 600),
-                text: label,
-                track_index: req.track_index,
-                speaker: if req.include_speaker {
-                    "Speaker 1".to_string()
-                } else {
-                    String::new()
-                },
-                language: req.language.clone(),
-                font_size_px: 28.0,
-                color_hex: "#FFFFFF".to_string(),
-                background_plate: true,
-                pos_y_norm: 0.86,
-                outline_enabled: true,
-                plate_opacity: 0.65,
-                word_pop: false,
-            });
-            cur = end;
-            sub_part += 1;
-        }
-    }
-    remap_chunk_cues_to_timeline(&mut cues, 0, req.timeline_start_ms, req.playback_speed);
-    let final_cues = finalize_parsed_cues(cues, req);
-    (final_cues, "FFmpeg Speech Timing".to_string())
-}
-
-/// Auto-transcribes the target clip across its full trimmed duration using the user's selected
-/// Captions Engine (`Auto`, `GeminiAudio`, `OpenAiWhisper`, `LocalWhisper`, or `FfmpegSpeechTiming`).
-/// Never silently substitutes placeholder speech blocks when an explicit AI engine fails.
+/// Auto-transcribes the target clip across its full trimmed duration using a real AI
+/// speech-to-text engine (`GeminiAudio`, `OpenAiWhisper`, or `LocalWhisper`).
+/// Never emits placeholder "Speech block" text.
 pub fn run_ai_transcribe_clip_async(
     req: AiSubtitleRequest,
     ai_config: AiProviderConfig,
@@ -1517,7 +1395,18 @@ pub fn run_ai_transcribe_clip_async(
         let engine =
             resolve_effective_captions_engine(&ai_config, has_whisper_model, has_whisper_cli);
 
-        if !ffmpeg_available && engine != AiCaptionsEngine::FfmpegSpeechTiming {
+        if matches!(
+            engine,
+            AiCaptionsEngine::Auto | AiCaptionsEngine::FfmpegSpeechTiming
+        ) {
+            let _ = tx.send(BackgroundEvent::AiSubtitlesFailed {
+                error: "No speech-to-text engine configured yet. Add a Google Gemini or OpenAI API key in Settings → API Keys, or download a Local Whisper model in Offline Models for word-for-word subtitles."
+                    .to_string(),
+            });
+            return;
+        }
+
+        if !ffmpeg_available {
             let _ = tx.send(BackgroundEvent::AiSubtitlesFailed {
                 error: "FFmpeg binary was not found — FFmpeg is required to extract audio for transcription."
                     .to_string(),
@@ -1535,34 +1424,19 @@ pub fn run_ai_transcribe_clip_async(
             AiCaptionsEngine::LocalWhisper => {
                 transcribe_with_local_whisper(&req, &ffmpeg_bin, &src_path, &tx)
             }
-            AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => {
-                let (cues, badge) = transcribe_with_ffmpeg_speech_timing(
-                    &req,
-                    &ffmpeg_bin,
-                    ffmpeg_available,
-                    &src_path,
-                );
-                Ok((cues, badge))
-            }
+            AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => Err(
+                "No speech-to-text engine configured yet. Add a Google Gemini or OpenAI API key in Settings → API Keys, or download a Local Whisper model in Offline Models."
+                    .to_string(),
+            ),
         };
 
         match result {
             Ok((cues, badge)) => {
                 let count = cues.len();
-                let summary = if engine == AiCaptionsEngine::FfmpegSpeechTiming
-                    || (ai_config.captions_engine == AiCaptionsEngine::Auto
-                        && badge == "FFmpeg Speech Timing")
-                {
-                    format!(
-                        "Detected {count} speech-timed blocks on Sub{} (select Gemini Audio, OpenAI Whisper, or Local Whisper for word-for-word transcription).",
-                        req.track_index + 1
-                    )
-                } else {
-                    format!(
-                        "{badge} transcribed {count} synced captions on Sub{}",
-                        req.track_index + 1
-                    )
-                };
+                let summary = format!(
+                    "{badge} transcribed {count} synced captions on Sub{}",
+                    req.track_index + 1
+                );
                 let _ = tx.send(BackgroundEvent::AiSubtitlesReady {
                     cues,
                     track_index: req.track_index,
@@ -1995,8 +1869,15 @@ mod tests {
         let mut cfg = AiProviderConfig::default();
         assert_eq!(
             resolve_effective_captions_engine(&cfg, false, false),
-            AiCaptionsEngine::FfmpegSpeechTiming
+            AiCaptionsEngine::Auto
         );
+        // Legacy saved FfmpegSpeechTiming also auto-routes instead of emitting speech blocks
+        cfg.captions_engine = AiCaptionsEngine::FfmpegSpeechTiming;
+        assert_eq!(
+            resolve_effective_captions_engine(&cfg, true, true),
+            AiCaptionsEngine::LocalWhisper
+        );
+        cfg.captions_engine = AiCaptionsEngine::Auto;
         assert_eq!(
             resolve_effective_captions_engine(&cfg, true, true),
             AiCaptionsEngine::LocalWhisper

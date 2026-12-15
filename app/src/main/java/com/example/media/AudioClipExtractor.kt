@@ -22,6 +22,13 @@ data class ExtractedAudioPayload(
     val fileExtension: String = "m4a"
 )
 
+data class AudioChunkSlice(
+    val payload: ExtractedAudioPayload,
+    val chunkOffsetMs: Long,
+    val index: Int,
+    val totalChunks: Int
+)
+
 data class PcmSpeechSegment(
     val startMs: Long,
     val endMs: Long,
@@ -33,12 +40,71 @@ data class PcmSpeechSegment(
  * - Enforces strictly monotonic presentation timestamps during M4A muxing.
  * - Falls back automatically to MediaCodec 16kHz Mono WAV decoding if the track uses Opus/Vorbis/AMR/PCM
  *   or if MediaMuxer rejects the container codec.
+ * - Supports 75-second chunked extraction for multi-minute clips so Cloud Gemini / Whisper never time out
+ *   or truncate structured JSON responses.
  * - Provides 16kHz Mono PCM Voice-Activity Segmentation for offline on-device video transcription.
  */
 object AudioClipExtractor {
 
     private const val MAX_INLINE_BYTES = 17 * 1024 * 1024 // Stay safely below 20MB Gemini/Whisper inline limit
     private const val TARGET_PCM_SAMPLE_RATE = 16_000
+    const val DEFAULT_CLOUD_CHUNK_MS = 75_000L
+
+    /**
+     * Extracts audio in sequential chunks of at most [maxChunkDurationMs] (default 75s) so long
+     * videos (e.g., 3-15 minutes) stay fast, under inline payload limits, and safe from LLM token truncation.
+     */
+    suspend fun extractChunkedForTranscription(
+        context: Context,
+        uriString: String,
+        trimStartMs: Long,
+        trimEndMs: Long,
+        maxChunkDurationMs: Long = DEFAULT_CLOUD_CHUNK_MS,
+        onChunkExtracting: (index: Int, total: Int) -> Unit = { _, _ -> }
+    ): Result<List<AudioChunkSlice>> = withContext(Dispatchers.IO) {
+        val safeStart = trimStartMs.coerceAtLeast(0L)
+        val safeEnd = trimEndMs.coerceAtLeast(safeStart + 500L)
+        val totalDuration = safeEnd - safeStart
+        val chunkSpan = maxChunkDurationMs.coerceIn(20_000L, 120_000L)
+
+        if (totalDuration <= chunkSpan + 5_000L) {
+            onChunkExtracting(1, 1)
+            val single = extractForTranscription(context, uriString, safeStart, safeEnd)
+            return@withContext single.map { payload ->
+                listOf(AudioChunkSlice(payload = payload, chunkOffsetMs = 0L, index = 0, totalChunks = 1))
+            }
+        }
+
+        val totalChunks = ((totalDuration + chunkSpan - 1L) / chunkSpan).toInt().coerceAtLeast(1)
+        val slices = mutableListOf<AudioChunkSlice>()
+        var lastError: Throwable? = null
+
+        for (i in 0 until totalChunks) {
+            onChunkExtracting(i + 1, totalChunks)
+            val offset = i * chunkSpan
+            val sliceStart = safeStart + offset
+            val sliceEnd = (sliceStart + chunkSpan).coerceAtMost(safeEnd)
+            if (sliceEnd - sliceStart < 350L) break
+
+            val extracted = extractForTranscription(context, uriString, sliceStart, sliceEnd)
+            extracted.onSuccess { payload ->
+                slices += AudioChunkSlice(
+                    payload = payload,
+                    chunkOffsetMs = offset,
+                    index = i,
+                    totalChunks = totalChunks
+                )
+            }.onFailure { err ->
+                lastError = err
+            }
+        }
+
+        if (slices.isEmpty()) {
+            Result.failure(lastError ?: IllegalStateException("Could not extract audio chunks from this clip."))
+        } else {
+            Result.success(slices)
+        }
+    }
 
     suspend fun extractForTranscription(
         context: Context,

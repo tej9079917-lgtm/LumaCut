@@ -9,8 +9,11 @@ import com.example.ai.diagnostics.LiveTranscriptionProbeRunner
 import com.example.ai.diagnostics.TranscriptionAccuracyEvaluator
 import com.example.ai.diagnostics.TranscriptionDiagnosticSuite
 import com.example.ai.diagnostics.TranscriptionSyncEvaluator
+import com.example.history.ClearAllCaptionsCommand
+import com.example.history.EditorDocumentState
 import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
+import com.example.model.TimelineDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -239,5 +242,98 @@ class TranscriptionDiagnosticSuiteTest {
         assertTrue(plainReport.contains("Whisper Summary:"))
         assertTrue(plainReport.contains("Telugu"))
         assertTrue(plainReport.contains("Hindi"))
+    }
+
+    @Test
+    fun `parses Gemini top-level JSON arrays and salvages truncated partial responses`() {
+        val topLevelArray = """
+            [
+              {"startMs": 150, "endMs": 1900, "text": "First spoken line"},
+              {"startMs": 2050, "endMs": 4100, "text": "Second spoken line"}
+            ]
+        """.trimIndent()
+        val parsedArray = TranscriptionPayloadParsers.parseGeminiSegmentsJson(topLevelArray)
+        assertEquals(2, parsedArray.segments.size)
+        assertEquals(150L, parsedArray.segments[0].startMs)
+        assertEquals("First spoken line", parsedArray.segments[0].text)
+        assertEquals(4100L, parsedArray.segments[1].endMs)
+
+        // Simulate a long clip response cut off mid-JSON due to output token budget
+        val truncatedJson = """
+            {"detectedLanguage":"English","segments":[
+              {"startMs": 0, "endMs": 2400, "text": "Opening line from chunk one"},
+              {"startMs": 2500, "endMs": 5100, "text": "Second intact line"},
+              {"startMs": 5200, "endMs": 7800, "text": "Cut off mid-sent
+        """.trimIndent()
+        val salvaged = TranscriptionPayloadParsers.parseGeminiSegmentsJson(truncatedJson)
+        assertEquals(2, salvaged.segments.size)
+        assertEquals("Opening line from chunk one", salvaged.segments[0].text)
+        assertEquals("Second intact line", salvaged.segments[1].text)
+        assertEquals(5100L, salvaged.segments[1].endMs)
+    }
+
+    @Test
+    fun `stitches multi-chunk transcription offsets cleanly across a 3-minute timeline`() {
+        val timelineClipStartMs = 4_000L
+        val chunk1OffsetMs = 0L
+        val chunk2OffsetMs = 75_000L
+
+        val chunk1 = CaptionSegmentNormalizer.normalize(
+            rawSegments = listOf(
+                RawCaptionSegment(500L, 3_000L, "Chunk one opener"),
+                RawCaptionSegment(70_000L, 74_500L, "Chunk one closer")
+            ),
+            timelineOffsetMs = timelineClipStartMs + chunk1OffsetMs,
+            clipDurationMs = 75_000L
+        )
+        val chunk2 = CaptionSegmentNormalizer.normalize(
+            rawSegments = listOf(
+                RawCaptionSegment(400L, 3_200L, "Chunk two opener"),
+                RawCaptionSegment(60_000L, 64_000L, "Chunk two closer")
+            ),
+            timelineOffsetMs = timelineClipStartMs + chunk2OffsetMs,
+            clipDurationMs = 75_000L
+        )
+
+        val stitched = (chunk1 + chunk2).sortedBy { it.startTimeMs }
+        assertEquals(4, stitched.size)
+        assertEquals(4_500L, stitched[0].startTimeMs)
+        assertEquals(78_500L, stitched[1].endTimeMs)
+        assertEquals(79_400L, stitched[2].startTimeMs)
+        assertEquals(143_000L, stitched[3].endTimeMs)
+
+        val sync = TranscriptionSyncEvaluator.evaluateSync(
+            captions = stitched,
+            expectedAnchors = listOf(
+                RawCaptionSegment(500L, 3_000L, "Chunk one opener"),
+                RawCaptionSegment(70_000L, 74_500L, "Chunk one closer"),
+                RawCaptionSegment(75_400L, 78_200L, "Chunk two opener"),
+                RawCaptionSegment(135_000L, 139_000L, "Chunk two closer")
+            ),
+            timelineOffsetMs = timelineClipStartMs,
+            clipDurationMs = 150_000L,
+            maxAllowedDriftMs = 150L
+        )
+        assertTrue("Stitched multi-chunk captions must pass sync checks: ${sync.syncDiagnosticNote}", sync.passed)
+        assertEquals(0, sync.overlapCount)
+        assertEquals(0, sync.outOfOrderCount)
+    }
+
+    @Test
+    fun `ClearAllCaptionsCommand deletes all captions atomically and restores exact state on Undo`() {
+        val originalCaptions = listOf(
+            CaptionClip(id = "cap_1", text = "First subtitle", startTimeMs = 0L, endTimeMs = 2_000L),
+            CaptionClip(id = "cap_2", text = "Second subtitle", startTimeMs = 2_200L, endTimeMs = 4_500L),
+            CaptionClip(id = "cap_3", text = "Third subtitle", startTimeMs = 4_700L, endTimeMs = 7_000L)
+        )
+        val initial = EditorDocumentState(timeline = TimelineDocument(captions = originalCaptions))
+        val command = ClearAllCaptionsCommand(originalCaptions)
+
+        val afterClear = command.execute(initial)
+        assertTrue("All captions should be deleted in one click", afterClear.timeline.captions.isEmpty())
+
+        val afterUndo = command.undo(afterClear)
+        assertEquals(3, afterUndo.timeline.captions.size)
+        assertEquals(originalCaptions, afterUndo.timeline.captions)
     }
 }

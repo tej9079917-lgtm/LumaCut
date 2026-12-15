@@ -2030,6 +2030,19 @@ impl LumaCutState {
         }
     }
 
+    /// Removes all subtitle cues across the active sequence in one click with full Undo support.
+    pub fn clear_all_subtitles(&mut self) {
+        let count = self.project.active_seq().subtitle_cues.len();
+        if count == 0 {
+            self.status_banner = "No captions to delete".to_string();
+            return;
+        }
+        self.push_undo_snapshot();
+        self.project.active_seq_mut().subtitle_cues.clear();
+        self.ai_sub_status = format!("Deleted {count} captions (Ctrl+Z to undo)");
+        self.status_banner = format!("Deleted {count} captions (Ctrl+Z to undo)");
+    }
+
     pub fn save_current_grade_as_still(&mut self) {
         let Some(clip) = self
             .selected_video_clip()

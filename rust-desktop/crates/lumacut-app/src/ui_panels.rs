@@ -1086,7 +1086,7 @@ fn render_ai_subtitles_tab(
             }
         }
         AiCaptionsEngine::FfmpegSpeechTiming | AiCaptionsEngine::Auto => {
-            ("FFmpeg Speech Timing", TRACK_TITLE_AMBER)
+            ("⚠ Add Gemini/OpenAI Key or Whisper", ERROR_CRIMSON)
         }
     };
 
@@ -1109,7 +1109,7 @@ fn render_ai_subtitles_tab(
                     .selected_text(state.settings.ai_config.captions_engine.label())
                     .width((ui.available_width() - 8.0).max(130.0))
                     .show_ui(ui, |ui| {
-                        for eng in AiCaptionsEngine::ALL {
+                        for eng in AiCaptionsEngine::USER_SELECTABLE {
                             ui.selectable_value(
                                 &mut state.settings.ai_config.captions_engine,
                                 eng,
@@ -1421,6 +1421,26 @@ fn render_ai_subtitles_tab(
                     .clicked()
                 {
                     state.trigger_ai_auto_transcribe(ffmpeg);
+                }
+                let sub_count = state.project.active_seq().subtitle_cues.len();
+                if sub_count > 0 {
+                    ui.add_space(5.0);
+                    let clear_btn = egui::Button::new(
+                        RichText::new(format!("🗑 Delete All Captions ({sub_count})"))
+                            .strong()
+                            .size(10.5)
+                            .color(ERROR_CRIMSON),
+                    )
+                    .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 28))
+                    .stroke(Stroke::new(1.0, ERROR_CRIMSON.gamma_multiply(0.55)))
+                    .min_size(Vec2::new(ui.available_width(), 24.0));
+                    if ui
+                        .add(clear_btn)
+                        .on_hover_text("Delete all subtitles on the timeline in one click (Ctrl+Z to undo)")
+                        .clicked()
+                    {
+                        state.clear_all_subtitles();
+                    }
                 }
             });
 
@@ -1969,7 +1989,7 @@ pub fn render_settings_modal(
                                     .selected_text(state.settings.ai_config.captions_engine.label())
                                     .width(235.0)
                                     .show_ui(ui, |ui| {
-                                        for eng in AiCaptionsEngine::ALL {
+                                        for eng in AiCaptionsEngine::USER_SELECTABLE {
                                             ui.selectable_value(
                                                 &mut state.settings.ai_config.captions_engine,
                                                 eng,

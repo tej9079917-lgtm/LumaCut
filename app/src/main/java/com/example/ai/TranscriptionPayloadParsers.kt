@@ -29,13 +29,16 @@ object TranscriptionPayloadParsers {
 
     /**
      * Parses a Gemini structured transcription JSON payload:
-     * `{"detectedLanguage":"Telugu","segments":[{"startMs":0,"endMs":1800,"text":"..."}]}`
-     * Also tolerates markdown fences and legacy `start_ms`/`end_ms` or seconds `start`/`end` keys.
+     * - Object schema: `{"detectedLanguage":"Telugu","segments":[{"startMs":0,"endMs":1800,"text":"..."}]}`
+     * - Top-level array schema: `[{"startMs":0,"endMs":1800,"text":"..."}]`
+     * Also tolerates markdown fences, `start_ms`/`end_ms` or seconds `start`/`end` keys,
+     * and salvages complete segments if a long response is truncated before closing brackets.
      */
     fun parseGeminiSegmentsJson(rawPayload: String): GeminiParsedPayload {
         val trimmed = rawPayload.trim()
         val hadFences = trimmed.contains("```")
-        val cleanJson = AiProviderClient.extractJsonObject(trimmed)
+        val stripped = CaptionSegmentNormalizer.stripJsonMarkdownFences(trimmed)
+        val cleanJson = extractJsonContainer(stripped)
         if (cleanJson.isBlank()) {
             return GeminiParsedPayload(
                 detectedLanguage = null,
@@ -47,38 +50,121 @@ object TranscriptionPayloadParsers {
         var detectedLanguage: String? = null
         val segments = mutableListOf<RawCaptionSegment>()
 
-        val reader = JsonReader.of(Buffer().writeUtf8(cleanJson))
-        reader.isLenient = true
-        if (reader.peek() != JsonReader.Token.BEGIN_OBJECT) {
-            return GeminiParsedPayload(null, emptyList(), hadFences)
-        }
-        reader.beginObject()
-        while (reader.hasNext()) {
-            when (reader.nextName()) {
-                "detectedLanguage", "language" -> {
-                    detectedLanguage = reader.nextStringOrNull()?.trim()?.ifEmpty { null }
-                }
-                "segments" -> {
-                    if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
-                        reader.beginArray()
-                        while (reader.hasNext()) {
-                            parseGeminiSegmentObject(reader)?.let { segments += it }
+        val parsedCleanly = runCatching {
+            val reader = JsonReader.of(Buffer().writeUtf8(cleanJson))
+            reader.isLenient = true
+            when (reader.peek()) {
+                JsonReader.Token.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "detectedLanguage", "language" -> {
+                                detectedLanguage = reader.nextStringOrNull()?.trim()?.ifEmpty { null }
+                            }
+                            "segments", "cues", "captions", "subtitles" -> {
+                                if (reader.peek() == JsonReader.Token.BEGIN_ARRAY) {
+                                    reader.beginArray()
+                                    while (reader.hasNext()) {
+                                        parseGeminiSegmentObject(reader)?.let { segments += it }
+                                    }
+                                    reader.endArray()
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            else -> reader.skipValue()
                         }
-                        reader.endArray()
-                    } else {
-                        reader.skipValue()
                     }
+                    reader.endObject()
                 }
-                else -> reader.skipValue()
+                JsonReader.Token.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        parseGeminiSegmentObject(reader)?.let { segments += it }
+                    }
+                    reader.endArray()
+                }
+                else -> Unit
             }
         }
-        reader.endObject()
+
+        if (parsedCleanly.isFailure && segments.isEmpty()) {
+            segments += salvageSegmentsFromTruncatedJson(cleanJson)
+        }
 
         return GeminiParsedPayload(
             detectedLanguage = detectedLanguage,
             segments = segments,
             hadMarkdownFences = hadFences
         )
+    }
+
+    private fun extractJsonContainer(raw: String): String {
+        val trimmed = raw.trim()
+        val firstObj = trimmed.indexOf('{')
+        val firstArr = trimmed.indexOf('[')
+        val start = when {
+            firstObj >= 0 && firstArr >= 0 -> minOf(firstObj, firstArr)
+            firstObj >= 0 -> firstObj
+            firstArr >= 0 -> firstArr
+            else -> return ""
+        }
+        val isArray = trimmed[start] == '['
+        val end = if (isArray) trimmed.lastIndexOf(']') else trimmed.lastIndexOf('}')
+        return if (end > start) trimmed.substring(start, end + 1) else trimmed.substring(start)
+    }
+
+    /**
+     * Recovers complete segment objects from a truncated Gemini JSON stream (e.g., if maxOutputTokens
+     * stopped mid-object) by reading individual balanced `{ ... }` objects via Moshi JsonReader.
+     */
+    private fun salvageSegmentsFromTruncatedJson(raw: String): List<RawCaptionSegment> {
+        val recovered = mutableListOf<RawCaptionSegment>()
+        var i = 0
+        val len = raw.length
+        while (i < len) {
+            val open = raw.indexOf('{', i)
+            if (open < 0) break
+            var depth = 0
+            var inString = false
+            var escape = false
+            var close = -1
+            for (j in open until len) {
+                val ch = raw[j]
+                if (inString) {
+                    if (escape) {
+                        escape = false
+                    } else if (ch == '\\') {
+                        escape = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> depth++
+                        '}' -> {
+                            depth--
+                            if (depth == 0) {
+                                close = j
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+            if (close <= open) break
+            val slice = raw.substring(open, close + 1)
+            if (slice.contains("\"text\"")) {
+                runCatching {
+                    val r = JsonReader.of(Buffer().writeUtf8(slice))
+                    r.isLenient = true
+                    parseGeminiSegmentObject(r)
+                }.getOrNull()?.let { recovered += it }
+            }
+            i = close + 1
+        }
+        return recovered
     }
 
     /**

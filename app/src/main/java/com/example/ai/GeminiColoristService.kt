@@ -187,7 +187,13 @@ object GeminiColoristService {
             Log.w(TAG, "Primary ${AiModelCatalog.FIREBASE_PRIMARY_MODEL} timed out; failing over to ${AiModelCatalog.FIREBASE_FALLBACK_MODEL}")
             null
         } catch (e: Exception) {
-            Log.w(TAG, "Primary ${AiModelCatalog.FIREBASE_PRIMARY_MODEL} failed (${e.localizedMessage}); failing over to ${AiModelCatalog.FIREBASE_FALLBACK_MODEL}")
+            val msg = e.localizedMessage.orEmpty().lowercase()
+            val isNonTransient = msg.contains("app check") ||
+                Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)
+            if (isNonTransient) {
+                throw e
+            }
+            Log.w(TAG, "Primary ${AiModelCatalog.FIREBASE_PRIMARY_MODEL} hit transient error (${e.localizedMessage}); failing over to ${AiModelCatalog.FIREBASE_FALLBACK_MODEL}")
             null
         }
 

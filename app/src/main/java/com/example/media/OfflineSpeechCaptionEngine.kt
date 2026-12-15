@@ -49,10 +49,16 @@ class OfflineSpeechCaptionEngine(private val context: Context) {
             onErrorCallback = onError
             onStateChangedCallback = onListeningChanged
 
+            val resolvedLocaleTag = if (languageTag.isBlank() || languageTag.equals("Auto", ignoreCase = true)) {
+                Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+            } else {
+                languageTag
+            }
+
             isListening = true
             phraseStartPlayheadMs = getPlayheadMs()
             onListeningChanged(true)
-            launchRecognitionCycle(languageTag)
+            launchRecognitionCycle(resolvedLocaleTag)
         }
     }
 

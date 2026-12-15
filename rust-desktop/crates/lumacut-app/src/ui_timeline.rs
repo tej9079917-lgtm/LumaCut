@@ -193,6 +193,25 @@ fn render_timeline_toolbar(
             state.add_audio_track_layer();
         }
 
+        let sub_count = state.project.active_seq().subtitle_cues.len();
+        if sub_count > 0 {
+            let clear_subs_btn = egui::Button::new(
+                RichText::new(format!("🗑 Clear Subs ({sub_count})"))
+                    .strong()
+                    .size(10.0)
+                    .color(ERROR_CRIMSON),
+            )
+            .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 26))
+            .stroke(Stroke::new(1.0, ERROR_CRIMSON.gamma_multiply(0.55)));
+            if ui
+                .add(clear_subs_btn)
+                .on_hover_text("Delete all captions on timeline in one click (Ctrl+Z to undo)")
+                .clicked()
+            {
+                state.clear_all_subtitles();
+            }
+        }
+
         ui.separator();
 
         if tab_chip(ui, "◆ Keyframes", state.show_keyframe_drawer) {
@@ -207,38 +226,42 @@ fn render_timeline_toolbar(
             state.show_keyframe_drawer = true;
         }
 
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if tab_chip(ui, "Mixer", state.show_inline_mixer) {
-                state.show_inline_mixer = !state.show_inline_mixer;
-            }
+        ui.separator();
+
+        if ui
+            .small_button("Fit")
+            .on_hover_text("Fit sequence to timeline width")
+            .clicked()
+        {
+            let dur_sec =
+                (state.project.active_seq().total_duration_ms() as f32 / 1000.0).max(5.0);
+            state.dp_per_second = (720.0 / dur_sec).clamp(18.0, 180.0);
+        }
+        ui.label(RichText::new("Zoom").color(SILVER_MUTED).size(10.5));
+        ui.scope(|ui| {
+            ui.spacing_mut().slider_width = 76.0;
             ui.add(
                 egui::Slider::new(&mut state.dp_per_second, 18.0..=260.0)
-                    .show_value(false)
-                    .text("Zoom"),
+                    .show_value(false),
             );
-            if ui
-                .small_button("Fit")
-                .on_hover_text("Fit sequence to timeline width")
-                .clicked()
-            {
-                let dur_sec =
-                    (state.project.active_seq().total_duration_ms() as f32 / 1000.0).max(5.0);
-                state.dp_per_second = (720.0 / dur_sec).clamp(18.0, 180.0);
-            }
-            let rem_w = ui.available_width();
-            if rem_w > 90.0 {
-                ui.add_sized(
-                    [rem_w.min(280.0), 18.0],
-                    egui::Label::new(
-                        RichText::new(&state.status_banner)
-                            .color(SILVER_MUTED)
-                            .size(10.5),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(&state.status_banner);
-            }
         });
+        if tab_chip(ui, "Mixer", state.show_inline_mixer) {
+            state.show_inline_mixer = !state.show_inline_mixer;
+        }
+
+        let rem_w = ui.available_width();
+        if rem_w > 110.0 && !state.status_banner.is_empty() {
+            ui.add_sized(
+                [rem_w.min(240.0), 18.0],
+                egui::Label::new(
+                    RichText::new(&state.status_banner)
+                        .color(SILVER_MUTED)
+                        .size(10.5),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&state.status_banner);
+        }
     });
 }
 

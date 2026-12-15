@@ -1087,6 +1087,29 @@ data class DeleteCaptionCommand(
         )
 }
 
+data class ClearAllCaptionsCommand(
+    val removedCaptions: List<CaptionClip>,
+    override val label: String = "Delete All Captions",
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val category: CommandCategory = CommandCategory.CAPTIONS
+    override val mergeKey: String? = null
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                captions = emptyList()
+            )
+        )
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                captions = removedCaptions.sortedBy { it.startTimeMs }
+            )
+        )
+}
+
 data class ReplaceCaptionsCommand(
     val beforeCaptions: List<CaptionClip>,
     val afterCaptions: List<CaptionClip>,

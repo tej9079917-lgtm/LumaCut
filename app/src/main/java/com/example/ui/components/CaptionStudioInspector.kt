@@ -105,6 +105,7 @@ fun CaptionStudioInspector(
     onSelectCaption: (String) -> Unit,
     onUpdateCaption: ((CaptionClip) -> CaptionClip) -> Unit,
     onDeleteSelectedCaption: () -> Unit,
+    onDeleteAllCaptions: () -> Unit = {},
     onImportSrt: () -> Unit,
     onExportSrt: () -> Unit,
     onUpdateSafeZone: (SafeZoneOverlay) -> Unit,
@@ -545,6 +546,39 @@ fun CaptionStudioInspector(
                     Icon(Icons.Default.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(3.dp))
                     Text("TTS Dub", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                }
+            }
+
+            if (captions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onDeleteAllCaptions,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = ErrorCrimson.copy(alpha = 0.16f),
+                            contentColor = ErrorCrimson
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 42.dp)
+                            .border(1.dp, ErrorCrimson.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                            .testTag("btn_delete_all_captions")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "Delete all captions",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Delete All Captions (${captions.size})",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
                 }
             }
 

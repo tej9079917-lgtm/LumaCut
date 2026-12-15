@@ -33,6 +33,7 @@ import com.example.history.ClipSpeedSnapshot
 import com.example.history.ColorGradeCommand
 import com.example.history.CommandCategory
 import com.example.history.DeleteAudioClipCommand
+import com.example.history.ClearAllCaptionsCommand
 import com.example.history.DeleteCaptionCommand
 import com.example.history.DeleteFxLayerCommand
 import com.example.history.DeleteMainClipCommand
@@ -4012,11 +4013,17 @@ class EditorViewModel(
                 )
             }
             try {
-                val extracted = AudioClipExtractor.extractForTranscription(
+                val slices = AudioClipExtractor.extractChunkedForTranscription(
                     context = appContext,
                     uriString = target.uri,
                     trimStartMs = target.trimStartMs,
-                    trimEndMs = target.trimEndMs
+                    trimEndMs = target.trimEndMs,
+                    onChunkExtracting = { idx, total ->
+                        val chunkLabel = if (total > 1) " (chunk $idx/$total)" else ""
+                        _uiState.update {
+                            it.copy(autoCaptionStatus = "Extracting audio from ${target.label}$chunkLabel…")
+                        }
+                    }
                 ).getOrElse { err ->
                     _uiState.update {
                         it.copy(
@@ -4034,39 +4041,72 @@ class EditorViewModel(
                     CaptionOutputMode.PHONETIC_ENGLISH -> "$languageHint → English Phonetic"
                 }
 
-                _uiState.update {
-                    it.copy(autoCaptionStatus = "Transcribing with ${activeProvider.shortBadge} ($modeBadge)…")
+                val combinedCaptions = mutableListOf<CaptionClip>()
+                var lastChunkError: Throwable? = null
+
+                for (slice in slices) {
+                    val progressTag = if (slice.totalChunks > 1) {
+                        "chunk ${slice.index + 1}/${slice.totalChunks} "
+                    } else ""
+                    _uiState.update {
+                        it.copy(
+                            autoCaptionStatus = "Transcribing ${progressTag}with ${activeProvider.shortBadge} ($modeBadge)…"
+                        )
+                    }
+
+                    val chunkResult = MultiProviderTranscriptionEngine.transcribe(
+                        context = appContext,
+                        payload = slice.payload,
+                        clipStartOnTimelineMs = target.timelineStartMs + slice.chunkOffsetMs,
+                        languageHint = languageHint,
+                        outputMode = outputMode,
+                        targetOutputLanguage = targetOutputLanguage
+                    )
+                    chunkResult.onSuccess { chunkCaptions ->
+                        combinedCaptions += chunkCaptions
+                    }.onFailure { err ->
+                        lastChunkError = err
+                        // Abort early on authentication / API-key / App Check errors instead of failing every chunk
+                        val msg = err.localizedMessage.orEmpty()
+                        val isFatalConfig = msg.contains("401") ||
+                            msg.contains("403") ||
+                            msg.contains("API key", ignoreCase = true) ||
+                            msg.contains("App Check", ignoreCase = true)
+                        if (isFatalConfig) {
+                            _uiState.update {
+                                it.copy(
+                                    autoCaptionLoading = false,
+                                    autoCaptionStatus = null,
+                                    autoCaptionError = msg
+                                )
+                            }
+                            return@launch
+                        }
+                    }
                 }
 
-                val result = MultiProviderTranscriptionEngine.transcribe(
-                    context = appContext,
-                    payload = extracted,
-                    clipStartOnTimelineMs = target.timelineStartMs,
-                    languageHint = languageHint,
-                    outputMode = outputMode,
-                    targetOutputLanguage = targetOutputLanguage
-                )
-
-                result.onSuccess { captions ->
+                if (combinedCaptions.isNotEmpty()) {
+                    val orderedCaptions = combinedCaptions.sortedBy { it.startTimeMs }
                     dispatchCommand(
-                        command = AddCaptionsCommand(captions, "AI Captions ($modeBadge)"),
-                        newSelection = SelectedItem.CaptionItem(captions.first().id),
+                        command = AddCaptionsCommand(orderedCaptions, "AI Captions ($modeBadge)"),
+                        newSelection = SelectedItem.CaptionItem(orderedCaptions.first().id),
                         newInspector = InspectorTab.CAPTIONS
                     )
                     _uiState.update {
                         it.copy(
                             autoCaptionLoading = false,
-                            autoCaptionStatus = "Added ${captions.size} synced captions ($modeBadge)",
+                            autoCaptionStatus = "Added ${orderedCaptions.size} synced captions ($modeBadge)",
                             autoCaptionError = null
                         )
                     }
-                    _feedback.tryEmit("Transcribed ${captions.size} timed captions ($modeBadge)")
-                }.onFailure { err ->
+                    _feedback.tryEmit("Transcribed ${orderedCaptions.size} timed captions ($modeBadge)")
+                } else {
                     _uiState.update {
                         it.copy(
                             autoCaptionLoading = false,
                             autoCaptionStatus = null,
-                            autoCaptionError = err.localizedMessage ?: "Transcription failed. Try AI Login or Offline Models."
+                            autoCaptionError = lastChunkError?.localizedMessage
+                                ?: "Transcription failed. Try AI Login or Offline Models."
                         )
                     }
                 }
@@ -4082,6 +4122,31 @@ class EditorViewModel(
                 }
             }
         }
+    }
+
+    /**
+     * Deletes all captions on the active timeline in one atomic undoable command.
+     * Returns the number of captions removed so the UI can present an instant Undo snackbar.
+     */
+    fun deleteAllCaptions(): Int {
+        val existing = _uiState.value.timeline.captions
+        if (existing.isEmpty()) return 0
+        val nextSelection = if (_uiState.value.selection is SelectedItem.CaptionItem) {
+            SelectedItem.None
+        } else {
+            _uiState.value.selection
+        }
+        dispatchCommand(
+            command = ClearAllCaptionsCommand(existing, "Delete All Captions (${existing.size})"),
+            newSelection = nextSelection
+        )
+        _uiState.update {
+            it.copy(
+                autoCaptionStatus = "Deleted ${existing.size} captions (tap Undo to restore)",
+                autoCaptionError = null
+            )
+        }
+        return existing.size
     }
 
     fun runOfflineVideoAutoCaptions(

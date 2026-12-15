@@ -98,8 +98,11 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -513,6 +516,22 @@ fun EditorScreen(
         }
     }
 
+    val onDeleteAllCaptionsWithUndo: () -> Unit = {
+        val removed = viewModel.deleteAllCaptions()
+        if (removed > 0) {
+            scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                    message = "Deleted $removed captions",
+                    actionLabel = "UNDO",
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    viewModel.undo()
+                }
+            }
+        }
+    }
+
     BackHandler {
         when {
             showRadialMenu -> showRadialMenu = false
@@ -668,6 +687,7 @@ fun EditorScreen(
                             onPickCutoutBackground = onPickCutoutBgAction,
                             onToggleVoiceover = onToggleVoiceover,
                             onToggleOfflineMic = onToggleOfflineMic,
+                            onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
                             activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                             activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                             requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1179,6 +1199,32 @@ fun EditorScreen(
                                     )
                                 }
 
+                                if (state.timeline.captions.isNotEmpty()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(ErrorCrimson.copy(alpha = 0.16f))
+                                            .border(1.dp, ErrorCrimson.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                            .clickable { onDeleteAllCaptionsWithUndo() }
+                                            .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            .testTag("timeline_clear_all_captions_button"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete all captions",
+                                            tint = ErrorCrimson,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Clear (${state.timeline.captions.size})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ErrorCrimson
+                                        )
+                                    }
+                                }
+
                                 Spacer(modifier = Modifier.weight(1f))
 
                                 Box(
@@ -1259,6 +1305,7 @@ fun EditorScreen(
                                     onPickCutoutBackground = onPickCutoutBgAction,
                                     onToggleVoiceover = onToggleVoiceover,
                                     onToggleOfflineMic = onToggleOfflineMic,
+                                    onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
                                     activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                                     activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                                     requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1916,6 +1963,7 @@ private fun ActiveInspectorHost(
     onPickCutoutBackground: () -> Unit,
     onToggleVoiceover: () -> Unit,
     onToggleOfflineMic: (String, CaptionOutputMode) -> Unit,
+    onDeleteAllCaptions: () -> Unit = {},
     activeAiProviderBadge: String,
     activeAssistantBadge: String = "Built-in Gemini",
     requiresGoogleSignInForCloud: Boolean = false,
@@ -2194,6 +2242,7 @@ private fun ActiveInspectorHost(
                 },
                 onUpdateCaption = { viewModel.updateSelectedCaption(it) },
                 onDeleteSelectedCaption = { viewModel.deleteSelected() },
+                onDeleteAllCaptions = onDeleteAllCaptions,
                 onImportSrt = onImportSrt,
                 onExportSrt = onExportSrt,
                 onUpdateSafeZone = { viewModel.updateSafeZoneOverlay(it) },

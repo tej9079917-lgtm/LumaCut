@@ -564,8 +564,12 @@ class OfflineSpeechModelManager private constructor(private val appContext: Cont
             it.spec.displayName.equals(languageHint, ignoreCase = true) ||
                 it.spec.bcp47.equals(languageHint, ignoreCase = true)
         }
-        val bcp47 = packState?.deviceLocaleTag?.takeIf { it.isNotBlank() }
-            ?: OfflineLanguageCatalog.bcp47ForName(languageHint)
+        val bcp47 = when {
+            languageHint.isBlank() || languageHint.equals("Auto", ignoreCase = true) ->
+                Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+            else -> packState?.deviceLocaleTag?.takeIf { it.isNotBlank() }
+                ?: OfflineLanguageCatalog.bcp47ForName(languageHint)
+        }
 
         // Prefer 100% on-device offline recognizer when installed/available, else system Google Speech
         var useStrictOffline = hasOnDevice && packState?.status != OfflinePackStatus.ONLINE_ONLY
@@ -597,19 +601,26 @@ class OfflineSpeechModelManager private constructor(private val appContext: Cont
                 preferOffline = useStrictOffline
             )
 
-            // If on-device offline pack isn't installed/supported on this phone (e.g., Telugu code 12/13),
-            // switch seamlessly to system Google Speech Services for this and remaining segments!
+            // If on-device offline pack isn't installed/supported or returns empty audio/no-match on the
+            // first spoken segment, switch seamlessly to system Google Speech Services!
+            val isOfflineConfigFailure =
+                attempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
+                    attempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
+                    attempt.errorCode == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT ||
+                    attempt.errorCode == SpeechRecognizer.ERROR_SERVER_DISCONNECTED ||
+                    attempt.errorCode == SpeechRecognizer.ERROR_CLIENT ||
+                    (rawCaptions.isEmpty() &&
+                        (attempt.errorCode == SpeechRecognizer.ERROR_NO_MATCH ||
+                            attempt.errorCode == SpeechRecognizer.ERROR_AUDIO))
+
             val shouldFallbackOnline = useStrictOffline &&
                 hasSystem &&
                 attempt.text.isNullOrBlank() &&
-                (attempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ||
-                    attempt.errorCode == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ||
-                    attempt.errorCode == SpeechRecognizer.ERROR_CANNOT_CHECK_SUPPORT ||
-                    attempt.errorCode == SpeechRecognizer.ERROR_SERVER_DISCONNECTED)
+                isOfflineConfigFailure
 
             if (shouldFallbackOnline) {
                 useStrictOffline = false
-                onStatus("No offline $languageHint pack on phone — switching to Google Speech…")
+                onStatus("Switching $languageHint segment ${idx + 1}/$total to Google Speech…")
                 attempt = recognizeSinglePcmSegment(
                     pcm16kMono = seg.pcm16kMonoBytes,
                     bcp47Language = bcp47,
@@ -665,7 +676,16 @@ class OfflineSpeechModelManager private constructor(private val appContext: Cont
                         out.write(pcm16kMono, offset, len)
                         out.flush()
                         offset += len
-                        Thread.sleep(12L)
+                        // Pace ~2.2x real-time (45ms per 100ms audio) so Android 13-15 SpeechRecognizer
+                        // ring buffers do not overflow or prematurely emit ERROR_NO_MATCH.
+                        Thread.sleep(45L)
+                    }
+                    // Append ~450ms of trailing silence so the recognizer endpointer flushes final words
+                    val silenceChunk = ByteArray(chunkSize)
+                    repeat(5) {
+                        out.write(silenceChunk)
+                        out.flush()
+                        Thread.sleep(45L)
                     }
                 }
             } catch (_: IOException) {
@@ -673,7 +693,7 @@ class OfflineSpeechModelManager private constructor(private val appContext: Cont
             }
         }.apply { start() }
 
-        val outcome = withTimeoutOrNull(18_000L) {
+        val outcome = withTimeoutOrNull(24_000L) {
             suspendCancellableCoroutine<SegmentRecognitionOutcome> { cont ->
                 mainHandler.post {
                     var recognizer: SpeechRecognizer? = null
