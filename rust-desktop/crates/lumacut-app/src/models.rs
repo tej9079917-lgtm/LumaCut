@@ -2837,7 +2837,7 @@ pub fn build_title_preset_overlay(
             outline_width: 2.5,
             plate_color_hex: "#0B0614".to_string(),
             plate_opacity: 0.78,
-            motion: OutroMotion::Bounce,
+            motion: OutroMotion::ElasticBounce,
             exit_motion: OutroExitMotion::ZoomOut,
             text_effect: TextAppearEffect::GlitchReveal,
             ..TextOverlay::default()
@@ -2856,7 +2856,7 @@ pub fn build_title_preset_overlay(
             italic: true,
             font_style: OutroFontStyle::CinemaSerif,
             background_plate: false,
-            motion: OutroMotion::FadeIn,
+            motion: OutroMotion::CinematicDrift,
             exit_motion: OutroExitMotion::FadeOut,
             text_effect: TextAppearEffect::FadeRise,
             ..TextOverlay::default()
@@ -2877,7 +2877,7 @@ pub fn build_title_preset_overlay(
             plate_color_hex: "#D4FF00".to_string(),
             plate_opacity: 0.94,
             plate_radius: 6.0,
-            motion: OutroMotion::Bounce,
+            motion: OutroMotion::ElasticBounce,
             exit_motion: OutroExitMotion::SlideDown,
             text_effect: TextAppearEffect::WordPop,
             ..TextOverlay::default()
