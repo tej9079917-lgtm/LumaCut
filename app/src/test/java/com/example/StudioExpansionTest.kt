@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.data.BrandKitConfig
+import com.example.data.BrandKitManager
+import com.example.data.LogoEntrancePreset
 import com.example.data.LogoFrameShape
 import com.example.data.OutroBgStyle
 import com.example.data.OutroExitTransition
@@ -223,5 +225,64 @@ class StudioExpansionTest {
         assertEquals("content://example/logo.png", brand.logoUri)
         assertEquals(LogoFrameShape.CIRCLE, brand.logoShape)
         assertEquals(OutroIconKind.CROWN, brand.outroIcon)
+    }
+
+    @Test
+    fun logoEntrancePresetsAndKeyframeBuilderWorkCorrectly() {
+        assertEquals(6, LogoEntrancePreset.entries.size)
+
+        // Identity NONE preset yields empty keyframes
+        val staticKfs = BrandKitManager.buildLogoEntranceKeyframes(
+            targetScale = 0.5f,
+            targetOpacity = 0.9f,
+            offsetX = 0.32f,
+            offsetY = -0.36f,
+            preset = LogoEntrancePreset.NONE,
+            startScaleMultiplier = 1.0f,
+            startRotationDeg = 0f,
+            durationMs = 400L,
+            easing = KeyframeEasing.EASE_OUT
+        )
+        assertTrue("Static NONE entrance should produce no keyframes", staticKfs.isEmpty())
+
+        // SPIRAL_POP starts scaled down & rotated -360 deg, settles at target scale & 0 deg
+        val spiralKfs = BrandKitManager.buildLogoEntranceKeyframes(
+            targetScale = 0.60f,
+            targetOpacity = 1.0f,
+            offsetX = 0f,
+            offsetY = -0.22f,
+            preset = LogoEntrancePreset.SPIRAL_POP,
+            startScaleMultiplier = LogoEntrancePreset.SPIRAL_POP.startScale,
+            startRotationDeg = LogoEntrancePreset.SPIRAL_POP.startRotationDeg,
+            durationMs = LogoEntrancePreset.SPIRAL_POP.durationMs,
+            easing = LogoEntrancePreset.SPIRAL_POP.easing
+        )
+        assertEquals(2, spiralKfs.size)
+        assertEquals(0L, spiralKfs[0].timeOffsetMs)
+        assertEquals(0.12f, spiralKfs[0].scale, 0.01f)
+        assertEquals(-360f, spiralKfs[0].rotationDegrees, 0.01f)
+        assertEquals(0f, spiralKfs[0].opacity, 0.01f)
+        assertEquals(720L, spiralKfs[1].timeOffsetMs)
+        assertEquals(0.60f, spiralKfs[1].scale, 0.01f)
+        assertEquals(0f, spiralKfs[1].rotationDegrees, 0.01f)
+        assertEquals(1.0f, spiralKfs[1].opacity, 0.01f)
+        assertEquals(KeyframeEasing.SPRING, spiralKfs[1].easing)
+
+        // Extreme custom values clamp cleanly to safe bounds
+        val clamped = BrandKitManager.buildLogoEntranceKeyframes(
+            targetScale = 1.0f,
+            targetOpacity = 0.8f,
+            offsetX = -0.32f,
+            offsetY = 0.36f,
+            preset = LogoEntrancePreset.NONE,
+            startScaleMultiplier = 99f,
+            startRotationDeg = 999f,
+            durationMs = 99_999L,
+            easing = KeyframeEasing.BOUNCE
+        )
+        assertEquals(2, clamped.size)
+        assertEquals(2.50f, clamped[0].scale, 0.01f)
+        assertEquals(360f, clamped[0].rotationDegrees, 0.01f)
+        assertEquals(2_000L, clamped[1].timeOffsetMs)
     }
 }

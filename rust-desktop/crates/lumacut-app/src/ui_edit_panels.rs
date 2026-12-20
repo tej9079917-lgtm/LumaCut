@@ -8,10 +8,10 @@ use crate::editor_state::{
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
     evaluate_clip_transform, format_hex_rgb, format_timecode, new_id, parse_hex_rgb, AspectRatio,
-    CompositeMode, EasingCurve, KeyframeProperty, LogoFrameShape, MediaAsset, MediaKind,
-    OutroBgStyle, OutroExitMotion, OutroFontStyle, OutroIconKind, OutroMotion, OutroPlatform,
-    SubtitleCue, SubtitleKeyframe, SubtitleTransitionKind, TextAppearEffect, VideoClip,
-    WatermarkPosition,
+    CompositeMode, EasingCurve, KeyframeProperty, LogoEntrancePreset, LogoFrameShape, MediaAsset,
+    MediaKind, OutroBgStyle, OutroExitMotion, OutroFontStyle, OutroIconKind, OutroMotion,
+    OutroPlatform, SubtitleCue, SubtitleKeyframe, SubtitleTransitionKind, TextAppearEffect,
+    VideoClip, WatermarkPosition,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
@@ -1673,6 +1673,45 @@ fn render_inspector_video_tab(
                                 cfg.logo_path = None;
                             }
                         });
+                        egui::ComboBox::from_label("Logo Entrance")
+                            .selected_text(cfg.logo_entrance_preset.label())
+                            .show_ui(ui, |ui| {
+                                for p in LogoEntrancePreset::ALL {
+                                    if ui
+                                        .selectable_value(&mut cfg.logo_entrance_preset, p, p.label())
+                                        .changed()
+                                    {
+                                        let (s0, r0, dur, ez) = p.default_params();
+                                        cfg.logo_entrance_start_scale = s0;
+                                        cfg.logo_entrance_start_rotation_deg = r0;
+                                        cfg.logo_entrance_duration_ms = dur;
+                                        cfg.logo_entrance_easing = ez;
+                                    }
+                                }
+                            });
+                        ui.add(
+                            egui::Slider::new(&mut cfg.logo_entrance_start_scale, 0.10..=2.50)
+                                .text("Logo Start Scale"),
+                        );
+                        ui.add(
+                            egui::Slider::new(
+                                &mut cfg.logo_entrance_start_rotation_deg,
+                                -360.0..=360.0,
+                            )
+                            .suffix("°")
+                            .text("Logo Start Angle"),
+                        );
+                        let mut logo_dur_f = cfg.logo_entrance_duration_ms.clamp(150, 2_000) as f32;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut logo_dur_f, 150.0..=2000.0)
+                                    .suffix(" ms")
+                                    .text("Logo Ent Dur"),
+                            )
+                            .changed()
+                        {
+                            cfg.logo_entrance_duration_ms = logo_dur_f.round() as u64;
+                        }
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut cfg.uppercase, "UPPER");
                             ui.checkbox(&mut cfg.glow_halo, "Glow");
@@ -1689,7 +1728,7 @@ fn render_inspector_video_tab(
                 .active_seq()
                 .text_overlays
                 .iter()
-                .find(|x| x.id == id)
+                .find(|x| x.id == tid)
                 .and_then(|x| x.outro.as_ref())
                 .and_then(|c| c.logo_path.clone());
             if let Some(lp) = maybe_logo {

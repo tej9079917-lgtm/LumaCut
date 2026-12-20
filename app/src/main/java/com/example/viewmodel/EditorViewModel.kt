@@ -13,6 +13,7 @@ import com.example.ai.GeminiColoristService
 import com.example.ai.MultiProviderTranscriptionEngine
 import com.example.automation.EditorAutomationBridge
 import com.example.data.BrandKitConfig
+import com.example.data.BrandKitManager
 import com.example.data.GlobalMutePreferences
 import com.example.data.ProjectBundleManager
 import com.example.data.StudioRepository
@@ -5217,6 +5218,18 @@ class EditorViewModel(
         val dur = state.timeline.totalDurationMs.coerceAtLeast(6000L)
         val baseZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
         val normalizedScale = (config.logoOverlayScale * 2.2f).coerceIn(0.12f, 1.4f)
+        val clampedOpacity = config.watermarkOpacity.coerceIn(0.10f, 1f)
+        val entranceKeyframes = BrandKitManager.buildLogoEntranceKeyframes(
+            targetScale = normalizedScale,
+            targetOpacity = clampedOpacity,
+            offsetX = config.watermarkCorner.offsetX,
+            offsetY = config.watermarkCorner.offsetY,
+            preset = config.logoEntrancePreset,
+            startScaleMultiplier = config.logoEntranceStartScale,
+            startRotationDeg = config.logoEntranceStartRotationDeg,
+            durationMs = config.logoEntranceDurationMs,
+            easing = config.logoEntranceEasing
+        )
         val logoLayer = OverlayLayer(
             type = OverlayType.IMAGE,
             displayName = "${config.channelName} Logo",
@@ -5226,9 +5239,10 @@ class EditorViewModel(
             offsetX = config.watermarkCorner.offsetX,
             offsetY = config.watermarkCorner.offsetY,
             scale = normalizedScale,
-            opacity = config.watermarkOpacity.coerceIn(0.10f, 1f),
+            opacity = clampedOpacity,
             cornerRadiusDp = config.logoShape.cornerDp,
             hasDropShadow = config.logoGlowEnabled,
+            keyframes = entranceKeyframes,
             zIndex = baseZ
         )
         historyManager.breakCoalescing()
@@ -5236,7 +5250,7 @@ class EditorViewModel(
             AddOverlayCommand(logoLayer, "Add Channel Logo Overlay"),
             newSelection = SelectedItem.OverlayItem(logoLayer.id)
         )
-        _feedback.tryEmit("Added standalone ${config.channelName} logo (${config.watermarkCorner.label})")
+        _feedback.tryEmit("Added standalone ${config.channelName} logo (${config.watermarkCorner.label} · ${config.logoEntrancePreset.label})")
     }
 
     fun insertBrandKitCard(config: BrandKitConfig, isIntro: Boolean) {
@@ -5310,6 +5324,18 @@ class EditorViewModel(
         )
 
         if (!isIntro && !config.logoUri.isNullOrBlank()) {
+            val outroLogoScale = (config.logoOverlayScale * 1.85f).coerceIn(0.24f, 0.72f)
+            val outroLogoKeyframes = BrandKitManager.buildLogoEntranceKeyframes(
+                targetScale = outroLogoScale,
+                targetOpacity = 1f,
+                offsetX = 0f,
+                offsetY = -0.22f,
+                preset = config.outroLogoEntrancePreset,
+                startScaleMultiplier = config.outroLogoEntranceStartScale,
+                startRotationDeg = config.outroLogoEntranceStartRotationDeg,
+                durationMs = config.outroLogoEntranceDurationMs,
+                easing = config.outroLogoEntranceEasing
+            )
             val outroLogo = OverlayLayer(
                 type = OverlayType.IMAGE,
                 displayName = "${config.channelName} Outro Logo",
@@ -5318,10 +5344,11 @@ class EditorViewModel(
                 durationMs = cardDur,
                 offsetX = 0f,
                 offsetY = -0.22f,
-                scale = (config.logoOverlayScale * 1.85f).coerceIn(0.24f, 0.72f),
+                scale = outroLogoScale,
                 opacity = 1f,
                 cornerRadiusDp = config.logoShape.cornerDp,
                 hasDropShadow = config.logoGlowEnabled,
+                keyframes = outroLogoKeyframes,
                 zIndex = baseZ + 1
             )
             dispatchCommand(

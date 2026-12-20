@@ -1,9 +1,9 @@
 use crate::editor_state::LumaCutState;
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    CustomOutroConfig, EasingCurve, LogoFrameShape, OutroBgStyle, OutroExitMotion, OutroFontStyle,
-    OutroIconKind, OutroMotion, OutroPlatform, StandaloneLogoConfig, TextAppearEffect, TextOverlay,
-    WatermarkPosition,
+    evaluate_logo_entrance, CustomOutroConfig, EasingCurve, LogoEntrancePreset, LogoFrameShape,
+    OutroBgStyle, OutroExitMotion, OutroFontStyle, OutroIconKind, OutroMotion, OutroPlatform,
+    StandaloneLogoConfig, TextAppearEffect, TextOverlay, WatermarkPosition,
 };
 use crate::theme::{
     inset_panel_frame, parse_hex_color, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
@@ -15,6 +15,89 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind,
     TextureId, Vec2,
 };
+
+/// Shared interactive UI block for Logo Entrance Scaling & Rotation (Presets + Custom Controls).
+fn render_logo_entrance_controls(
+    ui: &mut egui::Ui,
+    id_prefix: &str,
+    preset: &mut LogoEntrancePreset,
+    start_scale: &mut f32,
+    start_rotation_deg: &mut f32,
+    duration_ms: &mut u64,
+    easing: &mut EasingCurve,
+) -> bool {
+    let mut changed = false;
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("Logo Entrance Scaling & Rotation")
+            .strong()
+            .color(TRACK_OVERLAY_CYAN)
+            .size(10.5),
+    );
+    ui.horizontal_wrapped(|ui| {
+        for p in LogoEntrancePreset::ALL {
+            if tab_chip(ui, p.label(), *preset == p) {
+                *preset = p;
+                let (s0, r0, dur, ease) = p.default_params();
+                *start_scale = s0;
+                *start_rotation_deg = r0;
+                *duration_ms = dur;
+                *easing = ease;
+                changed = true;
+            }
+        }
+    });
+    ui.add_space(3.0);
+    if ui
+        .add(egui::Slider::new(start_scale, 0.10..=2.50).text("Start Scale x"))
+        .changed()
+    {
+        changed = true;
+    }
+    if ui
+        .add(
+            egui::Slider::new(start_rotation_deg, -360.0..=360.0)
+                .suffix("°")
+                .text("Start Angle"),
+        )
+        .changed()
+    {
+        changed = true;
+    }
+    let mut dur_f = (*duration_ms).clamp(150, 2_000) as f32;
+    if ui
+        .add(
+            egui::Slider::new(&mut dur_f, 150.0..=2000.0)
+                .suffix(" ms")
+                .text("Entrance Dur"),
+        )
+        .changed()
+    {
+        *duration_ms = dur_f.round() as u64;
+        changed = true;
+    }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Easing:").color(SILVER_MUTED).size(10.0));
+        egui::ComboBox::from_id_salt(format!("{id_prefix}_logo_ease_combo"))
+            .selected_text(easing.label())
+            .show_ui(ui, |ui| {
+                for ez in EasingCurve::ALL {
+                    if ui.selectable_value(easing, ez, ez.label()).changed() {
+                        changed = true;
+                    }
+                }
+            });
+        if ui.small_button("Reset").clicked() {
+            *preset = LogoEntrancePreset::None;
+            *start_scale = 1.0;
+            *start_rotation_deg = 0.0;
+            *duration_ms = 450;
+            *easing = EasingCurve::EaseOut;
+            changed = true;
+        }
+    });
+    changed
+}
 
 /// Interactive YouTube & Instagram Custom Channel Outro Builder (docked in Right-Side Library).
 pub fn render_outro_builder_panel(
@@ -43,7 +126,7 @@ pub fn render_outro_builder_panel(
             );
             ui.label(
                 RichText::new(
-                    "12 entrance motions, 5 exit transitions, 10 text FX, 8 styles, custom icons & channel logo upload.",
+                    "12 entrance motions, 5 exit transitions, 10 text FX, 8 styles, custom icons & animated channel logo upload.",
                 )
                 .color(SILVER_MUTED)
                 .size(10.0),
@@ -86,7 +169,7 @@ pub fn render_outro_builder_panel(
 
             ui.add_space(6.0);
 
-            // 1. Channel Logo Upload & Framing
+            // 1. Channel Logo Upload, Framing & Entrance Scaling/Rotation
             inset_panel_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -162,11 +245,32 @@ pub fn render_outro_builder_panel(
                             .clicked()
                     {
                         state.project.logo_overlay.logo_path = state.outro_draft.logo_path.clone();
+                        state.project.logo_overlay.entrance_preset =
+                            state.outro_draft.logo_entrance_preset;
+                        state.project.logo_overlay.entrance_start_scale =
+                            state.outro_draft.logo_entrance_start_scale;
+                        state.project.logo_overlay.entrance_start_rotation_deg =
+                            state.outro_draft.logo_entrance_start_rotation_deg;
+                        state.project.logo_overlay.entrance_duration_ms =
+                            state.outro_draft.logo_entrance_duration_ms;
+                        state.project.logo_overlay.entrance_easing =
+                            state.outro_draft.logo_entrance_easing;
                         state.project.logo_overlay.enabled = true;
                         state.unsaved_changes = true;
-                        state.status_banner = "Synced channel logo to standalone timeline overlay".to_string();
+                        state.status_banner =
+                            "Synced channel logo & entrance animation to timeline overlay".to_string();
                     }
                 });
+
+                render_logo_entrance_controls(
+                    ui,
+                    "outro_draft",
+                    &mut state.outro_draft.logo_entrance_preset,
+                    &mut state.outro_draft.logo_entrance_start_scale,
+                    &mut state.outro_draft.logo_entrance_start_rotation_deg,
+                    &mut state.outro_draft.logo_entrance_duration_ms,
+                    &mut state.outro_draft.logo_entrance_easing,
+                );
             });
 
             ui.add_space(5.0);
@@ -441,6 +545,9 @@ pub fn render_logo_studio_panel(
     state: &mut LumaCutState,
     ffmpeg: &FfmpegService,
 ) {
+    // Repaint smoothly so entrance scale & rotation animate in the mini-preview loop
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+
     let logo_tex = state
         .project
         .logo_overlay
@@ -459,14 +566,14 @@ pub fn render_logo_studio_panel(
             );
             ui.label(
                 RichText::new(
-                    "Pin your channel logo persistently across the video timeline and burn it directly into FFmpeg exports.",
+                    "Pin your channel logo with animated entrance scale & rotation across the timeline and FFmpeg exports.",
                 )
                 .color(SILVER_MUTED)
                 .size(10.0),
             );
             ui.add_space(6.0);
 
-            // Live Mini Preview showing placement on 16:9 frame
+            // Live Looping Mini Preview showing placement + entrance scaling & rotation
             let preview_w = ui.available_width();
             let preview_h = (preview_w * 9.0 / 16.0).clamp(108.0, 150.0);
             let (preview_rect, _) =
@@ -479,9 +586,12 @@ pub fn render_logo_studio_panel(
                 Stroke::new(1.0_f32, BORDER_HAIRLINE),
                 StrokeKind::Inside,
             );
+            let t_sec = ui.input(|i| i.time);
+            let loop_ms = (state.project.logo_overlay.entrance_duration_ms + 1_400).max(2_200);
+            let demo_ph = ((t_sec * 1000.0) as u64) % loop_ms;
             let mut preview_cfg = state.project.logo_overlay.clone();
             preview_cfg.enabled = true;
-            render_standalone_logo_on_canvas(&p, preview_rect, &preview_cfg, logo_tex);
+            render_standalone_logo_on_canvas(&p, preview_rect, &preview_cfg, logo_tex, demo_ph);
 
             ui.add_space(6.0);
 
@@ -549,18 +659,57 @@ pub fn render_logo_studio_panel(
                         && ui.small_button("Copy Logo → Outro").clicked()
                     {
                         state.outro_draft.logo_path = state.project.logo_overlay.logo_path.clone();
-                        state.status_banner = "Copied timeline logo into Outro Studio".to_string();
+                        state.outro_draft.logo_entrance_preset =
+                            state.project.logo_overlay.entrance_preset;
+                        state.outro_draft.logo_entrance_start_scale =
+                            state.project.logo_overlay.entrance_start_scale;
+                        state.outro_draft.logo_entrance_start_rotation_deg =
+                            state.project.logo_overlay.entrance_start_rotation_deg;
+                        state.outro_draft.logo_entrance_duration_ms =
+                            state.project.logo_overlay.entrance_duration_ms;
+                        state.outro_draft.logo_entrance_easing =
+                            state.project.logo_overlay.entrance_easing;
+                        state.status_banner =
+                            "Copied timeline logo & entrance animation into Outro Studio".to_string();
                     }
                     if state.outro_draft.logo_path.is_some()
                         && ui.small_button("Use Outro Logo").clicked()
                     {
                         state.project.logo_overlay.logo_path = state.outro_draft.logo_path.clone();
+                        state.project.logo_overlay.entrance_preset =
+                            state.outro_draft.logo_entrance_preset;
+                        state.project.logo_overlay.entrance_start_scale =
+                            state.outro_draft.logo_entrance_start_scale;
+                        state.project.logo_overlay.entrance_start_rotation_deg =
+                            state.outro_draft.logo_entrance_start_rotation_deg;
+                        state.project.logo_overlay.entrance_duration_ms =
+                            state.outro_draft.logo_entrance_duration_ms;
+                        state.project.logo_overlay.entrance_easing =
+                            state.outro_draft.logo_entrance_easing;
                         state.project.logo_overlay.enabled = true;
                         changed = true;
                     }
                 });
 
                 if changed {
+                    state.unsaved_changes = true;
+                }
+            });
+
+            ui.add_space(5.0);
+
+            // Entrance Scaling & Rotation Panel
+            inset_panel_frame().show(ui, |ui| {
+                let logo_cfg = &mut state.project.logo_overlay;
+                if render_logo_entrance_controls(
+                    ui,
+                    "standalone",
+                    &mut logo_cfg.entrance_preset,
+                    &mut logo_cfg.entrance_start_scale,
+                    &mut logo_cfg.entrance_start_rotation_deg,
+                    &mut logo_cfg.entrance_duration_ms,
+                    &mut logo_cfg.entrance_easing,
+                ) {
                     state.unsaved_changes = true;
                 }
             });
@@ -647,42 +796,115 @@ pub fn render_logo_studio_panel(
         });
 }
 
-/// Renders the persistent Standalone Channel Logo Overlay onto the preview canvas.
+/// Draws a UV-mapped GPU texture rotated around `center` by `angle_rad` using `egui::Mesh`.
+fn draw_rotated_textured_quad(
+    painter: &egui::Painter,
+    tid: TextureId,
+    center: Pos2,
+    size: Vec2,
+    angle_rad: f32,
+    tint: Color32,
+) {
+    let hw = size.x * 0.5;
+    let hh = size.y * 0.5;
+    let (s, c) = angle_rad.sin_cos();
+    let rot = |x: f32, y: f32| Pos2::new(center.x + x * c - y * s, center.y + x * s + y * c);
+    let mut mesh = egui::Mesh::with_texture(tid);
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, -hh),
+        uv: Pos2::new(0.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, -hh),
+        uv: Pos2::new(1.0, 0.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(hw, hh),
+        uv: Pos2::new(1.0, 1.0),
+        color: tint,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rot(-hw, hh),
+        uv: Pos2::new(0.0, 1.0),
+        color: tint,
+    });
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Draws a rotated rectangular outline around `center` (used when logo angle != 0).
+fn draw_rotated_rect_outline(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: Vec2,
+    angle_rad: f32,
+    stroke: Stroke,
+) {
+    let hw = size.x * 0.5;
+    let hh = size.y * 0.5;
+    let (s, c) = angle_rad.sin_cos();
+    let rot = |x: f32, y: f32| Pos2::new(center.x + x * c - y * s, center.y + x * s + y * c);
+    let pts = vec![rot(-hw, -hh), rot(hw, -hh), rot(hw, hh), rot(-hw, hh)];
+    painter.add(egui::Shape::closed_line(pts, stroke));
+}
+
+/// Renders the persistent Standalone Channel Logo Overlay onto the preview canvas with live entrance scale & rotation.
 pub fn render_standalone_logo_on_canvas(
     painter: &egui::Painter,
     canvas_rect: Rect,
     cfg: &StandaloneLogoConfig,
     tex: Option<TextureId>,
+    playhead_ms: u64,
 ) {
     if !cfg.enabled {
         return;
     }
-    let alpha = cfg.opacity.clamp(0.10, 1.0);
-    let side = (canvas_rect.height() * cfg.scale.clamp(0.05, 0.50)).clamp(20.0, canvas_rect.height() * 0.52);
+    let ent = evaluate_logo_entrance(
+        cfg.entrance_preset,
+        cfg.entrance_start_scale,
+        cfg.entrance_start_rotation_deg,
+        cfg.entrance_duration_ms,
+        cfg.entrance_easing,
+        playhead_ms,
+    );
+    let alpha = (cfg.opacity.clamp(0.10, 1.0) * ent.alpha_mul).clamp(0.0, 1.0);
+    if alpha <= 0.02 {
+        return;
+    }
+    let base_side = (canvas_rect.height() * cfg.scale.clamp(0.05, 0.50))
+        .clamp(20.0, canvas_rect.height() * 0.52);
     let pad = (canvas_rect.height() * 0.04).clamp(8.0, 22.0);
-    let (w, h) = match cfg.shape {
-        LogoFrameShape::Pill => (side * 1.45, side * 0.82),
-        _ => (side, side),
+    let (base_w, base_h) = match cfg.shape {
+        LogoFrameShape::Pill => (base_side * 1.45, base_side * 0.82),
+        _ => (base_side, base_side),
     };
     let center = match cfg.position {
-        WatermarkPosition::TopLeft => {
-            Pos2::new(canvas_rect.left() + pad + w * 0.5, canvas_rect.top() + pad + h * 0.5)
-        }
-        WatermarkPosition::TopRight => {
-            Pos2::new(canvas_rect.right() - pad - w * 0.5, canvas_rect.top() + pad + h * 0.5)
-        }
+        WatermarkPosition::TopLeft => Pos2::new(
+            canvas_rect.left() + pad + base_w * 0.5,
+            canvas_rect.top() + pad + base_h * 0.5,
+        ),
+        WatermarkPosition::TopRight => Pos2::new(
+            canvas_rect.right() - pad - base_w * 0.5,
+            canvas_rect.top() + pad + base_h * 0.5,
+        ),
         WatermarkPosition::BottomLeft => Pos2::new(
-            canvas_rect.left() + pad + w * 0.5,
-            canvas_rect.bottom() - pad - h * 0.5,
+            canvas_rect.left() + pad + base_w * 0.5,
+            canvas_rect.bottom() - pad - base_h * 0.5,
         ),
         WatermarkPosition::BottomRight => Pos2::new(
-            canvas_rect.right() - pad - w * 0.5,
-            canvas_rect.bottom() - pad - h * 0.5,
+            canvas_rect.right() - pad - base_w * 0.5,
+            canvas_rect.bottom() - pad - base_h * 0.5,
         ),
         WatermarkPosition::Center => canvas_rect.center(),
     };
+    let w = (base_w * ent.scale_mul).clamp(8.0, canvas_rect.width() * 0.90);
+    let h = (base_h * ent.scale_mul).clamp(8.0, canvas_rect.height() * 0.90);
+    let side = w.min(h);
     let rect = Rect::from_center_size(center, Vec2::new(w, h));
     let border_col = parse_hex_color(&cfg.border_hex, CHALK_WHITE);
+    let angle_rad = ent.rotation_deg.to_radians();
 
     if cfg.glow {
         let glow_rad = (side * 0.12).clamp(3.0, 9.0);
@@ -709,9 +931,13 @@ pub fn render_standalone_logo_on_canvas(
     };
 
     if let Some(tid) = tex {
-        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
         let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
-        painter.image(tid, rect, uv, tint);
+        if angle_rad.abs() > 0.005 {
+            draw_rotated_textured_quad(painter, tid, center, Vec2::new(w, h), angle_rad, tint);
+        } else {
+            let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+            painter.image(tid, rect, uv, tint);
+        }
     } else {
         painter.rect_filled(
             rect,
@@ -736,19 +962,13 @@ pub fn render_standalone_logo_on_canvas(
     }
 
     if cfg.show_border && cfg.shape != LogoFrameShape::Raw {
+        let stroke = Stroke::new(1.6_f32, with_alpha(border_col, 0.92 * alpha));
         if cfg.shape == LogoFrameShape::Circle {
-            painter.circle_stroke(
-                center,
-                side * 0.5,
-                Stroke::new(1.6_f32, with_alpha(border_col, 0.92 * alpha)),
-            );
+            painter.circle_stroke(center, side * 0.5, stroke);
+        } else if angle_rad.abs() > 0.005 {
+            draw_rotated_rect_outline(painter, center, Vec2::new(w, h), angle_rad, stroke);
         } else {
-            painter.rect_stroke(
-                rect,
-                rounding,
-                Stroke::new(1.6_f32, with_alpha(border_col, 0.92 * alpha)),
-                StrokeKind::Inside,
-            );
+            painter.rect_stroke(rect, rounding, stroke, StrokeKind::Inside);
         }
     }
 
@@ -859,20 +1079,19 @@ pub fn render_animated_overlay_on_canvas(
 fn outro_font_id(style: OutroFontStyle, size: f32) -> FontId {
     match style {
         OutroFontStyle::TechMono => FontId::monospace(size * 0.94),
-        OutroFontStyle::BoldImpact => FontId::proportional(size * 1.08),
-        OutroFontStyle::EditorialSerif => FontId::proportional(size * 1.02),
-        OutroFontStyle::RoundedCreator => FontId::proportional(size),
+        OutroFontStyle::BoldDisplay => FontId::proportional(size * 1.08),
+        OutroFontStyle::CinemaSerif => FontId::proportional(size * 1.02),
+        OutroFontStyle::Editorial => FontId::proportional(size * 0.98),
         OutroFontStyle::ModernSans => FontId::proportional(size),
     }
 }
 
 fn format_outro_copy(src: &str, uppercase: bool, style: OutroFontStyle) -> String {
-    let base = if uppercase || style == OutroFontStyle::BoldImpact {
+    if uppercase || style == OutroFontStyle::BoldDisplay {
         src.to_uppercase()
     } else {
         src.to_string()
-    };
-    base
+    }
 }
 
 fn compute_exit_offset(
@@ -888,8 +1107,8 @@ fn compute_exit_offset(
         OutroExitMotion::FadeOut => (0.0, 0.0, 1.0, 1.0 - e),
         OutroExitMotion::SlideDown => (0.0, e * canvas.height() * 0.28, 1.0, 1.0 - e),
         OutroExitMotion::ZoomOut => (0.0, 0.0, (1.0 - 0.35 * e).max(0.45), 1.0 - e),
-        OutroExitMotion::SwipeRight => (e * canvas.width() * 0.36, 0.0, 1.0, 1.0 - e),
-        OutroExitMotion::DissolveBlur => (0.0, -e * 8.0, 1.0 + 0.14 * e, 1.0 - e),
+        OutroExitMotion::WhipLeft => (-e * canvas.width() * 0.36, 0.0, 1.0, 1.0 - e),
+        OutroExitMotion::Instant => (0.0, 0.0, 1.0, if raw_out < 0.95 { 1.0 } else { 0.0 }),
     }
 }
 
@@ -1078,54 +1297,95 @@ fn render_custom_outro_card(
         OutroBgStyle::MinimalTransparent => {}
     }
 
-    // Channel Logo Avatar (top-center) when logo uploaded or icon badge selected
+    // Channel Logo Avatar (top-center) with Entrance Scaling & Rotation
     let has_logo_slot = logo_tex.is_some() || cfg.logo_path.is_some();
-    let logo_sz = (card_h * cfg.logo_scale.clamp(0.10, 0.42)).clamp(18.0, card_h * 0.36);
     if has_logo_slot {
+        let logo_ent = evaluate_logo_entrance(
+            cfg.logo_entrance_preset,
+            cfg.logo_entrance_start_scale,
+            cfg.logo_entrance_start_rotation_deg,
+            cfg.logo_entrance_duration_ms,
+            cfg.logo_entrance_easing,
+            local_ms,
+        );
+        let logo_alpha = (master_alpha * logo_ent.alpha_mul).clamp(0.0, 1.0);
+        let base_logo_sz = (card_h * cfg.logo_scale.clamp(0.10, 0.42)).clamp(18.0, card_h * 0.36);
+        let logo_sz = (base_logo_sz * logo_ent.scale_mul).clamp(6.0, card_h * 0.72);
         let lcenter = Pos2::new(card_rect.center().x, card_rect.top() + card_h * 0.19);
         let lrect = Rect::from_center_size(lcenter, Vec2::splat(logo_sz));
-        if cfg.logo_glow {
-            painter.circle_filled(
-                lcenter,
-                logo_sz * 0.5 + 4.0,
-                with_alpha(accent, 0.28 * master_alpha),
-            );
-        }
-        if let Some(tid) = logo_tex {
-            let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
-            let tint =
-                Color32::from_rgba_unmultiplied(255, 255, 255, (master_alpha * 255.0).round() as u8);
-            painter.image(tid, lrect, uv, tint);
-        } else {
-            painter.circle_filled(lcenter, logo_sz * 0.5, with_alpha(accent, 0.85 * master_alpha));
-            let init = cfg
-                .channel_name
-                .chars()
-                .next()
-                .unwrap_or('L')
-                .to_uppercase()
-                .to_string();
-            painter.text(
-                lcenter,
-                Align2::CENTER_CENTER,
-                init,
-                FontId::proportional((logo_sz * 0.48).clamp(9.0, 22.0)),
-                with_alpha(Color32::WHITE, master_alpha),
-            );
-        }
-        if cfg.logo_shape != LogoFrameShape::Raw {
-            let r = match cfg.logo_shape {
-                LogoFrameShape::Circle => (logo_sz * 0.5).min(255.0) as u8,
-                LogoFrameShape::RoundedSquare => (logo_sz * 0.22).clamp(3.0, 18.0) as u8,
-                LogoFrameShape::Pill => (logo_sz * 0.45).min(255.0) as u8,
-                LogoFrameShape::Raw => 0,
-            };
-            painter.rect_stroke(
-                lrect,
-                CornerRadius::same(r),
-                Stroke::new(1.5_f32, with_alpha(accent, 0.95 * master_alpha)),
-                StrokeKind::Inside,
-            );
+        let langle_rad = logo_ent.rotation_deg.to_radians();
+
+        if logo_alpha > 0.02 {
+            if cfg.logo_glow {
+                painter.circle_filled(
+                    lcenter,
+                    logo_sz * 0.5 + 4.0,
+                    with_alpha(accent, 0.28 * logo_alpha),
+                );
+            }
+            if let Some(tid) = logo_tex {
+                let tint = Color32::from_rgba_unmultiplied(
+                    255,
+                    255,
+                    255,
+                    (logo_alpha * 255.0).round() as u8,
+                );
+                if langle_rad.abs() > 0.005 {
+                    draw_rotated_textured_quad(
+                        painter,
+                        tid,
+                        lcenter,
+                        Vec2::splat(logo_sz),
+                        langle_rad,
+                        tint,
+                    );
+                } else {
+                    let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+                    painter.image(tid, lrect, uv, tint);
+                }
+            } else {
+                painter.circle_filled(
+                    lcenter,
+                    logo_sz * 0.5,
+                    with_alpha(accent, 0.85 * logo_alpha),
+                );
+                let init = cfg
+                    .channel_name
+                    .chars()
+                    .next()
+                    .unwrap_or('L')
+                    .to_uppercase()
+                    .to_string();
+                painter.text(
+                    lcenter,
+                    Align2::CENTER_CENTER,
+                    init,
+                    FontId::proportional((logo_sz * 0.48).clamp(8.0, 24.0)),
+                    with_alpha(Color32::WHITE, logo_alpha),
+                );
+            }
+            if cfg.logo_shape != LogoFrameShape::Raw {
+                let stroke = Stroke::new(1.5_f32, with_alpha(accent, 0.95 * logo_alpha));
+                if cfg.logo_shape == LogoFrameShape::Circle {
+                    painter.circle_stroke(lcenter, logo_sz * 0.5, stroke);
+                } else if langle_rad.abs() > 0.005 {
+                    draw_rotated_rect_outline(
+                        painter,
+                        lcenter,
+                        Vec2::splat(logo_sz),
+                        langle_rad,
+                        stroke,
+                    );
+                } else {
+                    let r = match cfg.logo_shape {
+                        LogoFrameShape::Circle => (logo_sz * 0.5).min(255.0) as u8,
+                        LogoFrameShape::RoundedSquare => (logo_sz * 0.22).clamp(3.0, 18.0) as u8,
+                        LogoFrameShape::Pill => (logo_sz * 0.45).min(255.0) as u8,
+                        LogoFrameShape::Raw => 0,
+                    };
+                    painter.rect_stroke(lrect, CornerRadius::same(r), stroke, StrokeKind::Inside);
+                }
+            }
         }
     }
 

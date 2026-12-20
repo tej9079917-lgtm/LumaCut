@@ -6,6 +6,12 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -65,9 +73,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.BrandKitConfig
+import com.example.data.LogoEntrancePreset
 import com.example.data.WatermarkCorner
 import com.example.media.SmartEditingEngine
 import com.example.model.FeatureHelpTopic
+import com.example.model.KeyframeEasing
+import com.example.model.KeyframeEvaluator
 import com.example.model.TimelineChapterMarker
 import com.example.model.formatShortDuration
 import com.example.ui.theme.ActiveRail
@@ -495,9 +506,16 @@ fun BrandKitSheet(
                 // TAB 0: OUTRO STUDIO (Effects, Transitions, Fonts, Styles, Colors, Icons)
                 // =========================================================================
                 0 -> {
-                    // Live Outro Card Preview
+                    // Live Outro Card Preview (with live looping logo entrance scale & rotation)
                     val previewTitle = if (config.outroUppercase) config.channelName.uppercase() else config.channelName
                     val previewCta = if (config.outroUppercase) config.outroHeadline.uppercase() else config.outroHeadline
+                    val (outroLogoAnimScale, outroLogoAnimRot, outroLogoAnimAlpha) = rememberLogoEntrancePreviewState(
+                        preset = config.outroLogoEntrancePreset,
+                        startScale = config.outroLogoEntranceStartScale,
+                        startRotationDeg = config.outroLogoEntranceStartRotationDeg,
+                        durationMs = config.outroLogoEntranceDurationMs,
+                        easing = config.outroLogoEntranceEasing
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -536,6 +554,12 @@ fun BrandKitSheet(
                                 contentDescription = "Outro preview logo",
                                 modifier = Modifier
                                     .size(54.dp)
+                                    .graphicsLayer {
+                                        scaleX = outroLogoAnimScale
+                                        scaleY = outroLogoAnimScale
+                                        rotationZ = outroLogoAnimRot
+                                        alpha = outroLogoAnimAlpha
+                                    }
                                     .clip(shape)
                                     .border(if (config.logoBorderEnabled) 2.dp else 0.dp, Color(config.primaryColorArgb), shape)
                             )
@@ -556,11 +580,45 @@ fun BrandKitSheet(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${config.outroBgStyle.label} · ${config.outroDurationMs / 1000L}s",
+                            text = "${config.outroBgStyle.label} · ${config.outroDurationMs / 1000L}s · Logo: ${config.outroLogoEntrancePreset.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = SilverMuted
                         )
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    LogoEntranceControlsSection(
+                        title = "Outro Channel Logo Entrance (Scale & Rotation)",
+                        tagPrefix = "outro_logo_entrance",
+                        preset = config.outroLogoEntrancePreset,
+                        startScale = config.outroLogoEntranceStartScale,
+                        startRotationDeg = config.outroLogoEntranceStartRotationDeg,
+                        durationMs = config.outroLogoEntranceDurationMs,
+                        easing = config.outroLogoEntranceEasing,
+                        onSelectPreset = { p ->
+                            config = config.copy(
+                                outroLogoEntrancePreset = p,
+                                outroLogoEntranceStartScale = p.startScale,
+                                outroLogoEntranceStartRotationDeg = p.startRotationDeg,
+                                outroLogoEntranceDurationMs = p.durationMs,
+                                outroLogoEntranceEasing = p.easing
+                            )
+                        },
+                        onStartScaleChange = { config = config.copy(outroLogoEntranceStartScale = it) },
+                        onStartRotationChange = { config = config.copy(outroLogoEntranceStartRotationDeg = it) },
+                        onDurationChange = { config = config.copy(outroLogoEntranceDurationMs = it) },
+                        onEasingChange = { config = config.copy(outroLogoEntranceEasing = it) },
+                        onReset = {
+                            config = config.copy(
+                                outroLogoEntrancePreset = LogoEntrancePreset.NONE,
+                                outroLogoEntranceStartScale = 1.0f,
+                                outroLogoEntranceStartRotationDeg = 0f,
+                                outroLogoEntranceDurationMs = 400L,
+                                outroLogoEntranceEasing = KeyframeEasing.EASE_OUT
+                            )
+                        }
+                    )
 
                     Spacer(modifier = Modifier.height(10.dp))
 
@@ -889,6 +947,84 @@ fun BrandKitSheet(
                 // TAB 1: STANDALONE CHANNEL LOGO OVERLAY
                 // =========================================================================
                 1 -> {
+                    // Live Looping Entrance Preview for Standalone Logo
+                    val (logoAnimScale, logoAnimRot, logoAnimAlpha) = rememberLogoEntrancePreviewState(
+                        preset = config.logoEntrancePreset,
+                        startScale = config.logoEntranceStartScale,
+                        startRotationDeg = config.logoEntranceStartRotationDeg,
+                        durationMs = config.logoEntranceDurationMs,
+                        easing = config.logoEntranceEasing
+                    )
+                    val previewShape = when (config.logoShape) {
+                        com.example.data.LogoFrameShape.CIRCLE -> CircleShape
+                        com.example.data.LogoFrameShape.ROUNDED -> RoundedCornerShape(14.dp)
+                        com.example.data.LogoFrameShape.BADGE -> RoundedCornerShape(22.dp)
+                        com.example.data.LogoFrameShape.ORIGINAL -> RoundedCornerShape(4.dp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianBg)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+                            .testTag("standalone_logo_live_preview"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!config.logoUri.isNullOrBlank()) {
+                            AsyncImage(
+                                model = config.logoUri,
+                                contentDescription = "Animated standalone logo preview",
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .graphicsLayer {
+                                        scaleX = logoAnimScale
+                                        scaleY = logoAnimScale
+                                        rotationZ = logoAnimRot
+                                        alpha = logoAnimAlpha * config.watermarkOpacity
+                                    }
+                                    .clip(previewShape)
+                                    .border(
+                                        width = if (config.logoBorderEnabled) 2.dp else 0.dp,
+                                        color = Color(config.primaryColorArgb),
+                                        shape = previewShape
+                                    )
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .graphicsLayer {
+                                        scaleX = logoAnimScale
+                                        scaleY = logoAnimScale
+                                        rotationZ = logoAnimRot
+                                        alpha = logoAnimAlpha
+                                    }
+                                    .clip(previewShape)
+                                    .background(AmberContainer)
+                                    .border(1.5.dp, CinemaAmber, previewShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.Image,
+                                    contentDescription = "Sample animated logo",
+                                    tint = CinemaAmber,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${config.logoEntrancePreset.label} · ${(config.logoEntranceStartScale * 100).roundToInt()}% · ${config.logoEntranceStartRotationDeg.roundToInt()}°",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 6.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
                     Text("Logo Frame Shape", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -897,6 +1033,7 @@ fun BrandKitSheet(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (picked) AmberContainer else ActiveRail)
                                     .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
@@ -921,11 +1058,13 @@ fun BrandKitSheet(
                             val picked = config.watermarkCorner == corner
                             Box(
                                 modifier = Modifier
+                                    .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(if (picked) AmberContainer else ActiveRail)
                                     .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
                                     .clickable { config = config.copy(watermarkCorner = corner) }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Text(corner.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
                             }
@@ -937,6 +1076,7 @@ fun BrandKitSheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (config.logoGlowEnabled) AmberContainer else ActiveRail)
                                 .border(1.dp, if (config.logoGlowEnabled) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
@@ -949,6 +1089,7 @@ fun BrandKitSheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (config.logoBorderEnabled) AmberContainer else ActiveRail)
                                 .border(1.dp, if (config.logoBorderEnabled) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
@@ -980,6 +1121,39 @@ fun BrandKitSheet(
                         onValueChange = { config = config.copy(watermarkOpacity = it) },
                         valueRange = 0.10f..1f,
                         colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LogoEntranceControlsSection(
+                        title = "Entrance Scale & Rotation",
+                        tagPrefix = "standalone_logo_entrance",
+                        preset = config.logoEntrancePreset,
+                        startScale = config.logoEntranceStartScale,
+                        startRotationDeg = config.logoEntranceStartRotationDeg,
+                        durationMs = config.logoEntranceDurationMs,
+                        easing = config.logoEntranceEasing,
+                        onSelectPreset = { p ->
+                            config = config.copy(
+                                logoEntrancePreset = p,
+                                logoEntranceStartScale = p.startScale,
+                                logoEntranceStartRotationDeg = p.startRotationDeg,
+                                logoEntranceDurationMs = p.durationMs,
+                                logoEntranceEasing = p.easing
+                            )
+                        },
+                        onStartScaleChange = { config = config.copy(logoEntranceStartScale = it) },
+                        onStartRotationChange = { config = config.copy(logoEntranceStartRotationDeg = it) },
+                        onDurationChange = { config = config.copy(logoEntranceDurationMs = it) },
+                        onEasingChange = { config = config.copy(logoEntranceEasing = it) },
+                        onReset = {
+                            config = config.copy(
+                                logoEntrancePreset = LogoEntrancePreset.NONE,
+                                logoEntranceStartScale = 1.0f,
+                                logoEntranceStartRotationDeg = 0f,
+                                logoEntranceDurationMs = 400L,
+                                logoEntranceEasing = KeyframeEasing.EASE_OUT
+                            )
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1100,6 +1274,203 @@ fun BrandKitSheet(
                 Icon(Icons.Default.Save, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Save Defaults", color = ChalkWhite)
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberLogoEntrancePreviewState(
+    preset: LogoEntrancePreset,
+    startScale: Float,
+    startRotationDeg: Float,
+    durationMs: Long,
+    easing: KeyframeEasing
+): Triple<Float, Float, Float> {
+    val s0 = startScale.coerceIn(0.10f, 2.50f)
+    val r0 = startRotationDeg.coerceIn(-360f, 360f)
+    val isStatic = preset == LogoEntrancePreset.NONE &&
+        kotlin.math.abs(s0 - 1.0f) <= 0.01f &&
+        kotlin.math.abs(r0) <= 0.5f
+    if (isStatic) return Triple(1f, 0f, 1f)
+
+    val dur = durationMs.coerceIn(150L, 2_000L).toInt()
+    val holdMs = 900
+    val cycleMs = dur + holdMs
+    val transition = rememberInfiniteTransition(label = "logo_entrance_preview")
+    val elapsed by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = cycleMs.toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = cycleMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "logo_entrance_elapsed"
+    )
+    val rawT = (elapsed / dur.toFloat()).coerceIn(0f, 1f)
+    val eased = KeyframeEvaluator.applyEasing(rawT, easing)
+    val scale = (s0 + (1f - s0) * eased).coerceIn(0.05f, 3.0f)
+    val rot = r0 * (1f - eased)
+    val alpha = rawT.coerceIn(0f, 1f)
+    return Triple(scale, rot, alpha)
+}
+
+@Composable
+private fun LogoEntranceControlsSection(
+    title: String,
+    tagPrefix: String,
+    preset: LogoEntrancePreset,
+    startScale: Float,
+    startRotationDeg: Float,
+    durationMs: Long,
+    easing: KeyframeEasing,
+    onSelectPreset: (LogoEntrancePreset) -> Unit,
+    onStartScaleChange: (Float) -> Unit,
+    onStartRotationChange: (Float) -> Unit,
+    onDurationChange: (Long) -> Unit,
+    onEasingChange: (KeyframeEasing) -> Unit,
+    onReset: () -> Unit
+) {
+    val easingChoices = remember {
+        listOf(
+            KeyframeEasing.LINEAR,
+            KeyframeEasing.EASE_OUT,
+            KeyframeEasing.EASE_IN_OUT,
+            KeyframeEasing.SPRING,
+            KeyframeEasing.BOUNCE
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(ObsidianBg)
+            .border(1.dp, BorderHairline, RoundedCornerShape(12.dp))
+            .padding(12.dp)
+            .testTag("${tagPrefix}_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelMedium,
+                color = ChalkWhite,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ActiveRail)
+                    .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                    .clickable { onReset() }
+                    .padding(horizontal = 12.dp)
+                    .testTag("${tagPrefix}_reset"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("Reset", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            LogoEntrancePreset.entries.forEach { item ->
+                val picked = preset == item
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (picked) AmberContainer else ActiveRail)
+                        .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                        .clickable { onSelectPreset(item) }
+                        .padding(horizontal = 12.dp)
+                        .testTag("${tagPrefix}_preset_${item.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = item.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (picked) CinemaAmber else ChalkWhite,
+                        fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Start Scale", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                Text("${(startScale * 100f).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+            }
+            Slider(
+                value = startScale.coerceIn(0.10f, 2.50f),
+                onValueChange = onStartScaleChange,
+                valueRange = 0.10f..2.50f,
+                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail),
+                modifier = Modifier.testTag("${tagPrefix}_scale_slider")
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Start Rotation", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                Text("${startRotationDeg.roundToInt()}°", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+            }
+            Slider(
+                value = startRotationDeg.coerceIn(-360f, 360f),
+                onValueChange = { onStartRotationChange((it / 5f).roundToInt() * 5f) },
+                valueRange = -360f..360f,
+                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail),
+                modifier = Modifier.testTag("${tagPrefix}_rotation_slider")
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Entrance Duration", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                Text("${durationMs}ms", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+            }
+            Slider(
+                value = durationMs.coerceIn(150L, 2_000L).toFloat(),
+                onValueChange = { onDurationChange(((it / 10f).roundToInt() * 10L).coerceIn(150L, 2_000L)) },
+                valueRange = 150f..2_000f,
+                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail),
+                modifier = Modifier.testTag("${tagPrefix}_duration_slider")
+            )
+        }
+
+        Text("Easing Curve", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            easingChoices.forEach { curve ->
+                val picked = easing == curve
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (picked) TrackOverlayEmerald.copy(alpha = 0.2f) else ActiveRail)
+                        .border(1.dp, if (picked) TrackOverlayEmerald else BorderHairline, RoundedCornerShape(8.dp))
+                        .clickable { onEasingChange(curve) }
+                        .padding(horizontal = 12.dp)
+                        .testTag("${tagPrefix}_easing_${curve.name.lowercase()}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = curve.displayName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (picked) TrackOverlayEmerald else ChalkWhite
+                    )
+                }
             }
         }
     }

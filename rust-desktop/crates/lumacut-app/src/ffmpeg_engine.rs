@@ -1,8 +1,8 @@
 use crate::catalog::find_effect;
 use crate::models::{
     evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, EvaluatedTransform,
-    MediaAsset, MediaKind, ProjectDocument, RenderJob, RenderRangeMode, SubtitleCue, VideoClip,
-    VideoCodec, WatermarkPosition,
+    LogoEntrancePreset, MediaAsset, MediaKind, ProjectDocument, RenderJob, RenderRangeMode,
+    SubtitleCue, VideoClip, VideoCodec, WatermarkPosition,
 };
 use crate::theme::find_system_unicode_font_path;
 use sha2::{Digest, Sha256};
@@ -976,31 +976,63 @@ pub fn build_render_ffmpeg_args(
         current_v = wm_lbl;
     }
 
-    // Standalone Persistent Channel Logo Overlay Composite
+    // Standalone Persistent Channel Logo Overlay Composite (with animated entrance scale & rotation)
     if doc.logo_overlay.enabled {
         if let Some(ref lp) = doc.logo_overlay.logo_path {
             if std::path::Path::new(lp).exists() {
                 let logo_in = input_idx;
                 input_idx += 1;
+                let s0 = doc.logo_overlay.entrance_start_scale.clamp(0.10, 2.50);
+                let r0 = doc.logo_overlay.entrance_start_rotation_deg.clamp(-360.0, 360.0);
+                let needs_anim = doc.logo_overlay.entrance_preset != LogoEntrancePreset::None
+                    || (s0 - 1.0).abs() > 0.01
+                    || r0.abs() > 0.5;
+                if needs_anim {
+                    let total_s = (seq.total_duration_ms().max(2_000) as f64) / 1000.0;
+                    args.push("-loop".to_string());
+                    args.push("1".to_string());
+                    args.push("-framerate".to_string());
+                    args.push(fps.to_string());
+                    args.push("-t".to_string());
+                    args.push(format!("{total_s:.3}"));
+                }
                 args.push("-i".to_string());
                 args.push(lp.clone());
                 let side = ((out_h as f32) * doc.logo_overlay.scale.clamp(0.05, 0.50))
                     .round()
                     .clamp(24.0, (out_h as f32) * 0.52) as u32;
                 let side = (side / 2 * 2).max(24);
+                let half_s = side / 2;
                 let alpha = doc.logo_overlay.opacity.clamp(0.10, 1.0);
                 let (lx, ly) = match doc.logo_overlay.position {
-                    WatermarkPosition::TopLeft => ("28", "28"),
-                    WatermarkPosition::TopRight => ("W-w-28", "28"),
-                    WatermarkPosition::BottomLeft => ("28", "H-h-28"),
-                    WatermarkPosition::BottomRight => ("W-w-28", "H-h-28"),
-                    WatermarkPosition::Center => ("(W-w)/2", "(H-h)/2"),
+                    WatermarkPosition::TopLeft => {
+                        (format!("28+{half_s}-w/2"), format!("28+{half_s}-h/2"))
+                    }
+                    WatermarkPosition::TopRight => {
+                        (format!("W-28-{half_s}-w/2"), format!("28+{half_s}-h/2"))
+                    }
+                    WatermarkPosition::BottomLeft => {
+                        (format!("28+{half_s}-w/2"), format!("H-28-{half_s}-h/2"))
+                    }
+                    WatermarkPosition::BottomRight => {
+                        (format!("W-28-{half_s}-w/2"), format!("H-28-{half_s}-h/2"))
+                    }
+                    WatermarkPosition::Center => {
+                        ("(W-w)/2".to_string(), "(H-h)/2".to_string())
+                    }
                 };
+                let logo_vf = build_logo_entrance_vf(
+                    side,
+                    alpha,
+                    doc.logo_overlay.entrance_preset,
+                    s0,
+                    r0,
+                    doc.logo_overlay.entrance_duration_ms,
+                    0.0,
+                );
+                filter_parts.push(format!("[{logo_in}:v]{logo_vf}[vlogo_src]"));
                 filter_parts.push(format!(
-                    "[{logo_in}:v]scale={side}:{side}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={alpha:.2}[vlogo_src]"
-                ));
-                filter_parts.push(format!(
-                    "[{current_v}][vlogo_src]overlay=x={lx}:y={ly}[vlogo_out]"
+                    "[{current_v}][vlogo_src]overlay=x='{lx}':y='{ly}':eof_action=pass[vlogo_out]"
                 ));
                 current_v = "vlogo_out".to_string();
             }
@@ -1022,28 +1054,66 @@ pub fn build_render_ffmpeg_args(
         .trim()
         .replace('\'', "")
         .replace(':', "\\:");
-        if clean.is_empty() {
-            continue;
+        if !clean.is_empty() {
+            let sz = ov.font_size_px.clamp(16.0, 88.0).round() as u32;
+            let hex = ov.color_hex.trim().trim_start_matches('#');
+            let fcol = if hex.len() == 6 {
+                format!("0x{hex}")
+            } else {
+                "white".to_string()
+            };
+            let px = ov.pos_x_norm.clamp(0.05, 0.95);
+            let py = ov.pos_y_norm.clamp(0.05, 0.95);
+            let box_part = if ov.background_plate || ov.outro.is_some() {
+                ":box=1:boxcolor=black@0.72:boxborderw=14"
+            } else {
+                ""
+            };
+            let t_lbl = format!("vtxt{ti}");
+            filter_parts.push(format!(
+                "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
+            ));
+            current_v = t_lbl;
         }
-        let sz = ov.font_size_px.clamp(16.0, 88.0).round() as u32;
-        let hex = ov.color_hex.trim().trim_start_matches('#');
-        let fcol = if hex.len() == 6 {
-            format!("0x{hex}")
-        } else {
-            "white".to_string()
-        };
-        let px = ov.pos_x_norm.clamp(0.05, 0.95);
-        let py = ov.pos_y_norm.clamp(0.05, 0.95);
-        let box_part = if ov.background_plate || ov.outro.is_some() {
-            ":box=1:boxcolor=black@0.72:boxborderw=14"
-        } else {
-            ""
-        };
-        let t_lbl = format!("vtxt{ti}");
-        filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
-        ));
-        current_v = t_lbl;
+
+        // Custom Outro Uploaded Channel Logo Composite (with animated entrance scale & rotation)
+        if let Some(ref outro) = ov.outro {
+            if let Some(ref lp) = outro.logo_path {
+                if std::path::Path::new(lp).exists() {
+                    let outro_logo_in = input_idx;
+                    input_idx += 1;
+                    let outro_dur_s = (ov.duration_ms.max(250) as f64) / 1000.0;
+                    args.push("-loop".to_string());
+                    args.push("1".to_string());
+                    args.push("-framerate".to_string());
+                    args.push(fps.to_string());
+                    args.push("-t".to_string());
+                    args.push(format!("{outro_dur_s:.3}"));
+                    args.push("-i".to_string());
+                    args.push(lp.clone());
+                    let side = ((out_h as f32) * outro.logo_scale.clamp(0.08, 0.45))
+                        .round()
+                        .clamp(32.0, (out_h as f32) * 0.45) as u32;
+                    let side = (side / 2 * 2).max(32);
+                    let outro_vf = build_logo_entrance_vf(
+                        side,
+                        1.0,
+                        outro.logo_entrance_preset,
+                        outro.logo_entrance_start_scale,
+                        outro.logo_entrance_start_rotation_deg,
+                        outro.logo_entrance_duration_ms,
+                        st,
+                    );
+                    let src_lbl = format!("voutro_logo_src{ti}");
+                    let out_lbl = format!("voutro_logo_out{ti}");
+                    filter_parts.push(format!("[{outro_logo_in}:v]{outro_vf}[{src_lbl}]"));
+                    filter_parts.push(format!(
+                        "[{current_v}][{src_lbl}]overlay=x='(W-w)/2':y='(H*0.28-h/2)':enable='between(t,{st:.3},{en:.3})':eof_action=pass[{out_lbl}]"
+                    ));
+                    current_v = out_lbl;
+                }
+            }
+        }
     }
 
     // Subtitle Burn-In (when cues exist across Sub1..Subn, Unicode fontfile enabled)
@@ -1586,6 +1656,52 @@ fn compile_keyframe_time_expr(
     format!("if(lt(t,{first_t:.3}),{first_v:.4},{expr})")
 }
 
+/// Builds an FFmpeg video filter chain for a channel logo overlay with optional
+/// time-based entrance scaling and rotation (evaluated per-frame) and timeline delay.
+pub fn build_logo_entrance_vf(
+    base_side: u32,
+    opacity: f32,
+    preset: LogoEntrancePreset,
+    start_scale: f32,
+    start_rot_deg: f32,
+    duration_ms: u64,
+    delay_sec: f64,
+) -> String {
+    let side = (base_side / 2 * 2).max(24);
+    let alpha = opacity.clamp(0.05, 1.0);
+    let s0 = start_scale.clamp(0.10, 2.50);
+    let r0 = start_rot_deg.clamp(-360.0, 360.0);
+    let dur_s = (duration_ms.clamp(150, 2_000) as f64) / 1000.0;
+
+    let mut chain = vec![format!(
+        "scale={side}:{side}:force_original_aspect_ratio=decrease,format=rgba"
+    )];
+
+    let anim_active =
+        preset != LogoEntrancePreset::None || (s0 - 1.0).abs() > 0.01 || r0.abs() > 0.5;
+    if anim_active {
+        // Cubic ease-out 0..1 across [0, dur_s] in logo-local time `t`
+        let e = format!("(1-pow(1-min(1\\,t/{dur_s:.3})\\,3))");
+        if (s0 - 1.0).abs() > 0.01 {
+            chain.push(format!(
+                "scale=w='max(8\\,trunc(iw*({s0:.3}+(1-{s0:.3})*{e})/2)*2)':h='max(8\\,trunc(ih*({s0:.3}+(1-{s0:.3})*{e})/2)*2)':eval=frame"
+            ));
+        }
+        if r0.abs() > 0.5 {
+            let r0_rad = r0.to_radians();
+            chain.push(format!(
+                "rotate=a='{r0_rad:.4}*(1-{e})':ow='hypot(iw\\,ih)':oh='hypot(iw\\,ih)':c=none"
+            ));
+        }
+    }
+
+    chain.push(format!("colorchannelmixer=aa={alpha:.2}"));
+    if delay_sec > 0.001 {
+        chain.push(format!("setpts=PTS-STARTPTS+{delay_sec:.3}/TB"));
+    }
+    chain.join(",")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1620,5 +1736,36 @@ mod tests {
             status: RenderJobStatus::Queued,
         };
         assert!(job.estimated_size_mb(10_000) > 15.0);
+    }
+
+    #[test]
+    fn logo_entrance_vf_builds_static_and_animated_scale_rotation_filters() {
+        let static_vf = build_logo_entrance_vf(
+            180,
+            0.85,
+            LogoEntrancePreset::None,
+            1.0,
+            0.0,
+            500,
+            0.0,
+        );
+        assert!(static_vf.contains("scale=180:180"));
+        assert!(!static_vf.contains("eval=frame"));
+        assert!(!static_vf.contains("rotate="));
+        assert!(!static_vf.contains("setpts="));
+
+        let spiral_vf = build_logo_entrance_vf(
+            200,
+            1.0,
+            LogoEntrancePreset::SpiralPop,
+            0.20,
+            -360.0,
+            720,
+            12.5,
+        );
+        assert!(spiral_vf.contains("eval=frame"));
+        assert!(spiral_vf.contains("rotate=a="));
+        assert!(spiral_vf.contains("ow='hypot(iw\\,ih)'"));
+        assert!(spiral_vf.contains("setpts=PTS-STARTPTS+12.500/TB"));
     }
 }

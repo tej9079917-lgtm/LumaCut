@@ -657,6 +657,7 @@ pub fn render_center_preview_card(
                 canvas_rect,
                 &state.project.logo_overlay,
                 standalone_logo_tex,
+                ph,
             );
         }
 

@@ -1,11 +1,14 @@
 package com.example.data
 
 import android.content.Context
+import com.example.model.KeyframeEasing
+import com.example.model.TransformKeyframe
 import com.lumacut.shared.SharedOutroTemplate
 import com.lumacut.shared.SharedWatermarkPlatform
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 enum class WatermarkCorner(val label: String, val offsetX: Float, val offsetY: Float) {
     TOP_LEFT("Top Left", -0.32f, -0.36f),
@@ -87,6 +90,21 @@ enum class LogoFrameShape(val label: String, val cornerDp: Float) {
     BADGE("Badge Pill", 28f)
 }
 
+enum class LogoEntrancePreset(
+    val label: String,
+    val startScale: Float,
+    val startRotationDeg: Float,
+    val durationMs: Long,
+    val easing: KeyframeEasing
+) {
+    NONE("None", 1.0f, 0f, 400L, KeyframeEasing.EASE_OUT),
+    POP_IN("Pop In", 0.25f, 0f, 520L, KeyframeEasing.SPRING),
+    ZOOM_DROP("Zoom Drop", 1.85f, 0f, 560L, KeyframeEasing.EASE_OUT),
+    SPIN_IN("Spin In", 0.40f, -180f, 620L, KeyframeEasing.EASE_OUT),
+    SPIRAL_POP("Spiral Pop", 0.20f, -360f, 720L, KeyframeEasing.SPRING),
+    ELASTIC_TILT("Elastic Tilt", 0.65f, -28f, 680L, KeyframeEasing.BOUNCE)
+}
+
 data class BrandKitConfig(
     val channelName: String = "My Studio",
     val editorName: String = "Edited by Creator",
@@ -122,7 +140,19 @@ data class BrandKitConfig(
     val logoGlowEnabled: Boolean = true,
     val logoBorderEnabled: Boolean = true,
     val logoOverlayScale: Float = 0.24f,     // 0.05..0.55 standalone logo size
-    val logoFadeMs: Long = 400L              // 0..1500ms logo fade in/out
+    val logoFadeMs: Long = 400L,             // 0..1500ms logo fade in/out
+    // Entrance scaling & rotation for standalone timeline logo overlay
+    val logoEntrancePreset: LogoEntrancePreset = LogoEntrancePreset.POP_IN,
+    val logoEntranceStartScale: Float = 0.25f,
+    val logoEntranceStartRotationDeg: Float = 0f,
+    val logoEntranceDurationMs: Long = 520L,
+    val logoEntranceEasing: KeyframeEasing = KeyframeEasing.SPRING,
+    // Entrance scaling & rotation for Custom Outro uploaded channel logo
+    val outroLogoEntrancePreset: LogoEntrancePreset = LogoEntrancePreset.SPIRAL_POP,
+    val outroLogoEntranceStartScale: Float = 0.20f,
+    val outroLogoEntranceStartRotationDeg: Float = -360f,
+    val outroLogoEntranceDurationMs: Long = 720L,
+    val outroLogoEntranceEasing: KeyframeEasing = KeyframeEasing.SPRING
 ) {
     val formattedWatermarkBadge: String
         get() {
@@ -177,6 +207,16 @@ object BrandKitManager {
     private const val KEY_LOGO_BORDER = "logo_border"
     private const val KEY_LOGO_SCALE = "logo_overlay_scale"
     private const val KEY_LOGO_FADE = "logo_fade_ms"
+    private const val KEY_LOGO_ENT_PRESET = "logo_entrance_preset"
+    private const val KEY_LOGO_ENT_SCALE = "logo_entrance_start_scale"
+    private const val KEY_LOGO_ENT_ROT = "logo_entrance_start_rot"
+    private const val KEY_LOGO_ENT_DUR = "logo_entrance_duration_ms"
+    private const val KEY_LOGO_ENT_EASING = "logo_entrance_easing"
+    private const val KEY_OUTRO_LOGO_ENT_PRESET = "outro_logo_entrance_preset"
+    private const val KEY_OUTRO_LOGO_ENT_SCALE = "outro_logo_entrance_start_scale"
+    private const val KEY_OUTRO_LOGO_ENT_ROT = "outro_logo_entrance_start_rot"
+    private const val KEY_OUTRO_LOGO_ENT_DUR = "outro_logo_entrance_duration_ms"
+    private const val KEY_OUTRO_LOGO_ENT_EASING = "outro_logo_entrance_easing"
 
     private val _brandKit = MutableStateFlow(BrandKitConfig())
     val brandKit: StateFlow<BrandKitConfig> = _brandKit.asStateFlow()
@@ -230,7 +270,25 @@ object BrandKitManager {
             logoGlowEnabled = prefs.getBoolean(KEY_LOGO_GLOW, true),
             logoBorderEnabled = prefs.getBoolean(KEY_LOGO_BORDER, true),
             logoOverlayScale = prefs.getFloat(KEY_LOGO_SCALE, 0.24f).coerceIn(0.05f, 0.55f),
-            logoFadeMs = prefs.getLong(KEY_LOGO_FADE, 400L).coerceIn(0L, 1500L)
+            logoFadeMs = prefs.getLong(KEY_LOGO_FADE, 400L).coerceIn(0L, 1500L),
+            logoEntrancePreset = LogoEntrancePreset.entries.firstOrNull {
+                it.name == prefs.getString(KEY_LOGO_ENT_PRESET, null)
+            } ?: LogoEntrancePreset.POP_IN,
+            logoEntranceStartScale = prefs.getFloat(KEY_LOGO_ENT_SCALE, 0.25f).coerceIn(0.10f, 2.50f),
+            logoEntranceStartRotationDeg = prefs.getFloat(KEY_LOGO_ENT_ROT, 0f).coerceIn(-360f, 360f),
+            logoEntranceDurationMs = prefs.getLong(KEY_LOGO_ENT_DUR, 520L).coerceIn(150L, 2_000L),
+            logoEntranceEasing = KeyframeEasing.entries.firstOrNull {
+                it.name == prefs.getString(KEY_LOGO_ENT_EASING, null)
+            } ?: KeyframeEasing.SPRING,
+            outroLogoEntrancePreset = LogoEntrancePreset.entries.firstOrNull {
+                it.name == prefs.getString(KEY_OUTRO_LOGO_ENT_PRESET, null)
+            } ?: LogoEntrancePreset.SPIRAL_POP,
+            outroLogoEntranceStartScale = prefs.getFloat(KEY_OUTRO_LOGO_ENT_SCALE, 0.20f).coerceIn(0.10f, 2.50f),
+            outroLogoEntranceStartRotationDeg = prefs.getFloat(KEY_OUTRO_LOGO_ENT_ROT, -360f).coerceIn(-360f, 360f),
+            outroLogoEntranceDurationMs = prefs.getLong(KEY_OUTRO_LOGO_ENT_DUR, 720L).coerceIn(150L, 2_000L),
+            outroLogoEntranceEasing = KeyframeEasing.entries.firstOrNull {
+                it.name == prefs.getString(KEY_OUTRO_LOGO_ENT_EASING, null)
+            } ?: KeyframeEasing.SPRING
         )
         _brandKit.value = loaded
         return loaded
@@ -243,7 +301,13 @@ object BrandKitManager {
             watermarkScale = config.watermarkScale.coerceIn(0.5f, 1.8f),
             outroDurationMs = config.outroDurationMs.coerceIn(2_000L, 10_000L),
             logoOverlayScale = config.logoOverlayScale.coerceIn(0.05f, 0.55f),
-            logoFadeMs = config.logoFadeMs.coerceIn(0L, 1500L)
+            logoFadeMs = config.logoFadeMs.coerceIn(0L, 1500L),
+            logoEntranceStartScale = config.logoEntranceStartScale.coerceIn(0.10f, 2.50f),
+            logoEntranceStartRotationDeg = config.logoEntranceStartRotationDeg.coerceIn(-360f, 360f),
+            logoEntranceDurationMs = config.logoEntranceDurationMs.coerceIn(150L, 2_000L),
+            outroLogoEntranceStartScale = config.outroLogoEntranceStartScale.coerceIn(0.10f, 2.50f),
+            outroLogoEntranceStartRotationDeg = config.outroLogoEntranceStartRotationDeg.coerceIn(-360f, 360f),
+            outroLogoEntranceDurationMs = config.outroLogoEntranceDurationMs.coerceIn(150L, 2_000L)
         )
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_CHANNEL, sanitized.channelName)
@@ -280,7 +344,62 @@ object BrandKitManager {
             .putBoolean(KEY_LOGO_BORDER, sanitized.logoBorderEnabled)
             .putFloat(KEY_LOGO_SCALE, sanitized.logoOverlayScale)
             .putLong(KEY_LOGO_FADE, sanitized.logoFadeMs)
+            .putString(KEY_LOGO_ENT_PRESET, sanitized.logoEntrancePreset.name)
+            .putFloat(KEY_LOGO_ENT_SCALE, sanitized.logoEntranceStartScale)
+            .putFloat(KEY_LOGO_ENT_ROT, sanitized.logoEntranceStartRotationDeg)
+            .putLong(KEY_LOGO_ENT_DUR, sanitized.logoEntranceDurationMs)
+            .putString(KEY_LOGO_ENT_EASING, sanitized.logoEntranceEasing.name)
+            .putString(KEY_OUTRO_LOGO_ENT_PRESET, sanitized.outroLogoEntrancePreset.name)
+            .putFloat(KEY_OUTRO_LOGO_ENT_SCALE, sanitized.outroLogoEntranceStartScale)
+            .putFloat(KEY_OUTRO_LOGO_ENT_ROT, sanitized.outroLogoEntranceStartRotationDeg)
+            .putLong(KEY_OUTRO_LOGO_ENT_DUR, sanitized.outroLogoEntranceDurationMs)
+            .putString(KEY_OUTRO_LOGO_ENT_EASING, sanitized.outroLogoEntranceEasing.name)
             .apply()
         _brandKit.value = sanitized
+    }
+
+    /**
+     * Generates keyframed entrance scaling and rotation for an OverlayLayer so both
+     * real-time Compose preview and Media3 Transformer export animate identically.
+     */
+    fun buildLogoEntranceKeyframes(
+        targetScale: Float,
+        targetOpacity: Float,
+        offsetX: Float,
+        offsetY: Float,
+        preset: LogoEntrancePreset,
+        startScaleMultiplier: Float,
+        startRotationDeg: Float,
+        durationMs: Long,
+        easing: KeyframeEasing
+    ): List<TransformKeyframe> {
+        val s0 = startScaleMultiplier.coerceIn(0.10f, 2.50f)
+        val r0 = startRotationDeg.coerceIn(-360f, 360f)
+        if (preset == LogoEntrancePreset.NONE && abs(s0 - 1.0f) <= 0.01f && abs(r0) <= 0.5f) {
+            return emptyList()
+        }
+        val safeTargetScale = targetScale.coerceIn(0.05f, 4.0f)
+        val safeOpacity = targetOpacity.coerceIn(0.05f, 1.0f)
+        val dur = durationMs.coerceIn(150L, 2_000L)
+        return listOf(
+            TransformKeyframe(
+                timeOffsetMs = 0L,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                scale = (safeTargetScale * s0).coerceIn(0.05f, 4.0f),
+                rotationDegrees = r0,
+                opacity = 0f,
+                easing = easing
+            ),
+            TransformKeyframe(
+                timeOffsetMs = dur,
+                offsetX = offsetX,
+                offsetY = offsetY,
+                scale = safeTargetScale,
+                rotationDegrees = 0f,
+                opacity = safeOpacity,
+                easing = easing
+            )
+        )
     }
 }

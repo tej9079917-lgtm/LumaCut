@@ -2340,6 +2340,112 @@ impl LogoFrameShape {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogoEntrancePreset {
+    None,
+    PopIn,
+    ZoomDrop,
+    SpinIn,
+    SpiralPop,
+    ElasticTilt,
+}
+
+impl Default for LogoEntrancePreset {
+    fn default() -> Self {
+        Self::PopIn
+    }
+}
+
+impl LogoEntrancePreset {
+    pub const ALL: [LogoEntrancePreset; 6] = [
+        LogoEntrancePreset::None,
+        LogoEntrancePreset::PopIn,
+        LogoEntrancePreset::ZoomDrop,
+        LogoEntrancePreset::SpinIn,
+        LogoEntrancePreset::SpiralPop,
+        LogoEntrancePreset::ElasticTilt,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LogoEntrancePreset::None => "None",
+            LogoEntrancePreset::PopIn => "Pop In",
+            LogoEntrancePreset::ZoomDrop => "Zoom Drop",
+            LogoEntrancePreset::SpinIn => "Spin In",
+            LogoEntrancePreset::SpiralPop => "Spiral Pop",
+            LogoEntrancePreset::ElasticTilt => "Elastic Tilt",
+        }
+    }
+
+    /// Returns `(start_scale, start_rotation_deg, duration_ms, easing)` defaults for this preset.
+    pub fn default_params(self) -> (f32, f32, u64, EasingCurve) {
+        match self {
+            LogoEntrancePreset::None => (1.0, 0.0, 400, EasingCurve::EaseOut),
+            LogoEntrancePreset::PopIn => (0.25, 0.0, 520, EasingCurve::Overshoot),
+            LogoEntrancePreset::ZoomDrop => (1.85, 0.0, 560, EasingCurve::EaseOut),
+            LogoEntrancePreset::SpinIn => (0.40, -180.0, 620, EasingCurve::EaseOut),
+            LogoEntrancePreset::SpiralPop => (0.20, -360.0, 720, EasingCurve::Overshoot),
+            LogoEntrancePreset::ElasticTilt => (0.65, -28.0, 680, EasingCurve::Bounce),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LogoEntranceEval {
+    pub scale_mul: f32,
+    pub rotation_deg: f32,
+    pub alpha_mul: f32,
+}
+
+/// Evaluates entrance scale multiplier, rotation angle (degrees), and alpha fade for a channel logo.
+pub fn evaluate_logo_entrance(
+    preset: LogoEntrancePreset,
+    start_scale: f32,
+    start_rotation_deg: f32,
+    duration_ms: u64,
+    easing: EasingCurve,
+    elapsed_ms: u64,
+) -> LogoEntranceEval {
+    let s0 = start_scale.clamp(0.10, 2.50);
+    let r0 = start_rotation_deg.clamp(-360.0, 360.0);
+    let has_custom_motion = (s0 - 1.0).abs() > 0.01 || r0.abs() > 0.5;
+    if preset == LogoEntrancePreset::None && !has_custom_motion {
+        return LogoEntranceEval {
+            scale_mul: 1.0,
+            rotation_deg: 0.0,
+            alpha_mul: 1.0,
+        };
+    }
+    let dur = duration_ms.clamp(150, 2_000) as f32;
+    let raw_t = (elapsed_ms as f32 / dur).clamp(0.0, 1.0);
+    if raw_t >= 1.0 {
+        return LogoEntranceEval {
+            scale_mul: 1.0,
+            rotation_deg: 0.0,
+            alpha_mul: 1.0,
+        };
+    }
+    let e = easing.evaluate(raw_t);
+    let scale_mul = (s0 + (1.0 - s0) * e).clamp(0.08, 3.0);
+    let rotation_deg = r0 * (1.0 - e);
+    let alpha_mul = (raw_t * 2.2).clamp(0.0, 1.0);
+    LogoEntranceEval {
+        scale_mul,
+        rotation_deg,
+        alpha_mul,
+    }
+}
+
+fn default_logo_entrance_start_scale() -> f32 {
+    0.25
+}
+fn default_logo_entrance_dur_ms() -> u64 {
+    550
+}
+fn default_logo_entrance_easing() -> EasingCurve {
+    EasingCurve::Overshoot
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CustomOutroConfig {
     pub platform: OutroPlatform,
@@ -2383,6 +2489,17 @@ pub struct CustomOutroConfig {
     pub logo_scale: f32,
     #[serde(default = "default_true")]
     pub logo_glow: bool,
+    // Channel Logo Entrance Scaling & Rotation
+    #[serde(default)]
+    pub logo_entrance_preset: LogoEntrancePreset,
+    #[serde(default = "default_logo_entrance_start_scale")]
+    pub logo_entrance_start_scale: f32,
+    #[serde(default)]
+    pub logo_entrance_start_rotation_deg: f32,
+    #[serde(default = "default_logo_entrance_dur_ms")]
+    pub logo_entrance_duration_ms: u64,
+    #[serde(default = "default_logo_entrance_easing")]
+    pub logo_entrance_easing: EasingCurve,
 }
 
 fn default_outro_bg2() -> String {
@@ -2419,6 +2536,11 @@ impl Default for CustomOutroConfig {
             logo_shape: LogoFrameShape::Circle,
             logo_scale: default_logo_scale(),
             logo_glow: true,
+            logo_entrance_preset: LogoEntrancePreset::PopIn,
+            logo_entrance_start_scale: default_logo_entrance_start_scale(),
+            logo_entrance_start_rotation_deg: 0.0,
+            logo_entrance_duration_ms: default_logo_entrance_dur_ms(),
+            logo_entrance_easing: default_logo_entrance_easing(),
         }
     }
 }
@@ -2448,6 +2570,17 @@ pub struct StandaloneLogoConfig {
     pub fade_ms: u64,
     #[serde(default)]
     pub label_text: String,
+    // Entrance Scaling & Rotation
+    #[serde(default)]
+    pub entrance_preset: LogoEntrancePreset,
+    #[serde(default = "default_logo_entrance_start_scale")]
+    pub entrance_start_scale: f32,
+    #[serde(default)]
+    pub entrance_start_rotation_deg: f32,
+    #[serde(default = "default_logo_entrance_dur_ms")]
+    pub entrance_duration_ms: u64,
+    #[serde(default = "default_logo_entrance_easing")]
+    pub entrance_easing: EasingCurve,
 }
 
 fn default_logo_corner() -> WatermarkPosition {
@@ -2477,6 +2610,11 @@ impl Default for StandaloneLogoConfig {
             glow: false,
             fade_ms: default_logo_fade_ms(),
             label_text: String::new(),
+            entrance_preset: LogoEntrancePreset::PopIn,
+            entrance_start_scale: default_logo_entrance_start_scale(),
+            entrance_start_rotation_deg: 0.0,
+            entrance_duration_ms: default_logo_entrance_dur_ms(),
+            entrance_easing: default_logo_entrance_easing(),
         }
     }
 }
@@ -3539,5 +3677,31 @@ mod tests {
 
         assert_eq!(parse_hex_rgb("#0047BB"), [0, 71, 187]);
         assert_eq!(format_hex_rgb([0, 177, 64]), "#00B140");
+    }
+
+    #[test]
+    fn logo_entrance_presets_evaluate_scale_rotation_and_settle() {
+        for preset in LogoEntrancePreset::ALL {
+            let (s0, r0, dur, easing) = preset.default_params();
+            let start = evaluate_logo_entrance(preset, s0, r0, dur, easing, 0);
+            let mid = evaluate_logo_entrance(preset, s0, r0, dur, easing, dur / 2);
+            let end = evaluate_logo_entrance(preset, s0, r0, dur, easing, dur);
+
+            assert!(start.scale_mul.is_finite() && mid.scale_mul.is_finite());
+            assert!(start.rotation_deg.is_finite() && mid.rotation_deg.is_finite());
+            assert!((end.scale_mul - 1.0).abs() < 0.001);
+            assert!(end.rotation_deg.abs() < 0.001);
+            assert!((end.alpha_mul - 1.0).abs() < 0.001);
+        }
+        let spin = evaluate_logo_entrance(
+            LogoEntrancePreset::SpiralPop,
+            0.20,
+            -360.0,
+            720,
+            EasingCurve::Linear,
+            360,
+        );
+        assert!((spin.scale_mul - 0.60).abs() < 0.02);
+        assert!((spin.rotation_deg - (-180.0)).abs() < 1.0);
     }
 }
