@@ -532,6 +532,22 @@ fun EditorScreen(
         }
     }
 
+    val onApplyCaptionSizeToAllWithUndo: (Float) -> Unit = { sizeSp ->
+        val updated = viewModel.applyCaptionSizeToAll(sizeSp)
+        if (updated > 0) {
+            scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                    message = "Applied ${sizeSp.toInt()}sp to $updated captions",
+                    actionLabel = "UNDO",
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    viewModel.undo()
+                }
+            }
+        }
+    }
+
     BackHandler {
         when {
             showRadialMenu -> showRadialMenu = false
@@ -688,6 +704,7 @@ fun EditorScreen(
                             onToggleVoiceover = onToggleVoiceover,
                             onToggleOfflineMic = onToggleOfflineMic,
                             onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
+                            onApplyCaptionSizeToAll = onApplyCaptionSizeToAllWithUndo,
                             activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                             activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                             requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1306,6 +1323,7 @@ fun EditorScreen(
                                     onToggleVoiceover = onToggleVoiceover,
                                     onToggleOfflineMic = onToggleOfflineMic,
                                     onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
+                                    onApplyCaptionSizeToAll = onApplyCaptionSizeToAllWithUndo,
                                     activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                                     activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                                     requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1964,6 +1982,7 @@ private fun ActiveInspectorHost(
     onToggleVoiceover: () -> Unit,
     onToggleOfflineMic: (String, CaptionOutputMode) -> Unit,
     onDeleteAllCaptions: () -> Unit = {},
+    onApplyCaptionSizeToAll: (Float) -> Unit = {},
     activeAiProviderBadge: String,
     activeAssistantBadge: String = "Built-in Gemini",
     requiresGoogleSignInForCloud: Boolean = false,
@@ -2241,6 +2260,7 @@ private fun ActiveInspectorHost(
                     state.timeline.captions.firstOrNull { it.id == id }?.let { viewModel.seekTo(it.startTimeMs) }
                 },
                 onUpdateCaption = { viewModel.updateSelectedCaption(it) },
+                onApplyCaptionSizeToAll = onApplyCaptionSizeToAll,
                 onDeleteSelectedCaption = { viewModel.deleteSelected() },
                 onDeleteAllCaptions = onDeleteAllCaptions,
                 onImportSrt = onImportSrt,

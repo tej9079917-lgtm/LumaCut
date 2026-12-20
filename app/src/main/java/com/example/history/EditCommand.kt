@@ -4,6 +4,8 @@ import com.example.model.AiCutoutSettings
 import com.example.model.AspectRatio
 import com.example.model.AudioClip
 import com.example.model.AudioSettings
+import com.example.model.CAPTION_FONT_SIZE_MAX_SP
+import com.example.model.CAPTION_FONT_SIZE_MIN_SP
 import com.example.model.CanvasBackdrop
 import com.example.model.CaptionClip
 import com.example.model.ClipTransform
@@ -1106,6 +1108,37 @@ data class ClearAllCaptionsCommand(
         state.copy(
             timeline = state.timeline.copy(
                 captions = removedCaptions.sortedBy { it.startTimeMs }
+            )
+        )
+}
+
+data class ApplyCaptionSizeToAllCommand(
+    val newFontSizeSp: Float,
+    val previousSizesById: Map<String, Float>,
+    override val label: String = "Resize All Captions",
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val category: CommandCategory = CommandCategory.CAPTIONS
+    override val mergeKey: String? = null
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState {
+        val clamped = newFontSizeSp.coerceIn(CAPTION_FONT_SIZE_MIN_SP, CAPTION_FONT_SIZE_MAX_SP)
+        return state.copy(
+            timeline = state.timeline.copy(
+                captions = state.timeline.captions.map { cap ->
+                    cap.copy(fontSizeSp = clamped)
+                }
+            )
+        )
+    }
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                captions = state.timeline.captions.map { cap ->
+                    val prev = previousSizesById[cap.id]
+                    if (prev != null) cap.copy(fontSizeSp = prev) else cap
+                }
             )
         )
 }

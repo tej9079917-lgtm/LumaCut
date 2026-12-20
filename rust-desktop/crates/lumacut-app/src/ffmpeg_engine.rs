@@ -1026,7 +1026,7 @@ pub fn build_render_ffmpeg_args(
         }
         let st = cue.start_ms as f64 / 1000.0;
         let en = cue.end_ms.max(cue.start_ms + 250) as f64 / 1000.0;
-        let sz = cue.font_size_px.clamp(16.0, 64.0).round() as u32;
+        let sz = cue.font_size_px.clamp(6.0, 120.0).round() as u32;
         let hex = cue.color_hex.trim().trim_start_matches('#');
         let fcol = if hex.len() == 6 {
             format!("0x{hex}")
@@ -1034,9 +1034,11 @@ pub fn build_render_ffmpeg_args(
             "white".to_string()
         };
         let sub_lbl = format!("vsub{si}");
+        let box_border = ((sz as f32 * 0.28).round() as u32).clamp(3, 24);
+        let shadow_px = ((sz as f32 * 0.07).round() as u32).clamp(1, 4);
         let box_part = if cue.background_plate {
             format!(
-                ":box=1:boxcolor=black@{:.2}:boxborderw=10",
+                ":box=1:boxcolor=black@{:.2}:boxborderw={box_border}",
                 cue.plate_opacity.clamp(0.1, 1.0)
             )
         } else {
@@ -1044,7 +1046,7 @@ pub fn build_render_ffmpeg_args(
         };
         let y_norm = cue.pos_y_norm.clamp(0.1, 0.95);
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.75:shadowx=2:shadowy=2:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
+            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.75:shadowx={shadow_px}:shadowy={shadow_px}:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
         ));
         current_v = sub_lbl;
     }

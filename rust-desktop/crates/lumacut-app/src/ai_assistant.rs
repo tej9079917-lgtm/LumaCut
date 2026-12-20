@@ -65,7 +65,7 @@ impl AiCaptionStylePreset {
     pub fn apply_to_cue(self, cue: &mut SubtitleCue) {
         match self {
             AiCaptionStylePreset::YoutubeClean => {
-                cue.font_size_px = 28.0;
+                cue.font_size_px = 18.0;
                 cue.color_hex = "#FFFFFF".to_string();
                 cue.background_plate = true;
                 cue.plate_opacity = 0.62;
@@ -74,7 +74,7 @@ impl AiCaptionStylePreset {
                 cue.word_pop = false;
             }
             AiCaptionStylePreset::ReelsViral => {
-                cue.font_size_px = 40.0;
+                cue.font_size_px = 26.0;
                 cue.color_hex = "#D9FF00".to_string();
                 cue.background_plate = false;
                 cue.plate_opacity = 0.0;
@@ -83,7 +83,7 @@ impl AiCaptionStylePreset {
                 cue.word_pop = true;
             }
             AiCaptionStylePreset::CinemaLetterbox => {
-                cue.font_size_px = 24.0;
+                cue.font_size_px = 16.0;
                 cue.color_hex = "#F5F0E1".to_string();
                 cue.background_plate = false;
                 cue.plate_opacity = 0.0;
@@ -92,7 +92,7 @@ impl AiCaptionStylePreset {
                 cue.word_pop = false;
             }
             AiCaptionStylePreset::KaraokeBox => {
-                cue.font_size_px = 32.0;
+                cue.font_size_px = 20.0;
                 cue.color_hex = "#FFFFFF".to_string();
                 cue.background_plate = true;
                 cue.plate_opacity = 0.85;
@@ -101,7 +101,7 @@ impl AiCaptionStylePreset {
                 cue.word_pop = true;
             }
             AiCaptionStylePreset::MinimalPodcast => {
-                cue.font_size_px = 26.0;
+                cue.font_size_px = 16.0;
                 cue.color_hex = "#E8ECF2".to_string();
                 cue.background_plate = true;
                 cue.plate_opacity = 0.48;
@@ -126,6 +126,7 @@ pub struct AiSubtitleRequest {
     pub language: String,
     pub max_words_per_cue: usize,
     pub style: AiCaptionStylePreset,
+    pub font_size_px: f32,
     pub uppercase: bool,
     pub include_speaker: bool,
     pub track_index: usize,
@@ -737,7 +738,7 @@ pub fn chunk_script_into_cues(
                 String::new()
             },
             language: language.to_string(),
-            font_size_px: 28.0,
+            font_size_px: crate::models::SUBTITLE_FONT_SIZE_DEFAULT_PX,
             color_hex: "#FFFFFF".to_string(),
             background_plate: true,
             pos_y_norm: 0.86,
@@ -756,6 +757,10 @@ fn finalize_parsed_cues(
     mut cues: Vec<SubtitleCue>,
     req: &AiSubtitleRequest,
 ) -> Vec<SubtitleCue> {
+    let target_size = req.font_size_px.clamp(
+        crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+        crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+    );
     for cue in &mut cues {
         cue.id = new_id();
         cue.track_index = req.track_index;
@@ -767,6 +772,7 @@ fn finalize_parsed_cues(
             cue.speaker.clear();
         }
         req.style.apply_to_cue(cue);
+        cue.font_size_px = target_size;
     }
     cues
 }
@@ -1500,7 +1506,7 @@ pub fn run_ai_script_to_captions_async(
         }
 
         // Local deterministic punctuation & word-rate caption chunker
-        let cues = chunk_script_into_cues(
+        let mut cues = chunk_script_into_cues(
             &raw_input,
             req.timeline_duration_ms,
             req.max_words_per_cue,
@@ -1510,6 +1516,13 @@ pub fn run_ai_script_to_captions_async(
             req.include_speaker,
             req.track_index,
         );
+        let target_size = req.font_size_px.clamp(
+            crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+            crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+        );
+        for cue in &mut cues {
+            cue.font_size_px = target_size;
+        }
         let count = cues.len();
         let _ = tx.send(BackgroundEvent::AiSubtitlesReady {
             cues,

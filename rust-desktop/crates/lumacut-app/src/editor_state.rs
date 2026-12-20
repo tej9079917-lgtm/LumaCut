@@ -219,6 +219,7 @@ pub struct LumaCutState {
     pub ai_sub_translate_lang: String,
     pub ai_sub_max_words: usize,
     pub ai_sub_style: AiCaptionStylePreset,
+    pub ai_sub_font_size_px: f32,
     pub ai_sub_uppercase: bool,
     pub ai_sub_include_speaker: bool,
     pub ai_sub_replace_layer: bool,
@@ -362,6 +363,7 @@ impl LumaCutState {
             ai_sub_translate_lang: "English".to_string(),
             ai_sub_max_words: 6,
             ai_sub_style: AiCaptionStylePreset::YoutubeClean,
+            ai_sub_font_size_px: crate::models::SUBTITLE_FONT_SIZE_DEFAULT_PX,
             ai_sub_uppercase: false,
             ai_sub_include_speaker: false,
             ai_sub_replace_layer: true,
@@ -838,7 +840,10 @@ impl LumaCutState {
                                 track_index: 0,
                                 speaker: "Speaker 1".to_string(),
                                 language: "en".to_string(),
-                                font_size_px: 34.0,
+                                font_size_px: self.ai_sub_font_size_px.clamp(
+                                    crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+                                    crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+                                ),
                                 color_hex: "#FFFFFF".to_string(),
                                 background_plate: true,
                                 pos_y_norm: 0.90,
@@ -967,6 +972,10 @@ impl LumaCutState {
             language: self.ai_sub_language.clone(),
             max_words_per_cue: self.ai_sub_max_words,
             style: self.ai_sub_style,
+            font_size_px: self.ai_sub_font_size_px.clamp(
+                crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+                crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+            ),
             uppercase: self.ai_sub_uppercase,
             include_speaker: self.ai_sub_include_speaker,
             track_index: self.active_subtitle_track,
@@ -1015,6 +1024,10 @@ impl LumaCutState {
             language: self.ai_sub_language.clone(),
             max_words_per_cue: self.ai_sub_max_words,
             style: self.ai_sub_style,
+            font_size_px: self.ai_sub_font_size_px.clamp(
+                crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+                crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+            ),
             uppercase: self.ai_sub_uppercase,
             include_speaker: self.ai_sub_include_speaker,
             track_index: self.active_subtitle_track,
@@ -1175,10 +1188,15 @@ impl LumaCutState {
     ) {
         self.push_undo_snapshot();
         let upper = self.ai_sub_uppercase;
+        let target_size = self.ai_sub_font_size_px.clamp(
+            crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+            crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+        );
         let mut updated = 0usize;
         for cue in &mut self.project.active_seq_mut().subtitle_cues {
             if cue.track_index == track_index {
                 style.apply_to_cue(cue);
+                cue.font_size_px = target_size;
                 if upper {
                     cue.text = cue.text.to_uppercase();
                 }
@@ -1186,11 +1204,51 @@ impl LumaCutState {
             }
         }
         self.status_banner = format!(
-            "Applied '{}' caption style to {updated} cue(s) on Sub{}",
+            "Applied '{}' caption style ({:.0}px) to {updated} cue(s) on Sub{}",
             style.label(),
+            target_size,
             track_index + 1
         );
         self.ai_sub_status = self.status_banner.clone();
+    }
+
+    /// Applies a uniform subtitle font size (clamped to 6..=120px) across either the active
+    /// subtitle layer or all subtitle layers in one atomic Undo step.
+    pub fn apply_subtitle_size_to_all(&mut self, size_px: f32, active_track_only: bool) {
+        let clamped = size_px.clamp(
+            crate::models::SUBTITLE_FONT_SIZE_MIN_PX,
+            crate::models::SUBTITLE_FONT_SIZE_MAX_PX,
+        );
+        self.ai_sub_font_size_px = clamped;
+        let active_trk = self.active_subtitle_track;
+        let count = self
+            .project
+            .active_seq()
+            .subtitle_cues
+            .iter()
+            .filter(|c| !active_track_only || c.track_index == active_trk)
+            .count();
+        if count == 0 {
+            self.status_banner = format!("Default caption size set to {:.0}px", clamped);
+            return;
+        }
+        self.push_undo_snapshot();
+        for cue in &mut self.project.active_seq_mut().subtitle_cues {
+            if !active_track_only || cue.track_index == active_trk {
+                cue.font_size_px = clamped;
+            }
+        }
+        let scope = if active_track_only {
+            format!("Sub{}", active_trk + 1)
+        } else {
+            "all tracks".to_string()
+        };
+        let msg = format!(
+            "Applied {:.0}px to {count} captions on {scope} (Ctrl+Z to undo)",
+            clamped
+        );
+        self.ai_sub_status = msg.clone();
+        self.status_banner = msg;
     }
 
     fn ensure_target_video_clip_mut(&mut self) -> Option<&mut VideoClip> {

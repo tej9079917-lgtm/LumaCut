@@ -2017,6 +2017,21 @@ private fun KaraokeCaptionStageNode(
         }
     }
 
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val stageWidthDp = with(density) { stageWidthPx.toDp().value }.coerceAtLeast(120f)
+    // Export renders relative to a 360dp reference stage width; mirror that ratio in preview
+    // so 6sp looks genuinely micro, 14sp looks crisp cinema-small, and 120sp looks giant.
+    val viewportScale = (stageWidthDp / 360f).coerceIn(0.45f, 2.2f)
+    val clampedSp = caption.fontSizeSp.coerceIn(
+        com.example.model.CAPTION_FONT_SIZE_MIN_SP,
+        com.example.model.CAPTION_FONT_SIZE_MAX_SP
+    )
+    val renderedFontSp = (clampedSp * viewportScale).coerceIn(4f, 140f)
+    val secondaryFontSp = (renderedFontSp * 0.72f).coerceIn(3.5f, 100f)
+    val pillCornerDp = (renderedFontSp * 0.38f).coerceIn(4f, 14f).dp
+    val pillPadH = (renderedFontSp * 0.45f).coerceIn(4f, 20f).dp
+    val pillPadV = (renderedFontSp * 0.22f).coerceIn(2f, 10f).dp
+
     Box(
         modifier = Modifier
             .offset { IntOffset(pxX, pxY) }
@@ -2025,7 +2040,7 @@ private fun KaraokeCaptionStageNode(
                 scaleY = animScale
                 translationY = animTranslateY
             }
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(pillCornerDp))
             .then(
                 if (caption.hasBackgroundPill) {
                     Modifier.background(Color(caption.backgroundPillArgb))
@@ -2033,11 +2048,11 @@ private fun KaraokeCaptionStageNode(
             )
             .then(
                 if (isSelected) {
-                    Modifier.border(1.5.dp, CinemaAmber, RoundedCornerShape(10.dp))
+                    Modifier.border(1.5.dp, CinemaAmber, RoundedCornerShape(pillCornerDp))
                 } else Modifier
             )
             .clickable { onSelect() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .padding(horizontal = pillPadH, vertical = pillPadV)
             .testTag("stage_caption_${caption.id}"),
         contentAlignment = Alignment.Center
     ) {
@@ -2046,12 +2061,13 @@ private fun KaraokeCaptionStageNode(
                 text = annotated,
                 style = TextStyle(
                     fontFamily = fontFamily,
-                    fontSize = caption.fontSizeSp.sp,
+                    fontSize = renderedFontSp.sp,
+                    lineHeight = (renderedFontSp * 1.18f).sp,
                     textAlign = TextAlign.Center,
                     shadow = Shadow(
                         color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
-                        offset = Offset(0f, 2f),
-                        blurRadius = 6f
+                        offset = Offset(0f, (renderedFontSp * 0.08f).coerceIn(0.8f, 3f)),
+                        blurRadius = (renderedFontSp * 0.22f).coerceIn(2f, 8f)
                     )
                 )
             )
@@ -2061,14 +2077,15 @@ private fun KaraokeCaptionStageNode(
                     text = caption.secondaryText,
                     style = TextStyle(
                         fontFamily = fontFamily,
-                        fontSize = (caption.fontSizeSp * 0.72f).coerceAtLeast(12f).sp,
+                        fontSize = secondaryFontSp.sp,
+                        lineHeight = (secondaryFontSp * 1.18f).sp,
                         color = Color(caption.highlightColorArgb).copy(alpha = 0.95f),
                         fontWeight = FontWeight.Medium,
                         textAlign = TextAlign.Center,
                         shadow = Shadow(
                             color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
-                            offset = Offset(0f, 1.5f),
-                            blurRadius = 4f
+                            offset = Offset(0f, 1.2f),
+                            blurRadius = 3f
                         )
                     )
                 )

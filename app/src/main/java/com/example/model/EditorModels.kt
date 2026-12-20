@@ -282,6 +282,10 @@ enum class CaptionAnimationPreset(val displayName: String, val subtitle: String)
     SLIDE_UP("Slide Up", "Smooth rise")
 }
 
+const val CAPTION_FONT_SIZE_MIN_SP = 6f
+const val CAPTION_FONT_SIZE_MAX_SP = 120f
+const val CAPTION_FONT_SIZE_DEFAULT_SP = 14f
+
 @JsonClass(generateAdapter = true)
 data class CaptionClip(
     val id: String = UUID.randomUUID().toString(),
@@ -291,7 +295,7 @@ data class CaptionClip(
     val offsetX: Float = 0f,           // -0.45 .. 0.45 from center
     val offsetY: Float = 0.30f,        // Default lower-third subtitle zone
     val fontId: String = "bundled_montserrat",
-    val fontSizeSp: Float = 26f,
+    val fontSizeSp: Float = CAPTION_FONT_SIZE_DEFAULT_SP,
     val textColorArgb: Long = 0xFFFFFFFF,
     val highlightColorArgb: Long = 0xFFFACC15, // Vibrant yellow active word pop
     val strokeColorArgb: Long = 0xFF000000,

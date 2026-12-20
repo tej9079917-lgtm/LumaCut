@@ -33,6 +33,7 @@ import com.example.history.ClipSpeedSnapshot
 import com.example.history.ColorGradeCommand
 import com.example.history.CommandCategory
 import com.example.history.DeleteAudioClipCommand
+import com.example.history.ApplyCaptionSizeToAllCommand
 import com.example.history.ClearAllCaptionsCommand
 import com.example.history.DeleteCaptionCommand
 import com.example.history.DeleteFxLayerCommand
@@ -4143,6 +4144,34 @@ class EditorViewModel(
         _uiState.update {
             it.copy(
                 autoCaptionStatus = "Deleted ${existing.size} captions (tap Undo to restore)",
+                autoCaptionError = null
+            )
+        }
+        return existing.size
+    }
+
+    /**
+     * Applies a uniform font size (clamped to 6..120sp) to all captions on the timeline
+     * in a single atomic undoable command. Returns the number of captions updated.
+     */
+    fun applyCaptionSizeToAll(fontSizeSp: Float): Int {
+        val existing = _uiState.value.timeline.captions
+        if (existing.isEmpty()) return 0
+        val clamped = fontSizeSp.coerceIn(
+            com.example.model.CAPTION_FONT_SIZE_MIN_SP,
+            com.example.model.CAPTION_FONT_SIZE_MAX_SP
+        )
+        val previousSizes = existing.associate { it.id to it.fontSizeSp }
+        dispatchCommand(
+            command = ApplyCaptionSizeToAllCommand(
+                newFontSizeSp = clamped,
+                previousSizesById = previousSizes,
+                label = "Resize All Captions (${clamped.toInt()}sp)"
+            )
+        )
+        _uiState.update {
+            it.copy(
+                autoCaptionStatus = "Applied ${clamped.toInt()}sp to ${existing.size} captions (tap Undo to revert)",
                 autoCaptionError = null
             )
         }

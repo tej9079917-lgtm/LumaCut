@@ -983,6 +983,10 @@ impl AudioTrackChannel {
     }
 }
 
+pub const SUBTITLE_FONT_SIZE_MIN_PX: f32 = 6.0;
+pub const SUBTITLE_FONT_SIZE_MAX_PX: f32 = 120.0;
+pub const SUBTITLE_FONT_SIZE_DEFAULT_PX: f32 = 16.0;
+
 /// Timed subtitle cue supporting SRT/VTT import, editing, styling, and export.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubtitleCue {
@@ -1016,7 +1020,7 @@ fn default_lang() -> String {
     "en".to_string()
 }
 fn default_sub_size() -> f32 {
-    34.0
+    SUBTITLE_FONT_SIZE_DEFAULT_PX
 }
 fn default_white_hex() -> String {
     "#FFFFFF".to_string()

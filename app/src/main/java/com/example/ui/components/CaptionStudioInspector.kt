@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,6 +46,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +62,8 @@ import androidx.compose.ui.unit.dp
 import com.example.ai.CaptionOutputMode
 import com.example.media.FontResolver
 import com.example.media.OfflineLanguageCatalog
+import com.example.model.CAPTION_FONT_SIZE_MAX_SP
+import com.example.model.CAPTION_FONT_SIZE_MIN_SP
 import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
 import com.example.model.FeatureHelpTopic
@@ -104,6 +108,7 @@ fun CaptionStudioInspector(
     onAddCaption: () -> Unit,
     onSelectCaption: (String) -> Unit,
     onUpdateCaption: ((CaptionClip) -> CaptionClip) -> Unit,
+    onApplyCaptionSizeToAll: (Float) -> Unit = {},
     onDeleteSelectedCaption: () -> Unit,
     onDeleteAllCaptions: () -> Unit = {},
     onImportSrt: () -> Unit,
@@ -872,13 +877,19 @@ fun CaptionStudioInspector(
                     )
                 }
 
-                // Size, Vertical Position & Duration Sliders
-                CaptionSliderRow(
-                    label = "Size",
-                    valueText = "${selectedCaption.fontSizeSp.roundToInt()}sp",
-                    value = selectedCaption.fontSizeSp,
-                    range = 16f..48f,
-                    onValueChange = { sz -> onUpdateCaption { it.copy(fontSizeSp = sz) } }
+                // Full-Range Size Control (6sp .. 120sp) with -/+ Steppers, Quick Presets & Apply to All
+                CaptionSizeControlSection(
+                    currentSizeSp = selectedCaption.fontSizeSp,
+                    totalCaptionCount = captions.size,
+                    onSizeChange = { sz ->
+                        val clamped = sz.coerceIn(CAPTION_FONT_SIZE_MIN_SP, CAPTION_FONT_SIZE_MAX_SP)
+                        onUpdateCaption { it.copy(fontSizeSp = clamped) }
+                    },
+                    onApplyToAll = { sz ->
+                        onApplyCaptionSizeToAll(
+                            sz.coerceIn(CAPTION_FONT_SIZE_MIN_SP, CAPTION_FONT_SIZE_MAX_SP)
+                        )
+                    }
                 )
                 CaptionSliderRow(
                     label = "Vertical",
@@ -946,5 +957,184 @@ private fun CaptionSliderRow(
             color = ChalkWhite,
             modifier = Modifier.width(44.dp)
         )
+    }
+}
+
+@Composable
+private fun CaptionSizeControlSection(
+    currentSizeSp: Float,
+    totalCaptionCount: Int,
+    onSizeChange: (Float) -> Unit,
+    onApplyToAll: (Float) -> Unit
+) {
+    val clamped = currentSizeSp.coerceIn(CAPTION_FONT_SIZE_MIN_SP, CAPTION_FONT_SIZE_MAX_SP)
+    val roundedInt = clamped.roundToInt()
+    val sizePresets = remember {
+        listOf(
+            "Micro 8" to 8f,
+            "XS 10" to 10f,
+            "Cinema 14" to 14f,
+            "Small 18" to 18f,
+            "Med 26" to 26f,
+            "Large 42" to 42f,
+            "XL 64" to 64f,
+            "Huge 96" to 96f,
+            "Max 120" to 120f
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Size",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = SilverMuted
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, CinemaAmber.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .testTag("caption_size_readout")
+                ) {
+                    Text(
+                        text = "${roundedInt}sp",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = CinemaAmber
+                    )
+                }
+            }
+            if (totalCaptionCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AmberContainer)
+                        .border(1.dp, CinemaAmber, RoundedCornerShape(8.dp))
+                        .clickable { onApplyToAll(clamped) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("btn_apply_caption_size_all")
+                ) {
+                    Text(
+                        text = "Apply ${roundedInt}sp to All ($totalCaptionCount)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CinemaAmber,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Precision [-] / [Slider 6..120] / [+] row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = { onSizeChange((roundedInt - 1).toFloat()) },
+                enabled = roundedInt > CAPTION_FONT_SIZE_MIN_SP.toInt(),
+                modifier = Modifier.testTag("btn_caption_size_minus")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ActiveRail)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Remove,
+                        contentDescription = "Decrease caption size",
+                        tint = if (roundedInt > CAPTION_FONT_SIZE_MIN_SP.toInt()) ChalkWhite else SilverMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            Slider(
+                value = clamped,
+                onValueChange = { onSizeChange(it.roundToInt().toFloat()) },
+                valueRange = CAPTION_FONT_SIZE_MIN_SP..CAPTION_FONT_SIZE_MAX_SP,
+                colors = SliderDefaults.colors(
+                    thumbColor = CinemaAmber,
+                    activeTrackColor = CinemaAmber,
+                    inactiveTrackColor = ActiveRail
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("slider_caption_size")
+            )
+
+            IconButton(
+                onClick = { onSizeChange((roundedInt + 1).toFloat()) },
+                enabled = roundedInt < CAPTION_FONT_SIZE_MAX_SP.toInt(),
+                modifier = Modifier.testTag("btn_caption_size_plus")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ActiveRail)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Increase caption size",
+                        tint = if (roundedInt < CAPTION_FONT_SIZE_MAX_SP.toInt()) ChalkWhite else SilverMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // One-tap size jump chips (Micro 8 -> Max 120)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            sizePresets.forEach { (label, presetSp) ->
+                val isSelected = roundedInt == presetSp.roundToInt()
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (isSelected) AmberContainer else ActiveRail)
+                        .border(
+                            1.dp,
+                            if (isSelected) CinemaAmber else BorderHairline,
+                            RoundedCornerShape(7.dp)
+                        )
+                        .clickable { onSizeChange(presetSp) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("caption_size_chip_${presetSp.roundToInt()}")
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) CinemaAmber else ChalkWhite,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }

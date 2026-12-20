@@ -1,4 +1,4 @@
-use crate::models::{new_id, SubtitleCue};
+use crate::models::{new_id, SubtitleCue, SUBTITLE_FONT_SIZE_DEFAULT_PX};
 
 /// Parses standard SubRip (`.srt`) or WebVTT (`.vtt`) subtitle files into editable timeline cues.
 pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
@@ -47,7 +47,7 @@ pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
                     track_index: 0,
                     speaker,
                     language: "en".to_string(),
-                    font_size_px: 34.0,
+                    font_size_px: SUBTITLE_FONT_SIZE_DEFAULT_PX,
                     color_hex: "#FFFFFF".to_string(),
                     background_plate: true,
                     pos_y_norm: 0.90,
@@ -198,7 +198,7 @@ fn try_parse_json_cues(text: &str) -> Option<Vec<SubtitleCue>> {
             track_index: 0,
             speaker,
             language: "en".to_string(),
-            font_size_px: 34.0,
+            font_size_px: SUBTITLE_FONT_SIZE_DEFAULT_PX,
             color_hex: "#FFFFFF".to_string(),
             background_plate: true,
             pos_y_norm: 0.90,
@@ -282,7 +282,7 @@ fn parse_bracketed_timestamp_lines(raw: &str) -> Vec<SubtitleCue> {
                     track_index: 0,
                     speaker,
                     language: "en".to_string(),
-                    font_size_px: 34.0,
+                    font_size_px: SUBTITLE_FONT_SIZE_DEFAULT_PX,
                     color_hex: "#FFFFFF".to_string(),
                     background_plate: true,
                     pos_y_norm: 0.90,

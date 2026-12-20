@@ -9,8 +9,12 @@ import com.example.ai.diagnostics.LiveTranscriptionProbeRunner
 import com.example.ai.diagnostics.TranscriptionAccuracyEvaluator
 import com.example.ai.diagnostics.TranscriptionDiagnosticSuite
 import com.example.ai.diagnostics.TranscriptionSyncEvaluator
+import com.example.history.ApplyCaptionSizeToAllCommand
 import com.example.history.ClearAllCaptionsCommand
 import com.example.history.EditorDocumentState
+import com.example.model.CAPTION_FONT_SIZE_DEFAULT_SP
+import com.example.model.CAPTION_FONT_SIZE_MAX_SP
+import com.example.model.CAPTION_FONT_SIZE_MIN_SP
 import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
 import com.example.model.TimelineDocument
@@ -335,5 +339,38 @@ class TranscriptionDiagnosticSuiteTest {
         val afterUndo = command.undo(afterClear)
         assertEquals(3, afterUndo.timeline.captions.size)
         assertEquals(originalCaptions, afterUndo.timeline.captions)
+    }
+
+    @Test
+    fun `CaptionClip uses Compact Cinema Small default and ApplyCaptionSizeToAllCommand supports 6 to 120 with Undo`() {
+        assertEquals(6f, CAPTION_FONT_SIZE_MIN_SP, 0.001f)
+        assertEquals(120f, CAPTION_FONT_SIZE_MAX_SP, 0.001f)
+        assertEquals(14f, CAPTION_FONT_SIZE_DEFAULT_SP, 0.001f)
+
+        val defaultCap = CaptionClip(id = "c1", text = "Cinema small", startTimeMs = 0L, endTimeMs = 2_000L)
+        assertEquals(14f, defaultCap.fontSizeSp, 0.001f)
+
+        val captions = listOf(
+            defaultCap,
+            CaptionClip(id = "c2", text = "Medium cue", startTimeMs = 2_100L, endTimeMs = 4_000L, fontSizeSp = 28f),
+            CaptionClip(id = "c3", text = "Large cue", startTimeMs = 4_100L, endTimeMs = 6_000L, fontSizeSp = 64f)
+        )
+        val initial = EditorDocumentState(timeline = TimelineDocument(captions = captions))
+        val prevMap = captions.associate { it.id to it.fontSizeSp }
+
+        // Test tiny size (8sp) across all cues + atomic Undo
+        val shrinkCmd = ApplyCaptionSizeToAllCommand(newFontSizeSp = 8f, previousSizesById = prevMap)
+        val afterShrink = shrinkCmd.execute(initial)
+        assertTrue(afterShrink.timeline.captions.all { it.fontSizeSp == 8f })
+
+        val afterUndo = shrinkCmd.undo(afterShrink)
+        assertEquals(listOf(14f, 28f, 64f), afterUndo.timeline.captions.map { it.fontSizeSp })
+
+        // Test clamping at lower (2 -> 6) and upper (180 -> 120) extremes
+        val clampMin = ApplyCaptionSizeToAllCommand(newFontSizeSp = 2f, previousSizesById = prevMap).execute(initial)
+        assertTrue(clampMin.timeline.captions.all { it.fontSizeSp == 6f })
+
+        val clampMax = ApplyCaptionSizeToAllCommand(newFontSizeSp = 180f, previousSizesById = prevMap).execute(initial)
+        assertTrue(clampMax.timeline.captions.all { it.fontSizeSp == 120f })
     }
 }

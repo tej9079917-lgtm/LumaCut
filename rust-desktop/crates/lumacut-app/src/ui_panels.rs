@@ -489,24 +489,26 @@ pub fn render_center_preview_card(
                     raw_line
                 };
                 let sub_col = parse_hex_color(&cue.color_hex, CHALK_WHITE);
-                let sz = (cue.font_size_px * (canvas_h / 720.0)).clamp(10.0, 34.0);
+                let sz = (cue.font_size_px.clamp(6.0, 120.0) * (canvas_h / 720.0)).clamp(4.0, 120.0);
                 let galley = ui
                     .painter()
                     .layout_no_wrap(line.clone(), FontId::proportional(sz), sub_col);
                 // Stack secondary subtitle layers gently above Sub1 if multiple cues overlap
-                let layer_lift = (cue.track_index as f32) * (sz + 14.0);
+                let layer_lift = (cue.track_index as f32) * (sz + (sz * 0.45).clamp(6.0, 20.0));
                 let base_y = (canvas_rect.top() + canvas_h * cue.pos_y_norm.clamp(0.12, 0.95))
                     - layer_lift;
                 let pos = Pos2::new(
                     canvas_rect.center().x,
-                    base_y.clamp(canvas_rect.top() + 18.0, canvas_rect.bottom() - 16.0),
+                    base_y.clamp(canvas_rect.top() + 12.0, canvas_rect.bottom() - 10.0),
                 );
                 if cue.background_plate {
-                    let r = Rect::from_center_size(pos, galley.size() + Vec2::new(16.0, 7.0));
+                    let pad_x = (sz * 0.55).clamp(4.0, 26.0);
+                    let pad_y = (sz * 0.25).clamp(2.0, 14.0);
+                    let r = Rect::from_center_size(pos, galley.size() + Vec2::new(pad_x, pad_y));
                     let a = (cue.plate_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
                     ui.painter().rect_filled(
                         r,
-                        CornerRadius::same(5),
+                        CornerRadius::same((sz * 0.18).clamp(2.0, 10.0).round() as u8),
                         Color32::from_rgba_unmultiplied(0, 0, 0, a),
                     );
                 }
@@ -515,13 +517,17 @@ pub fn render_center_preview_card(
                     pos.y - galley.size().y * 0.5,
                 );
                 if cue.outline_enabled {
+                    let shadow_off = (sz * 0.06).clamp(0.6, 3.0);
                     let shadow = ui.painter().layout_no_wrap(
                         line,
                         FontId::proportional(sz),
                         Color32::from_rgba_unmultiplied(0, 0, 0, 220),
                     );
-                    ui.painter()
-                        .galley(Pos2::new(origin.x + 1.5, origin.y + 1.5), shadow, Color32::BLACK);
+                    ui.painter().galley(
+                        Pos2::new(origin.x + shadow_off, origin.y + shadow_off),
+                        shadow,
+                        Color32::BLACK,
+                    );
                 }
                 ui.painter().galley(origin, galley, sub_col);
             }
@@ -1514,6 +1520,104 @@ fn render_ai_subtitles_tab(
                     }
                 });
 
+                // Full-Range Subtitle Font Size (6..=120 px) with -/+ Steppers, Quick Presets & Apply to All
+                ui.add_space(4.0);
+                let mut cur_sz = state.ai_sub_font_size_px.clamp(6.0, 120.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Font Size:").size(10.5).color(SILVER_MUTED));
+                    if ui
+                        .add_enabled(cur_sz > 6.0, egui::Button::new("−").small())
+                        .on_hover_text("Decrease size by 1px")
+                        .clicked()
+                    {
+                        cur_sz = (cur_sz - 1.0).clamp(6.0, 120.0);
+                        state.ai_sub_font_size_px = cur_sz;
+                    }
+                    ui.scope(|ui| {
+                        ui.spacing_mut().slider_width = 96.0;
+                        if ui
+                            .add(
+                                egui::Slider::new(&mut cur_sz, 6.0..=120.0)
+                                    .step_by(1.0)
+                                    .suffix("px"),
+                            )
+                            .changed()
+                        {
+                            state.ai_sub_font_size_px = cur_sz;
+                        }
+                    });
+                    if ui
+                        .add_enabled(cur_sz < 120.0, egui::Button::new("+").small())
+                        .on_hover_text("Increase size by 1px")
+                        .clicked()
+                    {
+                        cur_sz = (cur_sz + 1.0).clamp(6.0, 120.0);
+                        state.ai_sub_font_size_px = cur_sz;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for &(lbl, px) in &[
+                        ("8", 8.0_f32),
+                        ("12", 12.0),
+                        ("16", 16.0),
+                        ("22", 22.0),
+                        ("32", 32.0),
+                        ("48", 48.0),
+                        ("72", 72.0),
+                        ("96", 96.0),
+                        ("120", 120.0),
+                    ] {
+                        let active = (state.ai_sub_font_size_px - px).abs() < 0.5;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(lbl)
+                                        .size(9.5)
+                                        .color(if active { ON_LIME } else { CHALK_WHITE }),
+                                )
+                                .fill(if active { ELECTRIC_LIME } else { ELEVATED_CTRL }),
+                            )
+                            .clicked()
+                        {
+                            state.ai_sub_font_size_px = px;
+                        }
+                    }
+                });
+                let total_subs = state.project.active_seq().subtitle_cues.len();
+                if total_subs > 0 {
+                    ui.add_space(3.0);
+                    let apply_sz = state.ai_sub_font_size_px.clamp(6.0, 120.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .small_button(
+                                RichText::new(format!(
+                                    "↔ Apply {:.0}px to All ({total_subs})",
+                                    apply_sz
+                                ))
+                                .strong()
+                                .color(ELECTRIC_LIME),
+                            )
+                            .on_hover_text("Resize all subtitle cues on every layer (Ctrl+Z to undo)")
+                            .clicked()
+                        {
+                            state.apply_subtitle_size_to_all(apply_sz, false);
+                        }
+                        if ui
+                            .small_button(
+                                RichText::new(format!(
+                                    "Sub{} only",
+                                    state.active_subtitle_track + 1
+                                ))
+                                .color(TRACK_SUBTITLE_TEAL),
+                            )
+                            .clicked()
+                        {
+                            state.apply_subtitle_size_to_all(apply_sz, true);
+                        }
+                    });
+                }
+
+                ui.add_space(3.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut state.ai_sub_uppercase, "UPPERCASE");
                     ui.checkbox(&mut state.ai_sub_include_speaker, "Speaker");

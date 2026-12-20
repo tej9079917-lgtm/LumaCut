@@ -79,8 +79,13 @@ object OverlayBitmapRenderer {
     ): Bitmap {
         val text = caption.text.trim().ifBlank { " " }
         val typeface = FontResolver.resolveTypeface(context, caption.fontId, availableFonts)
+        val clampedSp = caption.fontSizeSp.coerceIn(
+            com.example.model.CAPTION_FONT_SIZE_MIN_SP,
+            com.example.model.CAPTION_FONT_SIZE_MAX_SP
+        )
         val pixelScale = (exportWidth / 360f).coerceAtLeast(1.5f)
-        val textSizePx = caption.fontSizeSp.coerceIn(14f, 64f) * pixelScale
+        val textSizePx = clampedSp * pixelScale
+        val sizeFactor = (clampedSp / 24f).coerceIn(0.32f, 2.6f)
 
         val normalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             this.typeface = typeface
@@ -99,7 +104,7 @@ object OverlayBitmapRenderer {
             this.textSize = textSizePx
             color = caption.strokeColorArgb.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = (caption.strokeWidthDp * pixelScale).coerceAtLeast(2f)
+            strokeWidth = (caption.strokeWidthDp * sizeFactor * pixelScale).coerceAtLeast(1.2f)
             strokeJoin = Paint.Join.ROUND
             textAlign = Paint.Align.LEFT
         }
@@ -134,10 +139,10 @@ object OverlayBitmapRenderer {
             }
         }
         val maxLineW = measuredLineWidths.maxOrNull() ?: textSizePx
-        val padH = (18f * pixelScale).toInt()
-        val padV = (12f * pixelScale).toInt()
-        val bmpW = (maxLineW + padH * 2).toInt().coerceIn(48, (exportWidth * 0.96f).toInt().coerceAtLeast(64))
-        val bmpH = (lineHeight * lines.size + padV * 2).toInt().coerceIn(48, exportWidth)
+        val padH = (14f * sizeFactor * pixelScale).toInt().coerceAtLeast(8)
+        val padV = (9f * sizeFactor * pixelScale).toInt().coerceAtLeast(5)
+        val bmpW = (maxLineW + padH * 2).toInt().coerceIn(24, (exportWidth * 0.96f).toInt().coerceAtLeast(64))
+        val bmpH = (lineHeight * lines.size + padV * 2).toInt().coerceIn(20, (exportWidth * 1.4f).toInt().coerceAtLeast(64))
 
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -147,7 +152,7 @@ object OverlayBitmapRenderer {
                 color = caption.backgroundPillArgb.toInt()
                 style = Paint.Style.FILL
             }
-            val radius = 14f * pixelScale
+            val radius = (11f * sizeFactor * pixelScale).coerceIn(4f, 36f)
             canvas.drawRoundRect(RectF(0f, 0f, bmpW.toFloat(), bmpH.toFloat()), radius, radius, bgPaint)
         }
 

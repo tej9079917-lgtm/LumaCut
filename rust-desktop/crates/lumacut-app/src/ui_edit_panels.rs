@@ -2295,7 +2295,7 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 track_index: trk,
                 speaker: "Speaker 1".to_string(),
                 language: "en".to_string(),
-                font_size_px: 34.0,
+                font_size_px: state.ai_sub_font_size_px.clamp(6.0, 120.0),
                 color_hex: "#FFFFFF".to_string(),
                 background_plate: true,
                 pos_y_norm: 0.90,
@@ -2354,7 +2354,7 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 for c in &mut state.project.active_seq_mut().subtitle_cues {
                     if c.track_index == trk {
                         c.color_hex = "#FFFFFF".to_string();
-                        c.font_size_px = 34.0;
+                        c.font_size_px = 16.0;
                         c.background_plate = true;
                         c.plate_opacity = 0.72;
                         c.outline_enabled = true;
@@ -2362,12 +2362,13 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         c.pos_y_norm = 0.90;
                     }
                 }
+                state.ai_sub_font_size_px = 16.0;
             }
             if ui.small_button("Viral Reels Pop").clicked() {
                 for c in &mut state.project.active_seq_mut().subtitle_cues {
                     if c.track_index == trk {
                         c.color_hex = "#FFE600".to_string();
-                        c.font_size_px = 42.0;
+                        c.font_size_px = 26.0;
                         c.background_plate = true;
                         c.plate_opacity = 0.85;
                         c.outline_enabled = true;
@@ -2375,24 +2376,27 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         c.pos_y_norm = 0.74;
                     }
                 }
+                state.ai_sub_font_size_px = 26.0;
             }
             if ui.small_button("Minimal Outline").clicked() {
                 for c in &mut state.project.active_seq_mut().subtitle_cues {
                     if c.track_index == trk {
                         c.color_hex = "#FFFFFF".to_string();
-                        c.font_size_px = 32.0;
+                        c.font_size_px = 16.0;
                         c.background_plate = false;
                         c.outline_enabled = true;
                         c.word_pop = false;
                         c.pos_y_norm = 0.91;
                     }
                 }
+                state.ai_sub_font_size_px = 16.0;
             }
         });
     });
 
     ui.add_space(6.0);
     let mut delete_id: Option<String> = None;
+    let mut apply_size_all_px: Option<f32> = None;
     let active_sub_trk = state.active_subtitle_track;
     for cue in &mut state.project.active_seq_mut().subtitle_cues {
         if cue.track_index != active_sub_trk {
@@ -2427,7 +2431,34 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 ui.label(RichText::new("Hex:").color(SILVER_MUTED).size(10.0));
                 ui.add(egui::TextEdit::singleline(&mut cue.color_hex).desired_width(66.0));
             });
-            ui.add(egui::Slider::new(&mut cue.font_size_px, 18.0..=64.0).text("Size px"));
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(cue.font_size_px > 6.0, egui::Button::new("−").small())
+                    .on_hover_text("Decrease size by 1px")
+                    .clicked()
+                {
+                    cue.font_size_px = (cue.font_size_px - 1.0).clamp(6.0, 120.0);
+                }
+                ui.add(
+                    egui::Slider::new(&mut cue.font_size_px, 6.0..=120.0)
+                        .step_by(1.0)
+                        .text("px"),
+                );
+                if ui
+                    .add_enabled(cue.font_size_px < 120.0, egui::Button::new("+").small())
+                    .on_hover_text("Increase size by 1px")
+                    .clicked()
+                {
+                    cue.font_size_px = (cue.font_size_px + 1.0).clamp(6.0, 120.0);
+                }
+                if ui
+                    .small_button(RichText::new("Apply All").color(ELECTRIC_LIME))
+                    .on_hover_text("Apply this exact size to all subtitles (Ctrl+Z to undo)")
+                    .clicked()
+                {
+                    apply_size_all_px = Some(cue.font_size_px);
+                }
+            });
             ui.add(egui::Slider::new(&mut cue.pos_y_norm, 0.15..=0.95).text("Vertical Y"));
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut cue.background_plate, "Plate");
@@ -2446,6 +2477,9 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             .active_seq_mut()
             .subtitle_cues
             .retain(|c| c.id != did);
+    }
+    if let Some(sz) = apply_size_all_px {
+        state.apply_subtitle_size_to_all(sz, false);
     }
 }
 
