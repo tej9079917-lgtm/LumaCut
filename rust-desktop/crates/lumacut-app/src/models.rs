@@ -637,6 +637,7 @@ pub enum VfxNodeKind {
     LumaKey,
     GaussianBlur,
     DirectionalBlur,
+    MotionBlur,
     Glow,
     Sharpen,
     FilmGrain,
@@ -658,11 +659,12 @@ pub enum VfxNodeKind {
 }
 
 impl VfxNodeKind {
-    pub const ADDABLE: [VfxNodeKind; 21] = [
+    pub const ADDABLE: [VfxNodeKind; 22] = [
         VfxNodeKind::ChromaKey,
         VfxNodeKind::LumaKey,
         VfxNodeKind::GaussianBlur,
         VfxNodeKind::DirectionalBlur,
+        VfxNodeKind::MotionBlur,
         VfxNodeKind::Glow,
         VfxNodeKind::Sharpen,
         VfxNodeKind::FilmGrain,
@@ -689,6 +691,7 @@ impl VfxNodeKind {
             VfxNodeKind::LumaKey => "Luma Key",
             VfxNodeKind::GaussianBlur => "Gaussian Blur",
             VfxNodeKind::DirectionalBlur => "Directional Blur",
+            VfxNodeKind::MotionBlur => "Motion Blur",
             VfxNodeKind::Glow => "Bloom Glow",
             VfxNodeKind::Sharpen => "Unsharp Mask",
             VfxNodeKind::FilmGrain => "Film Grain",
@@ -769,6 +772,20 @@ impl VfxNode {
             VfxNodeKind::DirectionalBlur => {
                 let rad = (1.0 + self.amount * 14.0).round() as i32;
                 Some(format!("boxblur={rad}:1:0:1"))
+            }
+            VfxNodeKind::MotionBlur => {
+                let shutter = (self.amount.clamp(0.0, 1.0) * 0.7
+                    + (self.anim_speed.clamp(0.1, 4.0) / 4.0) * 0.3)
+                    .clamp(0.0, 1.0);
+                let frames = (2.0 + shutter * 5.0).round().clamp(2.0, 7.0) as usize;
+                let decay = (0.45 + self.secondary.clamp(0.0, 1.0) * 0.45).clamp(0.35, 0.90);
+                let weights: Vec<String> = (0..frames)
+                    .map(|i| format!("{:.2}", decay.powi(i as i32)))
+                    .collect();
+                Some(format!(
+                    "tmix=frames={frames}:weights='{}'",
+                    weights.join(" ")
+                ))
             }
             VfxNodeKind::Glow => {
                 let sigma = (1.0 + self.amount * 6.0).clamp(1.0, 8.0);
@@ -3703,5 +3720,80 @@ mod tests {
         );
         assert!((spin.scale_mul - 0.60).abs() < 0.02);
         assert!((spin.rotation_deg - (-180.0)).abs() < 1.0);
+    }
+
+    #[test]
+    fn vfx_motion_blur_node_compiles_tmix_and_respects_bypass() {
+        assert_eq!(VfxNodeKind::MotionBlur.label(), "Motion Blur");
+        assert!(VfxNodeKind::ADDABLE.contains(&VfxNodeKind::MotionBlur));
+
+        let mut graph = VfxNodeGraph::default();
+        graph.insert_node_before_output(VfxNodeKind::MotionBlur);
+        let node = graph
+            .nodes
+            .iter_mut()
+            .find(|n| n.kind == VfxNodeKind::MotionBlur)
+            .expect("MotionBlur node inserted");
+        node.amount = 0.2;
+        node.anim_speed = 0.5;
+        let subtle = node.compile_vf().expect("subtle tmix filter");
+        assert!(subtle.starts_with("tmix=frames="));
+        assert!(subtle.contains(":weights='1.00 "));
+
+        node.amount = 1.0;
+        node.anim_speed = 4.0;
+        let heavy = node.compile_vf().expect("heavy tmix filter");
+        assert!(heavy.starts_with("tmix=frames=7:weights='"));
+
+        node.enabled = false;
+        assert!(node.compile_vf().is_none());
+    }
+
+    #[test]
+    fn all_addable_vfx_nodes_and_templates_compile_cleanly() {
+        assert_eq!(VfxNodeKind::ADDABLE.len(), 22);
+        for kind in VfxNodeKind::ADDABLE {
+            assert!(!kind.label().is_empty());
+            let mut graph = VfxNodeGraph::default();
+            graph.insert_node_before_output(kind);
+            if let Some(node) = graph.nodes.iter_mut().find(|n| n.kind == kind) {
+                if kind == VfxNodeKind::Transform {
+                    node.amount = 0.85;
+                }
+                let vf = node.compile_vf();
+                if kind != VfxNodeKind::Merge {
+                    assert!(
+                        vf.as_deref().map(|s| !s.is_empty()).unwrap_or(false),
+                        "Expected non-empty FFmpeg filter for {:?}",
+                        kind
+                    );
+                }
+            }
+        }
+
+        // Verify all 5 One-Click VFX Templates compile cleanly in order
+        let templates: &[&[VfxNodeKind]] = &[
+            &[VfxNodeKind::Glow, VfxNodeKind::FilmGrain, VfxNodeKind::Vignette],
+            &[VfxNodeKind::ChromaKey, VfxNodeKind::Sharpen],
+            &[VfxNodeKind::ChromaticAberration, VfxNodeKind::ShapeMask],
+            &[
+                VfxNodeKind::GlitchVhs,
+                VfxNodeKind::ChromaticAberration,
+                VfxNodeKind::Vignette,
+            ],
+            &[
+                VfxNodeKind::CameraShake,
+                VfxNodeKind::LightLeak,
+                VfxNodeKind::MotionBlur,
+            ],
+        ];
+        for tpl in templates {
+            let mut graph = VfxNodeGraph::default();
+            for &kind in *tpl {
+                graph.insert_node_before_output(kind);
+            }
+            let filters = graph.compile_vf();
+            assert_eq!(filters.len(), tpl.len());
+        }
     }
 }
