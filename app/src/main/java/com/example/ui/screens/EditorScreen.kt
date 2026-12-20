@@ -701,6 +701,13 @@ fun EditorScreen(
                             onQuickImportPhoto = {
                                 pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                             },
+                            previewFilterPreset = state.previewFilterPreset,
+                            previewFxType = state.previewFxType,
+                            previewTransitionType = state.previewTransitionType,
+                            previewTitleSpec = state.previewTitleSpec,
+                            onVideoClockSample = { cid, pos, buf ->
+                                viewModel.reportVideoPlaybackClock(cid, pos, buf)
+                            },
                             modifier = mod
                         )
                     },
@@ -977,6 +984,13 @@ fun EditorScreen(
                                     onQuickImportPhoto = {
                                         pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     },
+                                    previewFilterPreset = state.previewFilterPreset,
+                                    previewFxType = state.previewFxType,
+                                    previewTransitionType = state.previewTransitionType,
+                                    previewTitleSpec = state.previewTitleSpec,
+                                    onVideoClockSample = { cid, pos, buf ->
+                                        viewModel.reportVideoPlaybackClock(cid, pos, buf)
+                                    },
                                     modifier = Modifier.fillMaxSize()
                                 )
                                 if (state.timeline.mainClips.isNotEmpty()) {
@@ -1134,6 +1148,13 @@ fun EditorScreen(
                                     },
                                     onQuickImportPhoto = {
                                         pickMainPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    previewFilterPreset = state.previewFilterPreset,
+                                    previewFxType = state.previewFxType,
+                                    previewTransitionType = state.previewTransitionType,
+                                    previewTitleSpec = state.previewTitleSpec,
+                                    onVideoClockSample = { cid, pos, buf ->
+                                        viewModel.reportVideoPlaybackClock(cid, pos, buf)
                                     },
                                     modifier = Modifier.fillMaxSize()
                                 )
@@ -1619,7 +1640,11 @@ fun EditorScreen(
                 showTransitionPickerModal = false
                 addOnStoreCategory = category
             },
-            onDismiss = { showTransitionPickerModal = false }
+            onPreviewTransition = { viewModel.setPreviewTransition(it) },
+            onDismiss = {
+                viewModel.setPreviewTransition(null)
+                showTransitionPickerModal = false
+            }
         )
     }
 
@@ -1668,7 +1693,11 @@ fun EditorScreen(
                 showVisualFilterGallery = false
                 addOnStoreCategory = category
             },
-            onDismiss = { showVisualFilterGallery = false }
+            onPreviewFilter = { viewModel.setPreviewFilter(it) },
+            onDismiss = {
+                viewModel.setPreviewFilter(null)
+                showVisualFilterGallery = false
+            }
         )
     }
 
@@ -2096,7 +2125,12 @@ private fun ActiveInspectorHost(
                     }
                 },
                 onOpenFullModal = onOpenTransitionPickerModal,
-                onClose = { viewModel.closeInspector() }
+                previewTransitionType = state.previewTransitionType,
+                onPreviewTransition = { viewModel.setPreviewTransition(it) },
+                onClose = {
+                    viewModel.setPreviewTransition(null)
+                    viewModel.closeInspector()
+                }
             )
         }
         InspectorTab.KEYFRAMES -> {
@@ -2209,7 +2243,12 @@ private fun ActiveInspectorHost(
                 onSelectFx = { id -> viewModel.selectFxLayer(id) },
                 onUpdateFx = { transform -> viewModel.updateSelectedFxLayer(transform) },
                 onDeleteSelectedFx = { viewModel.deleteSelected() },
-                onClose = { viewModel.closeInspector() },
+                previewFxType = state.previewFxType,
+                onPreviewFx = { viewModel.setPreviewFx(it) },
+                onClose = {
+                    viewModel.setPreviewFx(null)
+                    viewModel.closeInspector()
+                },
                 compactDocked = compactDocked
             )
         }
@@ -2310,7 +2349,18 @@ private fun ActiveInspectorHost(
             LowerThirdTemplatesInspector(
                 availableFonts = fonts,
                 onInsertTemplate = { viewModel.insertLowerThirdTemplate(it) },
-                onClose = { viewModel.closeInspector() }
+                timelineTitles = state.timeline.overlays,
+                selectedOverlayId = (state.selection as? SelectedItem.OverlayItem)?.overlayId,
+                previewTitleSpec = state.previewTitleSpec,
+                onPreviewTitle = { viewModel.setPreviewTitle(it) },
+                onAddBlankTitle = { viewModel.addTextOverlay() },
+                onEditTitle = { id -> viewModel.selectAndJumpToOverlay(id, openTextEditor = true) },
+                onDuplicateTitle = { id -> viewModel.duplicateOverlayById(id) },
+                onDeleteTitle = { id -> viewModel.deleteOverlayById(id) },
+                onClose = {
+                    viewModel.setPreviewTitle(null)
+                    viewModel.closeInspector()
+                }
             )
         }
         InspectorTab.AI_STUDIO -> {
@@ -2346,6 +2396,10 @@ private fun ActiveInspectorHost(
                     onImportFont = onImportFont,
                     onMoveLayerZ = { up -> viewModel.reorderOverlayZ(overlay.id, up) },
                     onResetTransform = { viewModel.resetOverlayTransform(overlay.id) },
+                    onDuplicateTitle = { viewModel.duplicateOverlayById(overlay.id) },
+                    onSplitTitle = { viewModel.splitOverlayByIdAtPlayhead(overlay.id) },
+                    onResetStyle = { viewModel.resetSelectedTextStyle() },
+                    onDeleteTitle = { viewModel.deleteOverlayById(overlay.id) },
                     onClose = { viewModel.closeInspector() }
                 )
             }

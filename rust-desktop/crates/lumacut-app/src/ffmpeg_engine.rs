@@ -1046,32 +1046,67 @@ pub fn build_render_ffmpeg_args(
         }
         let st = ov.start_time_ms as f64 / 1000.0;
         let en = (ov.start_time_ms + ov.duration_ms.max(250)) as f64 / 1000.0;
-        let clean = if let Some(ref outro) = ov.outro {
+        let raw_title = if let Some(ref outro) = ov.outro {
             format!("{} • {} • {}", outro.channel_name, outro.handle, outro.cta_text)
+        } else if !ov.subtitle.trim().is_empty() {
+            format!("{} — {}", ov.text.trim(), ov.subtitle.trim())
         } else {
             ov.text.clone()
-        }
-        .trim()
-        .replace('\'', "")
-        .replace(':', "\\:");
+        };
+        let shaped = if ov.uppercase {
+            raw_title.to_uppercase()
+        } else {
+            raw_title
+        };
+        let clean = shaped
+            .trim()
+            .replace('\'', "")
+            .replace(':', "\\:");
         if !clean.is_empty() {
-            let sz = ov.font_size_px.clamp(16.0, 88.0).round() as u32;
+            let sz = (ov.font_size_px * ov.scale.clamp(0.35, 3.0))
+                .clamp(14.0, 128.0)
+                .round() as u32;
+            let op = ov.opacity.clamp(0.05, 1.0);
             let hex = ov.color_hex.trim().trim_start_matches('#');
             let fcol = if hex.len() == 6 {
-                format!("0x{hex}")
+                format!("0x{hex}@{op:.2}")
             } else {
-                "white".to_string()
+                format!("white@{op:.2}")
             };
             let px = ov.pos_x_norm.clamp(0.05, 0.95);
             let py = ov.pos_y_norm.clamp(0.05, 0.95);
             let box_part = if ov.background_plate || ov.outro.is_some() {
-                ":box=1:boxcolor=black@0.72:boxborderw=14"
+                let phex = ov.plate_color_hex.trim().trim_start_matches('#');
+                let pcol = if phex.len() == 6 {
+                    format!("0x{phex}")
+                } else {
+                    "black".to_string()
+                };
+                let pa = (ov.plate_opacity.clamp(0.0, 1.0) * op).clamp(0.05, 1.0);
+                format!(":box=1:boxcolor={pcol}@{pa:.2}:boxborderw=14")
             } else {
-                ""
+                String::new()
+            };
+            let border_part = if ov.outline_enabled {
+                let ohex = ov.outline_color_hex.trim().trim_start_matches('#');
+                let ocol = if ohex.len() == 6 {
+                    format!("0x{ohex}@{op:.2}")
+                } else {
+                    format!("black@{op:.2}")
+                };
+                let ow = ov.outline_width.clamp(1.0, 8.0).round() as u32;
+                format!(":borderw={ow}:bordercolor={ocol}")
+            } else {
+                String::new()
+            };
+            let shadow_part = if ov.shadow_enabled {
+                format!(":shadowcolor=black@{:.2}:shadowx=2:shadowy=2", (0.72 * op).clamp(0.05, 0.9))
+            } else {
+                String::new()
             };
             let t_lbl = format!("vtxt{ti}");
             filter_parts.push(format!(
-                "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.7:shadowx=2:shadowy=2:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
+                "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}{border_part}{shadow_part}:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
             ));
             current_v = t_lbl;
         }

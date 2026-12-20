@@ -84,8 +84,13 @@ fun TransitionInspector(
     onPreviewSeam: () -> Unit,
     onApplyAll: () -> Unit,
     onClose: () -> Unit,
+    previewTransitionType: TransitionType? = null,
+    onPreviewTransition: (TransitionType?) -> Unit = {},
     onOpenFullModal: (() -> Unit)? = null
 ) {
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPreviewTransition(null) }
+    }
     var activeCategory by remember { mutableStateOf(TransitionCategory.ALL) }
     val filteredTypes = remember(activeCategory) {
         if (activeCategory == TransitionCategory.ALL) {
@@ -278,7 +283,7 @@ fun TransitionInspector(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // 3. Visual Transition Effect Cards
+            // 3. Visual Transition Effect Cards with Live Monitor Preview toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -288,11 +293,34 @@ fun TransitionInspector(
             ) {
                 filteredTypes.forEach { type ->
                     val selected = spec.type == type
-                    TransitionVisualCard(
-                        type = type,
-                        selected = selected,
-                        onClick = { onUpdate(type, spec.durationMs) }
-                    )
+                    val isLivePreviewing = previewTransitionType == type
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TransitionVisualCard(
+                            type = type,
+                            selected = selected || isLivePreviewing,
+                            onClick = {
+                                onPreviewTransition(null)
+                                onUpdate(type, spec.durationMs)
+                            }
+                        )
+                        if (type != TransitionType.NONE) {
+                            TextButton(
+                                onClick = {
+                                    onPreviewTransition(if (isLivePreviewing) null else type)
+                                },
+                                modifier = Modifier.testTag("transition_live_preview_${type.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = if (isLivePreviewing) "Stop" else "Preview",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isLivePreviewing) CinemaAmber else SilverMuted
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

@@ -898,6 +898,15 @@ data class OverlayLayer(
     val hasBackground: Boolean = false,
     val textMotionPreset: TextMotionPreset = TextMotionPreset.NONE,
     val textMotionDurationMs: Long = 900L,
+    val subtitle: String = "",
+    val isBold: Boolean = false,
+    val isItalic: Boolean = false,
+    val isUppercase: Boolean = false,
+    val textAlignment: Int = 1,
+    val letterSpacingSp: Float = 0f,
+    val strokeWidthPx: Float = 6f,
+    val exitMotionPreset: TextMotionPreset = TextMotionPreset.NONE,
+    val exitMotionDurationMs: Long = 500L,
     val aiCutout: AiCutoutSettings = AiCutoutSettings(),
     val mask: MaskSettings = MaskSettings(),
     val motionTrack: MotionTrackData = MotionTrackData(),
@@ -1225,3 +1234,66 @@ fun formatShortDuration(ms: Long): String {
     val seconds = totalSeconds % 60L
     return String.format("%d:%02d", minutes, seconds)
 }
+
+data class TitlePreviewSpec(
+    val name: String,
+    val text: String,
+    val subtitle: String = "",
+    val fontId: String = "bundled_bebas_neue",
+    val fontSizeSp: Float = 36f,
+    val textColorArgb: Long = 0xFFFFFFFF,
+    val strokeColorArgb: Long = 0xFF000000,
+    val hasStroke: Boolean = true,
+    val hasDropShadow: Boolean = true,
+    val backgroundColorArgb: Long = 0xCC0B0C0E,
+    val hasBackground: Boolean = false,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0.25f,
+    val motionPreset: TextMotionPreset = TextMotionPreset.SLIDE_UP,
+    val isBold: Boolean = true,
+    val isUppercase: Boolean = false,
+    val textAlignment: Int = 1
+)
+
+enum class PlaybackSyncAction {
+    KEEP_PLAYING,
+    SEEK_EXACT,
+    LOAD_MEDIA
+}
+
+object PlaybackSyncPlanner {
+    fun decideClipTransition(
+        loadedUri: String?,
+        targetUri: String,
+        loadedClipId: String?,
+        targetClipId: String,
+        isPlaying: Boolean,
+        currentPlayerPosMs: Long,
+        targetSourcePosMs: Long
+    ): PlaybackSyncAction {
+        if (loadedUri != targetUri) return PlaybackSyncAction.LOAD_MEDIA
+        if (loadedClipId != targetClipId) {
+            if (isPlaying && kotlin.math.abs(currentPlayerPosMs - targetSourcePosMs) <= 280L) {
+                return PlaybackSyncAction.KEEP_PLAYING
+            }
+            return PlaybackSyncAction.SEEK_EXACT
+        }
+        return PlaybackSyncAction.KEEP_PLAYING
+    }
+
+    fun shouldDriftCorrect(
+        isPlaying: Boolean,
+        isBuffering: Boolean,
+        isPlayerReadyAndPlaying: Boolean,
+        currentPlayerPosMs: Long,
+        targetSourcePosMs: Long,
+        clipSpeed: Float,
+        elapsedSinceLastSeekMs: Long
+    ): Boolean {
+        if (!isPlaying || isBuffering || !isPlayerReadyAndPlaying) return false
+        if (elapsedSinceLastSeekMs < 1_200L) return false
+        val toleranceMs = (850f * clipSpeed.coerceIn(0.25f, 4f)).toLong().coerceAtLeast(650L)
+        return kotlin.math.abs(currentPlayerPosMs - targetSourcePosMs) > toleranceMs
+    }
+}
+

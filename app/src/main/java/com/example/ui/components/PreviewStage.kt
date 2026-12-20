@@ -11,7 +11,11 @@ import android.view.ViewGroup
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -98,6 +102,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -113,6 +118,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -144,12 +150,15 @@ import com.example.model.OverlayBlendMode
 import com.example.model.OverlayGestureMath
 import com.example.model.OverlayLayer
 import com.example.model.OverlayType
+import com.example.model.PlaybackSyncAction
+import com.example.model.PlaybackSyncPlanner
 import com.example.model.SafeZoneOverlay
 import com.example.model.StudioFont
 import com.example.model.TextMotionEvaluator
 import com.example.model.TextMotionFrame
 import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
+import com.example.model.TitlePreviewSpec
 import com.example.model.TransitionType
 import com.example.model.TransitionVisualEvaluator
 import com.example.model.TransitionVisualState
@@ -207,15 +216,24 @@ fun PreviewStage(
     onDeleteOverlay: (String) -> Unit,
     onQuickImportVideo: () -> Unit,
     onQuickImportPhoto: () -> Unit,
+    previewFilterPreset: FilterPreset? = null,
+    previewFxType: FxType? = null,
+    previewTransitionType: TransitionType? = null,
+    previewTitleSpec: TitlePreviewSpec? = null,
+    onVideoClockSample: (clipId: String?, sourcePosMs: Long, isBuffering: Boolean) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    // Primary ExoPlayer + explicit DefaultTrackSelector for deterministic audio track muting
+    // Primary ExoPlayer + fast-start DefaultLoadControl + explicit DefaultTrackSelector
     val videoTrackSelector = remember(context) { DefaultTrackSelector(context) }
     val videoPlayer = remember(context, videoTrackSelector) {
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 15_000, 250, 500)
+            .build()
         ExoPlayer.Builder(context)
             .setTrackSelector(videoTrackSelector)
+            .setLoadControl(loadControl)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
@@ -271,11 +289,40 @@ fun PreviewStage(
     val latestPlayheadMs by rememberUpdatedState(playheadMs)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
     val latestActiveRange by rememberUpdatedState(activeRange)
+    val latestOnVideoClockSample by rememberUpdatedState(onVideoClockSample)
 
     var loadedVideoUri by remember { mutableStateOf<String?>(null) }
     var loadedClipId by remember { mutableStateOf<String?>(null) }
+    var isVideoBuffering by remember { mutableStateOf(false) }
     var lastMainDriftSeekWallMs by remember { mutableLongStateOf(0L) }
     var lastMainScrubSeekWallMs by remember { mutableLongStateOf(0L) }
+
+    DisposableEffect(videoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                val buffering = playbackState == Player.STATE_BUFFERING
+                isVideoBuffering = buffering
+                latestOnVideoClockSample(loadedClipId, videoPlayer.currentPosition, buffering)
+            }
+        }
+        videoPlayer.addListener(listener)
+        onDispose {
+            videoPlayer.removeListener(listener)
+        }
+    }
+
+    // Smooth hardware clock feedback from ExoPlayer to EditorViewModel during active video playback
+    LaunchedEffect(isPlaying, loadedClipId) {
+        while (isPlaying) {
+            delay(33L)
+            val clipId = loadedClipId
+            val buffering = videoPlayer.playbackState == Player.STATE_BUFFERING
+            isVideoBuffering = buffering
+            if (clipId != null && (buffering || (videoPlayer.playbackState == Player.STATE_READY && videoPlayer.isPlaying))) {
+                latestOnVideoClockSample(clipId, videoPlayer.currentPosition, buffering)
+            }
+        }
+    }
 
     fun computeSourcePosMs(range: com.example.model.ClipTimeRange, timeMs: Long): Long {
         val clip = range.clip
@@ -351,22 +398,39 @@ fun PreviewStage(
             syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = initialGain)
 
             val targetPos = computeSourcePosMs(range, latestPlayheadMs)
-            if (loadedVideoUri != resolvedUri) {
-                loadedVideoUri = resolvedUri
-                loadedClipId = clip.id
-                videoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(resolvedUri)))
-                videoPlayer.prepare()
-                videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-                videoPlayer.seekTo(targetPos)
-                lastMainDriftSeekWallMs = SystemClock.elapsedRealtime()
-            } else if (loadedClipId != clip.id) {
-                loadedClipId = clip.id
-                videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-                videoPlayer.seekTo(targetPos)
-                lastMainDriftSeekWallMs = SystemClock.elapsedRealtime()
+            val decision = PlaybackSyncPlanner.decideClipTransition(
+                loadedUri = loadedVideoUri,
+                targetUri = resolvedUri,
+                loadedClipId = loadedClipId,
+                targetClipId = clip.id,
+                isPlaying = latestIsPlaying,
+                currentPlayerPosMs = videoPlayer.currentPosition,
+                targetSourcePosMs = targetPos
+            )
+            when (decision) {
+                PlaybackSyncAction.LOAD_MEDIA -> {
+                    loadedVideoUri = resolvedUri
+                    loadedClipId = clip.id
+                    videoPlayer.setSeekParameters(if (targetPos > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
+                    // Pass startPositionMs directly so ExoPlayer starts at the exact cut offset instead of frame 0
+                    videoPlayer.setMediaItem(MediaItem.fromUri(Uri.parse(resolvedUri)), targetPos)
+                    videoPlayer.prepare()
+                    lastMainDriftSeekWallMs = SystemClock.elapsedRealtime()
+                }
+                PlaybackSyncAction.SEEK_EXACT -> {
+                    loadedClipId = clip.id
+                    videoPlayer.setSeekParameters(if (targetPos > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
+                    videoPlayer.seekTo(targetPos)
+                    lastMainDriftSeekWallMs = SystemClock.elapsedRealtime()
+                }
+                PlaybackSyncAction.KEEP_PLAYING -> {
+                    // Seamless cut pass inside the same source file: zero seek, zero buffer flush
+                    loadedClipId = clip.id
+                }
             }
         } else {
             loadedClipId = null
+            isVideoBuffering = false
             videoPlayer.playWhenReady = false
             videoPlayer.pause()
         }
@@ -391,8 +455,8 @@ fun PreviewStage(
 
             if (isPlaying) {
                 val targetPos = computeSourcePosMs(range, latestPlayheadMs)
-                videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-                if (abs(videoPlayer.currentPosition - targetPos) > 140L) {
+                if (abs(videoPlayer.currentPosition - targetPos) > 280L) {
+                    videoPlayer.setSeekParameters(if (targetPos > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
                     videoPlayer.seekTo(targetPos)
                     lastMainDriftSeekWallMs = SystemClock.elapsedRealtime()
                 }
@@ -474,19 +538,21 @@ fun PreviewStage(
             )
             syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = gain)
 
-            // Only correct large drift while ExoPlayer is READY and actively playing, with cooldown
-            if (isPlaying &&
-                videoPlayer.playbackState == Player.STATE_READY &&
-                videoPlayer.isPlaying
-            ) {
-                val now = SystemClock.elapsedRealtime()
-                val driftTolerance = (700L * clip.safeSpeed).toLong().coerceAtLeast(550L)
-                val drift = abs(videoPlayer.currentPosition - sourcePosMs)
-                if (drift > driftTolerance && (now - lastMainDriftSeekWallMs) > 950L) {
-                    lastMainDriftSeekWallMs = now
-                    videoPlayer.setSeekParameters(SeekParameters.DEFAULT)
-                    videoPlayer.seekTo(sourcePosMs)
-                }
+            // Only correct large drift while ExoPlayer is READY and actively playing, never while buffering
+            val now = SystemClock.elapsedRealtime()
+            val shouldCorrect = PlaybackSyncPlanner.shouldDriftCorrect(
+                isPlaying = isPlaying,
+                isBuffering = isVideoBuffering,
+                isPlayerReadyAndPlaying = videoPlayer.playbackState == Player.STATE_READY && videoPlayer.isPlaying,
+                currentPlayerPosMs = videoPlayer.currentPosition,
+                targetSourcePosMs = sourcePosMs,
+                clipSpeed = clip.safeSpeed,
+                elapsedSinceLastSeekMs = now - lastMainDriftSeekWallMs
+            )
+            if (shouldCorrect) {
+                lastMainDriftSeekWallMs = now
+                videoPlayer.setSeekParameters(if (sourcePosMs > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
+                videoPlayer.seekTo(sourcePosMs)
             }
         }
     }
@@ -718,14 +784,16 @@ fun PreviewStage(
 
                 // 2. Main Track Media Layer (Hardware-composited TextureView for Video, AsyncImage for Photo)
                 if (activeClip != null) {
+                    val effectiveFilterPreset = previewFilterPreset ?: activeClip.filterPreset
+                    val effectiveFilterIntensity = if (previewFilterPreset != null) 1f else activeClip.filterIntensity
                     val colorFilter = remember(
-                        activeClip.filterPreset,
-                        activeClip.filterIntensity,
+                        effectiveFilterPreset,
+                        effectiveFilterIntensity,
                         activeClip.colorAdjustments
                     ) {
                         ColorMatrixEngine.toComposeColorFilter(
-                            activeClip.filterPreset,
-                            activeClip.filterIntensity,
+                            effectiveFilterPreset,
+                            effectiveFilterIntensity,
                             activeClip.colorAdjustments
                         )
                     }
@@ -841,8 +909,8 @@ fun PreviewStage(
                                 modifier = Modifier.fillMaxSize()
                             )
                             VideoGradePreviewOverlay(
-                                preset = activeClip.filterPreset,
-                                intensity = activeClip.filterIntensity,
+                                preset = effectiveFilterPreset,
+                                intensity = effectiveFilterIntensity,
                                 adjustments = activeClip.colorAdjustments
                             )
                         } else {
@@ -939,6 +1007,164 @@ fun PreviewStage(
                             previewModel = activeThumbModel,
                             onSelect = { onSelectFx(fx.id) },
                             onUpdateRegion = { cx, cy, w, h -> onUpdateFxRegion(fx.id, cx, cy, w, h) }
+                        )
+                    }
+                }
+
+                // 5B2. Transient Live Preview Layers (FX, Transition, Title) + LIVE PREVIEW pill badge
+                val anyLivePreview = previewFilterPreset != null ||
+                    previewFxType != null ||
+                    previewTransitionType != null ||
+                    previewTitleSpec != null
+                if (anyLivePreview) {
+                    val liveInf = rememberInfiniteTransition(label = "stage_live_preview")
+                    val loopProgress by liveInf.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1_650, easing = LinearEasing),
+                            repeatMode = RepeatMode.Restart
+                        ),
+                        label = "stage_live_preview_progress"
+                    )
+
+                    if (previewFxType != null) {
+                        FullFrameFxOverlay(
+                            fx = FxLayer(
+                                type = previewFxType,
+                                intensity = 0.78f,
+                                opacity = 0.92f,
+                                fullFrame = true
+                            )
+                        )
+                    }
+
+                    if (previewTransitionType != null && previewTransitionType != TransitionType.NONE) {
+                        val previewVisual = remember(previewTransitionType, loopProgress) {
+                            TransitionVisualEvaluator.evaluate(previewTransitionType, loopProgress)
+                        }
+                        TransitionFxOverlayLayer(
+                            type = previewTransitionType,
+                            progress = loopProgress,
+                            visual = previewVisual
+                        )
+                    }
+
+                    if (previewTitleSpec != null) {
+                        val pFont = remember(previewTitleSpec.fontId, availableFonts) {
+                            FontResolver.resolveComposeFont(previewTitleSpec.fontId, availableFonts)
+                        }
+                        val motionFrame = remember(previewTitleSpec, loopProgress) {
+                            TextMotionEvaluator.evaluate(
+                                preset = previewTitleSpec.motionPreset,
+                                fullText = previewTitleSpec.text,
+                                rawProgress = (loopProgress * 1.4f).coerceIn(0f, 1f)
+                            )
+                        }
+                        val shownText = remember(previewTitleSpec, motionFrame) {
+                            val raw = TextMotionEvaluator.sliceVisibleText(previewTitleSpec.text, motionFrame)
+                            if (previewTitleSpec.isUppercase) raw.uppercase() else raw
+                        }
+                        val pAlign = when (previewTitleSpec.textAlignment) {
+                            0 -> TextAlign.Start
+                            2 -> TextAlign.End
+                            else -> TextAlign.Center
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset {
+                                    IntOffset(
+                                        ((previewTitleSpec.offsetX + motionFrame.offsetXFraction) * stageWPx).roundToInt(),
+                                        ((previewTitleSpec.offsetY + motionFrame.offsetYFraction) * stageHPx).roundToInt()
+                                    )
+                                }
+                                .graphicsLayer {
+                                    scaleX = motionFrame.scale
+                                    scaleY = motionFrame.scale
+                                    rotationZ = motionFrame.rotationDegrees
+                                    alpha = motionFrame.alpha
+                                }
+                                .then(
+                                    if (previewTitleSpec.hasBackground) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(previewTitleSpec.backgroundColorArgb))
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    } else {
+                                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    }
+                                )
+                        ) {
+                            Column(
+                                horizontalAlignment = when (previewTitleSpec.textAlignment) {
+                                    0 -> Alignment.Start
+                                    2 -> Alignment.End
+                                    else -> Alignment.CenterHorizontally
+                                }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (previewTitleSpec.hasStroke) {
+                                        Text(
+                                            text = shownText,
+                                            style = TextStyle(
+                                                fontFamily = pFont,
+                                                fontSize = previewTitleSpec.fontSizeSp.sp,
+                                                fontWeight = if (previewTitleSpec.isBold) FontWeight.Bold else FontWeight.Normal,
+                                                color = Color(previewTitleSpec.strokeColorArgb),
+                                                drawStyle = Stroke(width = 6f, join = StrokeJoin.Round),
+                                                textAlign = pAlign
+                                            )
+                                        )
+                                    }
+                                    Text(
+                                        text = shownText,
+                                        style = TextStyle(
+                                            fontFamily = pFont,
+                                            fontSize = previewTitleSpec.fontSizeSp.sp,
+                                            fontWeight = if (previewTitleSpec.isBold) FontWeight.Bold else FontWeight.Normal,
+                                            color = Color(previewTitleSpec.textColorArgb),
+                                            shadow = if (previewTitleSpec.hasDropShadow) {
+                                                Shadow(Color.Black.copy(alpha = 0.85f), Offset(0f, 4f), 10f)
+                                            } else null,
+                                            textAlign = pAlign
+                                        )
+                                    )
+                                }
+                                if (previewTitleSpec.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = previewTitleSpec.subtitle,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = ChalkWhite.copy(alpha = 0.9f),
+                                        textAlign = pAlign,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val previewLabel = when {
+                        previewTitleSpec != null -> "LIVE PREVIEW: ${previewTitleSpec.name}"
+                        previewTransitionType != null -> "LIVE PREVIEW: ${previewTransitionType.displayName}"
+                        previewFxType != null -> "LIVE PREVIEW: ${previewFxType.displayName}"
+                        previewFilterPreset != null -> "LIVE PREVIEW: ${previewFilterPreset.displayName}"
+                        else -> "LIVE PREVIEW"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 10.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(CinemaAmber.copy(alpha = 0.92f))
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                            .testTag("stage_live_preview_badge")
+                    ) {
+                        Text(
+                            text = previewLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = OnAmber
                         )
                     }
                 }
@@ -2463,14 +2689,47 @@ private fun InteractiveOverlayNode(
                 val fontFamily = remember(overlay.fontId, availableFonts) {
                     FontResolver.resolveComposeFont(overlay.fontId, availableFonts)
                 }
-                val displayedText = remember(overlay.text, textMotionFrame) {
+                val baseText = remember(overlay.text, overlay.isUppercase) {
+                    val raw = overlay.text.ifBlank { "Title" }
+                    if (overlay.isUppercase) raw.uppercase() else raw
+                }
+                val displayedText = remember(baseText, textMotionFrame) {
                     if (textMotionFrame != null) {
-                        TextMotionEvaluator.sliceVisibleText(overlay.text, textMotionFrame)
+                        TextMotionEvaluator.sliceVisibleText(baseText, textMotionFrame)
                     } else {
-                        overlay.text.ifBlank { "Title" }
+                        baseText
                     }
                 }
-                val extraLetterSpacing = (textMotionFrame?.letterSpacingSp ?: 0f).sp
+                // Optional exit animation during the final exitMotionDurationMs of the title
+                val exitAlphaScale = remember(overlay.exitMotionPreset, overlay.exitMotionDurationMs, overlayLocalMs, overlay.durationMs) {
+                    if (overlay.exitMotionPreset == TextMotionPreset.NONE) {
+                        1f to 1f
+                    } else {
+                        val exitDur = overlay.exitMotionDurationMs.coerceIn(150L, overlay.durationMs)
+                        val remaining = (overlay.durationMs - overlayLocalMs).coerceAtLeast(0L)
+                        if (remaining < exitDur) {
+                            val p = (remaining.toFloat() / exitDur.toFloat()).coerceIn(0f, 1f)
+                            val sc = when (overlay.exitMotionPreset) {
+                                TextMotionPreset.POP_SPRING -> 0.72f + 0.28f * p
+                                else -> 1f
+                            }
+                            p to sc
+                        } else 1f to 1f
+                    }
+                }
+                val extraLetterSpacing = ((textMotionFrame?.letterSpacingSp ?: 0f) + overlay.letterSpacingSp).sp
+                val textAlign = when (overlay.textAlignment) {
+                    0 -> TextAlign.Start
+                    2 -> TextAlign.End
+                    else -> TextAlign.Center
+                }
+                val colAlign = when (overlay.textAlignment) {
+                    0 -> Alignment.Start
+                    2 -> Alignment.End
+                    else -> Alignment.CenterHorizontally
+                }
+                val fontWeight = if (overlay.isBold) FontWeight.Bold else FontWeight.Normal
+                val fontStyle = if (overlay.isItalic) FontStyle.Italic else FontStyle.Normal
                 val textShadow = if (overlay.hasDropShadow) {
                     Shadow(
                         color = Color.Black.copy(alpha = 0.85f),
@@ -2481,38 +2740,70 @@ private fun InteractiveOverlayNode(
 
                 val bgMod = if (overlay.hasBackground) {
                     Modifier
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(overlay.cornerRadiusDp.coerceIn(0f, 28f).dp))
                         .background(Color(overlay.backgroundColorArgb))
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 } else {
                     Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 }
 
-                Box(modifier = bgMod, contentAlignment = Alignment.Center) {
-                    if (overlay.hasStroke) {
+                Column(
+                    modifier = bgMod.graphicsLayer {
+                        alpha = exitAlphaScale.first
+                        scaleX = exitAlphaScale.second
+                        scaleY = exitAlphaScale.second
+                    },
+                    horizontalAlignment = colAlign
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (overlay.hasStroke) {
+                            Text(
+                                text = displayedText,
+                                style = TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = overlay.fontSizeSp.sp,
+                                    fontWeight = fontWeight,
+                                    fontStyle = fontStyle,
+                                    letterSpacing = extraLetterSpacing,
+                                    color = Color(overlay.strokeColorArgb),
+                                    drawStyle = Stroke(
+                                        width = overlay.strokeWidthPx.coerceIn(1f, 18f),
+                                        join = StrokeJoin.Round
+                                    ),
+                                    textAlign = textAlign
+                                )
+                            )
+                        }
                         Text(
                             text = displayedText,
                             style = TextStyle(
                                 fontFamily = fontFamily,
                                 fontSize = overlay.fontSizeSp.sp,
+                                fontWeight = fontWeight,
+                                fontStyle = fontStyle,
                                 letterSpacing = extraLetterSpacing,
-                                color = Color(overlay.strokeColorArgb),
-                                drawStyle = Stroke(width = 6f, join = StrokeJoin.Round),
-                                textAlign = TextAlign.Center
+                                color = Color(overlay.textColorArgb),
+                                shadow = textShadow,
+                                textAlign = textAlign
                             )
                         )
                     }
-                    Text(
-                        text = displayedText,
-                        style = TextStyle(
-                            fontFamily = fontFamily,
-                            fontSize = overlay.fontSizeSp.sp,
-                            letterSpacing = extraLetterSpacing,
-                            color = Color(overlay.textColorArgb),
-                            shadow = textShadow,
-                            textAlign = TextAlign.Center
+                    if (overlay.subtitle.isNotBlank()) {
+                        Text(
+                            text = if (overlay.isUppercase) overlay.subtitle.uppercase() else overlay.subtitle,
+                            style = TextStyle(
+                                fontFamily = fontFamily,
+                                fontSize = (overlay.fontSizeSp * 0.48f).coerceIn(11f, 26f).sp,
+                                fontWeight = FontWeight.Medium,
+                                fontStyle = fontStyle,
+                                letterSpacing = extraLetterSpacing,
+                                color = Color(overlay.textColorArgb).copy(alpha = 0.88f),
+                                shadow = textShadow,
+                                textAlign = textAlign
+                            ),
+                            modifier = Modifier.padding(top = 2.dp)
                         )
-                    )
+                    }
                 }
             }
             OverlayType.IMAGE -> {

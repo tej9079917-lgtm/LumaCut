@@ -148,6 +148,7 @@ fun VisualFilterGalleryModal(
     onApplyFilter: (FilterPreset, Float) -> Unit,
     onApplyToAllClips: (FilterPreset, Float) -> Unit,
     onOpenAddOnStore: (AddOnCategory) -> Unit,
+    onPreviewFilter: (FilterPreset?) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -158,6 +159,13 @@ fun VisualFilterGalleryModal(
     var selectedCategory by remember { mutableStateOf(FilterGalleryCategory.ALL) }
     var searchQuery by remember { mutableStateOf("") }
     var holdingCompareOriginal by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedPreset, holdingCompareOriginal) {
+        onPreviewFilter(if (holdingCompareOriginal) FilterPreset.ORIGINAL else selectedPreset)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPreviewFilter(null) }
+    }
 
     val filteredPresets = remember(selectedCategory, searchQuery) {
         FilterPreset.entries.filter { preset ->

@@ -164,6 +164,7 @@ pub fn render_outro_builder_panel(
                 motion: state.outro_draft.motion,
                 text_effect: state.outro_draft.text_effect,
                 outro: Some(state.outro_draft.clone()),
+                ..TextOverlay::default()
             };
             render_animated_overlay_on_canvas(&p, preview_rect, &preview_overlay, demo_ph, logo_tex);
 
@@ -998,16 +999,15 @@ pub fn render_animated_overlay_on_canvas(
     }
     let local_ms = playhead_ms.saturating_sub(ov.start_time_ms);
     let dur_ms = ov.duration_ms.max(1);
-    let intro_dur = (dur_ms / 3).clamp(450, 1_400) as f32;
-    let outro_fade_dur = 520u64.min(dur_ms / 3).max(150);
+    let intro_dur = ov.entrance_ms.clamp(150, dur_ms.max(150)) as f32;
+    let outro_fade_dur = ov.exit_ms.clamp(150, (dur_ms / 2).max(150));
     let outro_fade_start = dur_ms.saturating_sub(outro_fade_dur);
     let raw_in = (local_ms as f32 / intro_dur).clamp(0.0, 1.0);
-    let raw_out = if local_ms >= outro_fade_start && dur_ms > 700 {
+    let raw_out = if local_ms >= outro_fade_start && dur_ms > 500 {
         ((local_ms - outro_fade_start) as f32 / outro_fade_dur as f32).clamp(0.0, 1.0)
     } else {
         0.0
     };
-    let fade_out = 1.0 - raw_out;
 
     if let Some(ref cfg) = ov.outro {
         render_custom_outro_card(
@@ -1022,58 +1022,131 @@ pub fn render_animated_overlay_on_canvas(
         return;
     }
 
-    // Standard Animated Title Overlay
-    let (dx, dy, scale_mul, motion_alpha) =
+    // Standard Pro Animated Title Overlay
+    let (dx_in, dy_in, scale_in, motion_alpha) =
         compute_motion_offset(ov.motion, raw_in, canvas_rect, local_ms);
-    let (visible_text, text_alpha, glitch_dx, text_scale) =
-        apply_text_appear_effect(&ov.text, ov.text_effect, raw_in, local_ms);
+    let (dx_out, dy_out, scale_out, exit_alpha) =
+        compute_exit_offset(ov.exit_motion, raw_out, canvas_rect);
 
-    let alpha = (motion_alpha * text_alpha * fade_out).clamp(0.0, 1.0);
+    let formatted_src = format_outro_copy(&ov.text, ov.uppercase, ov.font_style);
+    let (visible_text, text_alpha, glitch_dx, text_scale) =
+        apply_text_appear_effect(&formatted_src, ov.text_effect, raw_in, local_ms);
+
+    let alpha = (ov.opacity.clamp(0.05, 1.0) * motion_alpha * text_alpha * exit_alpha).clamp(0.0, 1.0);
     if alpha <= 0.02 || visible_text.is_empty() {
         return;
     }
 
     let base_pos = Pos2::new(
-        canvas_rect.left() + canvas_rect.width() * ov.pos_x_norm.clamp(0.05, 0.95) + dx + glitch_dx,
-        canvas_rect.top() + canvas_rect.height() * ov.pos_y_norm.clamp(0.05, 0.95) + dy,
+        canvas_rect.left() + canvas_rect.width() * ov.pos_x_norm.clamp(0.05, 0.95) + dx_in + dx_out + glitch_dx,
+        canvas_rect.top() + canvas_rect.height() * ov.pos_y_norm.clamp(0.05, 0.95) + dy_in + dy_out,
     );
     let base_col = parse_hex_color(&ov.color_hex, CHALK_WHITE);
     let col = with_alpha(base_col, alpha);
-    let scaled_sz =
-        (ov.font_size_px * (canvas_rect.height() / 720.0) * scale_mul * text_scale).clamp(10.0, 52.0);
-    let galley = painter.layout_no_wrap(visible_text.clone(), FontId::proportional(scaled_sz), col);
-    let text_rect = Rect::from_center_size(base_pos, galley.size() + Vec2::new(16.0, 8.0));
+    let user_scale = ov.scale.clamp(0.25, 3.0);
+    let scaled_sz = (ov.font_size_px
+        * (canvas_rect.height() / 720.0)
+        * user_scale
+        * scale_in
+        * scale_out
+        * text_scale)
+        .clamp(8.0, 96.0);
+    let font_id = outro_font_id(ov.font_style, scaled_sz);
+    let max_wrap_w = (canvas_rect.width() * 0.86).max(80.0);
+    let galley = painter.layout(visible_text.clone(), font_id.clone(), col, max_wrap_w);
+
+    let sub_text = if ov.subtitle.trim().is_empty() {
+        None
+    } else {
+        Some(format_outro_copy(ov.subtitle.trim(), ov.uppercase, ov.font_style))
+    };
+    let sub_sz = (scaled_sz * 0.46).clamp(8.0, 34.0);
+    let sub_galley = sub_text.as_ref().map(|st| {
+        painter.layout(
+            st.clone(),
+            outro_font_id(ov.font_style, sub_sz),
+            with_alpha(base_col, alpha * 0.86),
+            max_wrap_w,
+        )
+    });
+
+    let block_w = galley
+        .size()
+        .x
+        .max(sub_galley.as_ref().map(|g| g.size().x).unwrap_or(0.0));
+    let sub_gap = if sub_galley.is_some() { 4.0 } else { 0.0 };
+    let block_h = galley.size().y + sub_gap + sub_galley.as_ref().map(|g| g.size().y).unwrap_or(0.0);
+    let pad_x = (scaled_sz * 0.42).clamp(10.0, 26.0);
+    let pad_y = (scaled_sz * 0.24).clamp(6.0, 18.0);
+    let block_rect = Rect::from_center_size(base_pos, Vec2::new(block_w + pad_x * 2.0, block_h + pad_y * 2.0));
 
     if ov.background_plate {
+        let pcol = parse_hex_color(&ov.plate_color_hex, Color32::from_rgb(10, 12, 16));
+        let pa = (ov.plate_opacity.clamp(0.0, 1.0) * alpha * 255.0).round() as u8;
         painter.rect_filled(
-            text_rect,
-            CornerRadius::same(5),
-            Color32::from_rgba_unmultiplied(10, 12, 16, (185.0 * alpha).round() as u8),
+            block_rect,
+            CornerRadius::same(ov.plate_radius.clamp(0.0, 28.0).round() as u8),
+            Color32::from_rgba_unmultiplied(pcol.r(), pcol.g(), pcol.b(), pa),
         );
     }
+
+    let aligned_x = |line_w: f32| -> f32 {
+        match ov.alignment {
+            0 => block_rect.left() + pad_x,
+            2 => block_rect.right() - pad_x - line_w,
+            _ => base_pos.x - line_w * 0.5,
+        }
+    };
+
+    let main_origin = Pos2::new(aligned_x(galley.size().x), block_rect.top() + pad_y);
+
     if ov.text_effect == TextAppearEffect::GlitchReveal && raw_in < 0.85 {
-        let g_red = painter.layout_no_wrap(
-            visible_text,
-            FontId::proportional(scaled_sz),
+        let g_red = painter.layout(
+            visible_text.clone(),
+            font_id.clone(),
             Color32::from_rgba_unmultiplied(255, 45, 85, (140.0 * alpha).round() as u8),
+            max_wrap_w,
         );
         painter.galley(
-            Pos2::new(
-                base_pos.x - g_red.size().x * 0.5 + 2.5,
-                base_pos.y - g_red.size().y * 0.5,
-            ),
+            Pos2::new(main_origin.x + 2.5, main_origin.y),
             g_red,
             Color32::RED,
         );
     }
-    painter.galley(
-        Pos2::new(
-            base_pos.x - galley.size().x * 0.5,
-            base_pos.y - galley.size().y * 0.5,
-        ),
-        galley,
-        col,
-    );
+    if ov.shadow_enabled {
+        let sh = painter.layout(
+            visible_text.clone(),
+            font_id.clone(),
+            Color32::from_rgba_unmultiplied(0, 0, 0, (195.0 * alpha).round() as u8),
+            max_wrap_w,
+        );
+        let soff = (scaled_sz * 0.06).clamp(1.2, 4.0);
+        painter.galley(
+            Pos2::new(main_origin.x + soff, main_origin.y + soff),
+            sh,
+            Color32::BLACK,
+        );
+    }
+    if ov.outline_enabled {
+        let ocol = with_alpha(parse_hex_color(&ov.outline_color_hex, Color32::BLACK), alpha);
+        let ow = ov.outline_width.clamp(0.8, 5.0);
+        for (ox, oy) in [(-ow, 0.0), (ow, 0.0), (0.0, -ow), (0.0, ow)] {
+            let og = painter.layout(visible_text.clone(), font_id.clone(), ocol, max_wrap_w);
+            painter.galley(Pos2::new(main_origin.x + ox, main_origin.y + oy), og, ocol);
+        }
+    }
+    painter.galley(main_origin, galley.clone(), col);
+    if ov.bold && ov.font_style != OutroFontStyle::BoldDisplay {
+        painter.galley(Pos2::new(main_origin.x + 0.65, main_origin.y), galley, col);
+    }
+
+    if let Some(sg) = sub_galley {
+        let sub_origin = Pos2::new(
+            aligned_x(sg.size().x),
+            main_origin.y + (block_h - sg.size().y),
+        );
+        painter.galley(sub_origin, sg, with_alpha(base_col, alpha * 0.86));
+    }
 }
 
 fn outro_font_id(style: OutroFontStyle, size: f32) -> FontId {

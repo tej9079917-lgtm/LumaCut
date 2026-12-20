@@ -1423,7 +1423,11 @@ fun TextStyleInspector(
     onImportFont: () -> Unit,
     onMoveLayerZ: (Boolean) -> Unit,
     onResetTransform: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onDuplicateTitle: () -> Unit = {},
+    onSplitTitle: () -> Unit = {},
+    onResetStyle: () -> Unit = {},
+    onDeleteTitle: () -> Unit = {}
 ) {
     val colorSwatches = remember {
         listOf(
@@ -1434,25 +1438,78 @@ fun TextStyleInspector(
     var activeSubTab by remember(overlay.id) { mutableStateOf(0) } // 0 = Style, 1 = Motion
 
     Surface(color = InspectorCharcoal, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(bottom = 10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(bottom = 12.dp)
+        ) {
             InspectorHeader(
-                title = "Text Layer • Z${overlay.zIndex}",
+                title = "Pro Title Editor • Z${overlay.zIndex}",
                 onClose = onClose,
                 helpTopic = FeatureHelpTopic.TEXT_TITLES,
                 trailingAction = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { onMoveLayerZ(false) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = "Send backward", tint = SilverMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { onMoveLayerZ(false) }, modifier = Modifier.testTag("title_z_down")) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = "Send backward", tint = SilverMuted, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = { onMoveLayerZ(true) }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = "Bring forward", tint = SilverMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = { onMoveLayerZ(true) }, modifier = Modifier.testTag("title_z_up")) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = "Bring forward", tint = SilverMuted, modifier = Modifier.size(18.dp))
                         }
-                        IconButton(onClick = onResetTransform, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reset transform", tint = SilverMuted, modifier = Modifier.size(16.dp))
+                        IconButton(onClick = onDeleteTitle, modifier = Modifier.testTag("btn_delete_selected_title")) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Delete title", tint = ErrorCrimson, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
             )
+
+            // Pro Title Quick Actions Row (Duplicate / Split / Reset / Delete)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilledTonalButton(
+                    onClick = onDuplicateTitle,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ActiveRail, contentColor = ChalkWhite),
+                    modifier = Modifier.testTag("title_action_duplicate")
+                ) {
+                    Text("Duplicate", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = onSplitTitle,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ActiveRail, contentColor = ChalkWhite),
+                    modifier = Modifier.testTag("title_action_split")
+                ) {
+                    Text("Split", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = {
+                        onResetTransform()
+                        onResetStyle()
+                    },
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = ActiveRail, contentColor = SilverMuted),
+                    modifier = Modifier.testTag("title_action_reset")
+                ) {
+                    Text("Reset Style", style = MaterialTheme.typography.labelMedium)
+                }
+                FilledTonalButton(
+                    onClick = onDeleteTitle,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = ErrorCrimson.copy(alpha = 0.22f),
+                        contentColor = ErrorCrimson
+                    ),
+                    modifier = Modifier.testTag("title_action_delete")
+                ) {
+                    Text("Delete Title", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Style vs Motion Preset Sub-Tab Switch
             Row(
@@ -1532,13 +1589,53 @@ fun TextStyleInspector(
                     },
                     onReplayPreview = onReplayTextMotion
                 )
+
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Exit Animation (Out Transition)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CinemaAmber,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        TextMotionPreset.NONE to "None",
+                        TextMotionPreset.FADE_IN to "Fade Out",
+                        TextMotionPreset.SLIDE_UP to "Slide Out",
+                        TextMotionPreset.POP_SPRING to "Zoom Out"
+                    ).forEach { (preset, label) ->
+                        FilterChip(
+                            selected = overlay.exitMotionPreset == preset,
+                            onClick = { onUpdate { it.copy(exitMotionPreset = preset) } },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            modifier = Modifier.testTag("title_exit_${preset.name.lowercase()}")
+                        )
+                    }
+                }
+                if (overlay.exitMotionPreset != TextMotionPreset.NONE) {
+                    StudioSliderRow(
+                        label = "Exit Dur",
+                        valueText = "${overlay.exitMotionDurationMs}ms",
+                        value = overlay.exitMotionDurationMs.toFloat(),
+                        range = 200f..1500f,
+                        onValueChange = { ms -> onUpdate { it.copy(exitMotionDurationMs = ms.toLong()) } }
+                    )
+                }
             } else {
                 OutlinedTextField(
                     value = overlay.text,
                     onValueChange = { txt -> onUpdate { it.copy(text = txt) } },
+                    label = { Text("Headline Title") },
                     placeholder = { Text("Enter title text…") },
                     singleLine = false,
-                    maxLines = 2,
+                    maxLines = 3,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = CinemaAmber,
                         unfocusedBorderColor = BorderHairline,
@@ -1550,6 +1647,102 @@ fun TextStyleInspector(
                         .padding(horizontal = 14.dp)
                         .testTag("text_overlay_input")
                 )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                OutlinedTextField(
+                    value = overlay.subtitle,
+                    onValueChange = { sub -> onUpdate { it.copy(subtitle = sub) } },
+                    label = { Text("Subtitle (Optional)") },
+                    placeholder = { Text("Add a second line / lower-third caption…") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CinemaAmber,
+                        unfocusedBorderColor = BorderHairline,
+                        focusedTextColor = ChalkWhite,
+                        unfocusedTextColor = ChalkWhite
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .testTag("text_overlay_subtitle_input")
+                )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                // Typography Format & Alignment Controls (Bold, Italic, UPPERCASE, Left/Center/Right)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = overlay.isBold,
+                        onClick = { onUpdate { it.copy(isBold = !it.isBold) } },
+                        label = { Text("Bold", fontWeight = FontWeight.Bold) },
+                        modifier = Modifier.testTag("title_fmt_bold")
+                    )
+                    FilterChip(
+                        selected = overlay.isItalic,
+                        onClick = { onUpdate { it.copy(isItalic = !it.isItalic) } },
+                        label = { Text("Italic") },
+                        modifier = Modifier.testTag("title_fmt_italic")
+                    )
+                    FilterChip(
+                        selected = overlay.isUppercase,
+                        onClick = { onUpdate { it.copy(isUppercase = !it.isUppercase) } },
+                        label = { Text("UPPER") },
+                        modifier = Modifier.testTag("title_fmt_upper")
+                    )
+                    listOf(0 to "Left", 1 to "Center", 2 to "Right").forEach { (alignVal, alignLbl) ->
+                        FilterChip(
+                            selected = overlay.textAlignment == alignVal,
+                            onClick = { onUpdate { it.copy(textAlignment = alignVal) } },
+                            label = { Text(alignLbl) },
+                            modifier = Modifier.testTag("title_align_$alignVal")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // 9-Point Position Snap Bar
+                Text(
+                    text = "Quick Position Snap",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        Triple("Top L", -0.26f, -0.32f),
+                        Triple("Top C", 0f, -0.32f),
+                        Triple("Top R", 0.26f, -0.32f),
+                        Triple("Mid L", -0.26f, 0f),
+                        Triple("Center", 0f, 0f),
+                        Triple("Mid R", 0.26f, 0f),
+                        Triple("Bot L", -0.26f, 0.30f),
+                        Triple("Lower 3rd", 0f, 0.30f),
+                        Triple("Bot R", 0.26f, 0.30f)
+                    ).forEachIndexed { idx, (lbl, ax, ay) ->
+                        val near = kotlin.math.abs(overlay.offsetX - ax) < 0.05f && kotlin.math.abs(overlay.offsetY - ay) < 0.05f
+                        FilterChip(
+                            selected = near,
+                            onClick = { onUpdate { it.copy(offsetX = ax, offsetY = ay) } },
+                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("title_pos_snap_$idx")
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
@@ -1780,6 +1973,45 @@ fun TextStyleInspector(
                     range = 14f..72f,
                     onValueChange = { size -> onUpdate { it.copy(fontSizeSp = size) } }
                 )
+                StudioSliderRow(
+                    label = "Scale",
+                    valueText = String.format("%.2fx", overlay.scale),
+                    value = overlay.scale.coerceIn(0.4f, 2.5f),
+                    range = 0.4f..2.5f,
+                    onValueChange = { sc -> onUpdate { it.copy(scale = sc) } }
+                )
+                StudioSliderRow(
+                    label = "Rotation",
+                    valueText = "${overlay.rotationDegrees.roundToInt()}°",
+                    value = overlay.rotationDegrees.coerceIn(-180f, 180f),
+                    range = -180f..180f,
+                    onValueChange = { deg -> onUpdate { it.copy(rotationDegrees = deg) } }
+                )
+                StudioSliderRow(
+                    label = "Spacing",
+                    valueText = "${overlay.letterSpacingSp.roundToInt()}sp",
+                    value = overlay.letterSpacingSp.coerceIn(-2f, 12f),
+                    range = -2f..12f,
+                    onValueChange = { sp -> onUpdate { it.copy(letterSpacingSp = sp) } }
+                )
+                if (overlay.hasStroke) {
+                    StudioSliderRow(
+                        label = "Stroke W",
+                        valueText = "${overlay.strokeWidthPx.roundToInt()}px",
+                        value = overlay.strokeWidthPx.coerceIn(1f, 16f),
+                        range = 1f..16f,
+                        onValueChange = { sw -> onUpdate { it.copy(strokeWidthPx = sw) } }
+                    )
+                }
+                if (overlay.hasBackground) {
+                    StudioSliderRow(
+                        label = "Plate R",
+                        valueText = "${overlay.cornerRadiusDp.roundToInt()}dp",
+                        value = overlay.cornerRadiusDp.coerceIn(0f, 24f),
+                        range = 0f..24f,
+                        onValueChange = { cr -> onUpdate { it.copy(cornerRadiusDp = cr) } }
+                    )
+                }
                 StudioSliderRow(
                     label = "Opacity",
                     valueText = "${(overlay.opacity * 100).roundToInt()}%",

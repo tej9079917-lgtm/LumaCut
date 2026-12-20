@@ -1,11 +1,13 @@
 use crate::ai_assistant::{
     resolve_effective_captions_engine, AiCaptionStylePreset, AI_CAPTION_LANGUAGES,
 };
+use crate::catalog::{find_effect, find_transition};
 use crate::editor_state::{AiStudioTab, LibraryTab, LumaCutState, RightDockMode, SettingsTab};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    evaluate_clip_transform, format_timecode, ActiveWorkspace, AiCaptionsEngine, AiProviderKind,
-    AspectRatio, PerformanceMode, WatermarkPosition,
+    build_title_preset_overlay, evaluate_clip_transform, format_timecode, ActiveWorkspace,
+    AiCaptionsEngine, AiProviderKind, AspectRatio, PerformanceMode, WatermarkPosition,
+    TITLE_PRESET_LABELS,
 };
 use crate::offline_models::{
     detect_whisper_cli_binary, find_model_spec, format_bytes_human, OfflineModelCategory,
@@ -658,6 +660,117 @@ pub fn render_center_preview_card(
                 &state.project.logo_overlay,
                 standalone_logo_tex,
                 ph,
+            );
+        }
+
+        // Transient Live Monitor Preview for hovered/auditioned Transitions, Effects & Titles
+        let mut live_preview_banner: Option<String> = None;
+        if let Some(ref tr_id) = state.preview_transition_id {
+            ui.ctx().request_repaint();
+            let tr_name = find_transition(Some(tr_id.as_str()))
+                .map(|t| t.name)
+                .unwrap_or("Transition");
+            let tr_cat = find_transition(Some(tr_id.as_str()))
+                .map(|t| t.category)
+                .unwrap_or("Dissolve");
+            let t_sec = ui.input(|i| i.time);
+            let p = ((t_sec % 1.6) / 1.6) as f32;
+            let p_smooth = p * p * (3.0 - 2.0 * p);
+            let painter = ui.painter_at(canvas_rect);
+            match tr_cat {
+                "Wipe" | "Slide" => {
+                    let edge_x = canvas_rect.left() + canvas_rect.width() * p_smooth;
+                    let veil = Rect::from_min_max(
+                        Pos2::new(edge_x, canvas_rect.top()),
+                        canvas_rect.max,
+                    );
+                    painter.rect_filled(veil, 0.0, Color32::from_rgba_unmultiplied(12, 16, 24, 130));
+                    painter.line_segment(
+                        [Pos2::new(edge_x, canvas_rect.top()), Pos2::new(edge_x, canvas_rect.bottom())],
+                        Stroke::new(2.5, ELECTRIC_LIME),
+                    );
+                }
+                "Zoom" => {
+                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                    let inset = canvas_rect.width() * 0.14 * (1.0 - peak);
+                    let r = canvas_rect.shrink(inset.min(canvas_rect.height() * 0.35));
+                    painter.rect_stroke(
+                        r,
+                        CornerRadius::same(6),
+                        Stroke::new(2.0, Color32::from_rgba_unmultiplied(212, 255, 0, (210.0 * peak) as u8)),
+                        StrokeKind::Inside,
+                    );
+                    painter.rect_filled(
+                        canvas_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(255, 255, 255, (55.0 * peak) as u8),
+                    );
+                }
+                "Glitch" | "Light" => {
+                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                    for s in 0..6 {
+                        let y0 = canvas_rect.top() + (s as f32 / 6.0) * canvas_rect.height();
+                        let h = canvas_rect.height() / 12.0;
+                        let col = if s % 2 == 0 {
+                            Color32::from_rgba_unmultiplied(0, 229, 255, (110.0 * peak) as u8)
+                        } else {
+                            Color32::from_rgba_unmultiplied(255, 45, 85, (110.0 * peak) as u8)
+                        };
+                        painter.rect_filled(
+                            Rect::from_min_size(Pos2::new(canvas_rect.left(), y0), Vec2::new(canvas_rect.width(), h)),
+                            0.0,
+                            col,
+                        );
+                    }
+                }
+                _ => {
+                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
+                    painter.rect_filled(
+                        canvas_rect,
+                        0.0,
+                        Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * peak) as u8),
+                    );
+                }
+            }
+            live_preview_banner = Some(format!("LIVE PREVIEW • Transition: {tr_name}"));
+        }
+
+        if let Some(preset_idx) = state.preview_title_preset {
+            ui.ctx().request_repaint();
+            let t_sec = ui.input(|i| i.time);
+            let demo_ov = build_title_preset_overlay(preset_idx, 0, 0);
+            let demo_dur = demo_ov.duration_ms.max(1_600);
+            let demo_ph = ((t_sec * 1000.0) as u64) % demo_dur;
+            render_animated_overlay_on_canvas(&ui.painter_at(canvas_rect), canvas_rect, &demo_ov, demo_ph, None);
+            let preset_name = TITLE_PRESET_LABELS
+                .get(preset_idx)
+                .map(|(n, _)| *n)
+                .unwrap_or("Title Preset");
+            live_preview_banner = Some(format!("LIVE PREVIEW • Title: {preset_name}"));
+        }
+
+        if let Some(ref fx_id) = state.preview_effect_id {
+            let fx_name = find_effect(Some(fx_id.as_str()))
+                .map(|f| f.name)
+                .unwrap_or("Effect");
+            live_preview_banner = Some(format!("LIVE PREVIEW • Effect: {fx_name}"));
+        }
+
+        if let Some(banner_text) = live_preview_banner {
+            let p = ui.painter_at(canvas_rect);
+            let g = p.layout_no_wrap(banner_text, FontId::proportional(11.0), ON_LIME);
+            let badge_rect = Rect::from_center_size(
+                Pos2::new(canvas_rect.center().x, canvas_rect.top() + 18.0),
+                g.size() + Vec2::new(18.0, 8.0),
+            );
+            p.rect_filled(badge_rect, CornerRadius::same(10), ELECTRIC_LIME);
+            p.galley(
+                Pos2::new(
+                    badge_rect.center().x - g.size().x * 0.5,
+                    badge_rect.center().y - g.size().y * 0.5,
+                ),
+                g,
+                ON_LIME,
             );
         }
 

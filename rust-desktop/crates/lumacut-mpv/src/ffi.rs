@@ -77,6 +77,7 @@ pub type FnMpvRenderContextSetUpdateCallback = unsafe extern "C" fn(
     Option<unsafe extern "C" fn(*mut c_void)>,
     *mut c_void,
 );
+pub type FnMpvRenderContextReportSwap = unsafe extern "C" fn(*mut MpvRenderContext);
 
 /// Dynamically loaded `libmpv-2.dll` function table (zero MSVC `.lib` compile-time dependency).
 pub struct MpvVtable {
@@ -97,6 +98,7 @@ pub struct MpvVtable {
     pub render_context_update: FnMpvRenderContextUpdate,
     pub render_context_render: FnMpvRenderContextRender,
     pub render_context_set_update_callback: FnMpvRenderContextSetUpdateCallback,
+    pub render_context_report_swap: Option<FnMpvRenderContextReportSwap>,
 }
 
 impl MpvVtable {
@@ -199,6 +201,10 @@ impl MpvVtable {
         let render_context_set_update_callback = *lib
             .get::<FnMpvRenderContextSetUpdateCallback>(b"mpv_render_context_set_update_callback\0")
             .map_err(|e| e.to_string())?;
+        let render_context_report_swap = lib
+            .get::<FnMpvRenderContextReportSwap>(b"mpv_render_context_report_swap\0")
+            .ok()
+            .map(|sym| *sym);
 
         Ok(Self {
             _lib: lib,
@@ -218,6 +224,7 @@ impl MpvVtable {
             render_context_update,
             render_context_render,
             render_context_set_update_callback,
+            render_context_report_swap,
         })
     }
 

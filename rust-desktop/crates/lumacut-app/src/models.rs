@@ -2636,10 +2636,34 @@ impl Default for StandaloneLogoConfig {
     }
 }
 
+fn default_title_align() -> u8 {
+    1
+}
+fn default_title_black_hex() -> String {
+    "#000000".to_string()
+}
+fn default_title_outline_w() -> f32 {
+    2.0
+}
+fn default_title_plate_hex() -> String {
+    "#0A0C10".to_string()
+}
+fn default_title_plate_radius() -> f32 {
+    8.0
+}
+fn default_title_in_ms() -> u64 {
+    650
+}
+fn default_title_out_ms() -> u64 {
+    450
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextOverlay {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub subtitle: String,
     #[serde(default)]
     pub track_index: usize,
     #[serde(rename = "startTimeMs")]
@@ -2655,13 +2679,230 @@ pub struct TextOverlay {
     #[serde(rename = "posYNorm")]
     pub pos_y_norm: f32,
     pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub uppercase: bool,
+    #[serde(default)]
+    pub font_style: OutroFontStyle,
+    #[serde(default = "default_title_align")]
+    pub alignment: u8,
+    #[serde(default = "default_one")]
+    pub opacity: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    #[serde(default)]
+    pub letter_spacing: f32,
+    #[serde(default)]
+    pub outline_enabled: bool,
+    #[serde(default = "default_title_black_hex")]
+    pub outline_color_hex: String,
+    #[serde(default = "default_title_outline_w")]
+    pub outline_width: f32,
+    #[serde(default = "default_true")]
+    pub shadow_enabled: bool,
     pub background_plate: bool,
+    #[serde(default = "default_title_plate_hex")]
+    pub plate_color_hex: String,
+    #[serde(default = "default_plate_opacity")]
+    pub plate_opacity: f32,
+    #[serde(default = "default_title_plate_radius")]
+    pub plate_radius: f32,
     #[serde(default)]
     pub motion: OutroMotion,
+    #[serde(default)]
+    pub exit_motion: OutroExitMotion,
+    #[serde(default = "default_title_in_ms")]
+    pub entrance_ms: u64,
+    #[serde(default = "default_title_out_ms")]
+    pub exit_ms: u64,
     #[serde(default)]
     pub text_effect: TextAppearEffect,
     #[serde(default)]
     pub outro: Option<CustomOutroConfig>,
+}
+
+impl Default for TextOverlay {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            text: "CREATOR TITLE".to_string(),
+            subtitle: String::new(),
+            track_index: 0,
+            start_time_ms: 0,
+            duration_ms: 4_000,
+            font_size_px: 44.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.5,
+            pos_y_norm: 0.80,
+            bold: true,
+            italic: false,
+            uppercase: false,
+            font_style: OutroFontStyle::ModernSans,
+            alignment: 1,
+            opacity: 1.0,
+            scale: 1.0,
+            rotation_deg: 0.0,
+            letter_spacing: 0.0,
+            outline_enabled: false,
+            outline_color_hex: "#000000".to_string(),
+            outline_width: 2.0,
+            shadow_enabled: true,
+            background_plate: true,
+            plate_color_hex: "#0A0C10".to_string(),
+            plate_opacity: 0.72,
+            plate_radius: 8.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            entrance_ms: 650,
+            exit_ms: 450,
+            text_effect: TextAppearEffect::FadeRise,
+            outro: None,
+        }
+    }
+}
+
+pub const TITLE_PRESET_LABELS: &[(&str, &str)] = &[
+    ("Lower Third Clean", "Slide Up + Subtitle Plate"),
+    ("Bold Center Hook", "Zoom Pop + Word Reveal"),
+    ("Typewriter Chapter", "Mono Typewriter + Slide"),
+    ("Neon Gaming Callout", "Glitch + Cyan Outline"),
+    ("Editorial Subtitle", "Minimal Serif + Fade"),
+    ("Kinetic Split Bar", "Spring Bounce + Amber Plate"),
+];
+
+pub fn build_title_preset_overlay(
+    preset_idx: usize,
+    start_time_ms: u64,
+    track_index: usize,
+) -> TextOverlay {
+    match preset_idx {
+        1 => TextOverlay {
+            text: "WATCH UNTIL THE END".to_string(),
+            subtitle: "BIG REVEAL AT 0:15".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_600,
+            font_size_px: 58.0,
+            color_hex: "#FFF176".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.46,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#000000".to_string(),
+            outline_width: 3.0,
+            background_plate: false,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        2 => TextOverlay {
+            text: "CHAPTER 01 — INTRODUCTION".to_string(),
+            subtitle: "BEHIND THE SCENES".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 38.0,
+            color_hex: "#F4F5F7".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            plate_color_hex: "#10141C".to_string(),
+            plate_opacity: 0.82,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::Typewriter,
+            ..TextOverlay::default()
+        },
+        3 => TextOverlay {
+            text: "EPIC CLUTCH MOMENT".to_string(),
+            subtitle: "LIVE STREAM HIGHLIGHT".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_400,
+            font_size_px: 50.0,
+            color_hex: "#00E5FF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.28,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#FF2D55".to_string(),
+            outline_width: 2.5,
+            plate_color_hex: "#0B0614".to_string(),
+            plate_opacity: 0.78,
+            motion: OutroMotion::Bounce,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::GlitchReveal,
+            ..TextOverlay::default()
+        },
+        4 => TextOverlay {
+            text: "A quiet evening in Tokyo".to_string(),
+            subtitle: "Directed & Edited in LumaCut".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_500,
+            font_size_px: 40.0,
+            color_hex: "#F8F4EA".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.78,
+            bold: false,
+            italic: true,
+            font_style: OutroFontStyle::CinemaSerif,
+            background_plate: false,
+            motion: OutroMotion::FadeIn,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        5 => TextOverlay {
+            text: "PRO CREATOR TIP".to_string(),
+            subtitle: "CUT ON THE BEAT FOR MAXIMUM FLOW".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_800,
+            font_size_px: 44.0,
+            color_hex: "#0A0C10".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.80,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            shadow_enabled: false,
+            plate_color_hex: "#D4FF00".to_string(),
+            plate_opacity: 0.94,
+            plate_radius: 6.0,
+            motion: OutroMotion::Bounce,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        _ => TextOverlay {
+            text: "ALEX RIVERA".to_string(),
+            subtitle: "LEAD FILMMAKER • EPISODE 04".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_000,
+            font_size_px: 40.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.28,
+            pos_y_norm: 0.82,
+            alignment: 0,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#12151E".to_string(),
+            plate_opacity: 0.84,
+            plate_radius: 8.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

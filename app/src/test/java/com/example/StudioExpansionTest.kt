@@ -11,7 +11,9 @@ import com.example.data.OutroMotionPreset
 import com.example.data.OutroTextEffect
 import com.example.history.ApplyCaptionAnimationToAllCommand
 import com.example.history.CaptionAnimationSnapshot
+import com.example.history.DeleteOverlayCommand
 import com.example.history.EditorDocumentState
+import com.example.history.SplitOverlayCommand
 import com.example.media.SubtitleAnimationEngine
 import com.example.model.AudioSettings
 import com.example.model.CaptionClip
@@ -22,8 +24,13 @@ import com.example.model.FxType
 import com.example.model.HslBandAdjustment
 import com.example.model.KeyframeEasing
 import com.example.model.OverlayBlendMode
+import com.example.model.OverlayLayer
+import com.example.model.OverlayType
+import com.example.model.PlaybackSyncAction
+import com.example.model.PlaybackSyncPlanner
 import com.example.model.SubtitleKeyframe
 import com.example.model.SubtitleTransitionType
+import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -284,5 +291,145 @@ class StudioExpansionTest {
         assertEquals(2.50f, clamped[0].scale, 0.01f)
         assertEquals(360f, clamped[0].rotationDegrees, 0.01f)
         assertEquals(2_000L, clamped[1].timeOffsetMs)
+    }
+
+    @Test
+    fun playbackSyncPlannerPreventsFreezeAndStartResetAcrossCuts() {
+        // 1. Different URI always loads media at the target cut offset (never 0)
+        assertEquals(
+            PlaybackSyncAction.LOAD_MEDIA,
+            PlaybackSyncPlanner.decideClipTransition(
+                loadedUri = "content://video/a.mp4",
+                targetUri = "content://video/b.mp4",
+                loadedClipId = "clip_1",
+                targetClipId = "clip_2",
+                isPlaying = true,
+                currentPlayerPosMs = 5_000L,
+                targetSourcePosMs = 8_250L
+            )
+        )
+
+        // 2. Continuous split cut on the SAME URI while playing: decoder is already at 5060ms for 5000ms cut -> KEEP_PLAYING
+        assertEquals(
+            PlaybackSyncAction.KEEP_PLAYING,
+            PlaybackSyncPlanner.decideClipTransition(
+                loadedUri = "content://video/a.mp4",
+                targetUri = "content://video/a.mp4",
+                loadedClipId = "clip_1a",
+                targetClipId = "clip_1b",
+                isPlaying = true,
+                currentPlayerPosMs = 5_060L,
+                targetSourcePosMs = 5_000L
+            )
+        )
+
+        // 3. Same URI but after deleting a middle segment (non-contiguous jump > 280ms) -> SEEK_EXACT
+        assertEquals(
+            PlaybackSyncAction.SEEK_EXACT,
+            PlaybackSyncPlanner.decideClipTransition(
+                loadedUri = "content://video/a.mp4",
+                targetUri = "content://video/a.mp4",
+                loadedClipId = "clip_1a",
+                targetClipId = "clip_1c",
+                isPlaying = true,
+                currentPlayerPosMs = 5_000L,
+                targetSourcePosMs = 12_500L
+            )
+        )
+
+        // 4. Same URI while paused -> SEEK_EXACT for frame-accurate scrub preview
+        assertEquals(
+            PlaybackSyncAction.SEEK_EXACT,
+            PlaybackSyncPlanner.decideClipTransition(
+                loadedUri = "content://video/a.mp4",
+                targetUri = "content://video/a.mp4",
+                loadedClipId = "clip_1a",
+                targetClipId = "clip_1b",
+                isPlaying = false,
+                currentPlayerPosMs = 5_020L,
+                targetSourcePosMs = 5_000L
+            )
+        )
+
+        // 5. Drift guard NEVER seeks during buffering or inside 1200ms cooldown
+        assertFalse(
+            PlaybackSyncPlanner.shouldDriftCorrect(
+                isPlaying = true,
+                isBuffering = true,
+                isPlayerReadyAndPlaying = true,
+                currentPlayerPosMs = 3_000L,
+                targetSourcePosMs = 5_000L,
+                clipSpeed = 1f,
+                elapsedSinceLastSeekMs = 5_000L
+            )
+        )
+        assertFalse(
+            PlaybackSyncPlanner.shouldDriftCorrect(
+                isPlaying = true,
+                isBuffering = false,
+                isPlayerReadyAndPlaying = true,
+                currentPlayerPosMs = 3_000L,
+                targetSourcePosMs = 5_000L,
+                clipSpeed = 1f,
+                elapsedSinceLastSeekMs = 400L
+            )
+        )
+        assertTrue(
+            PlaybackSyncPlanner.shouldDriftCorrect(
+                isPlaying = true,
+                isBuffering = false,
+                isPlayerReadyAndPlaying = true,
+                currentPlayerPosMs = 3_000L,
+                targetSourcePosMs = 4_200L,
+                clipSpeed = 1f,
+                elapsedSinceLastSeekMs = 1_500L
+            )
+        )
+    }
+
+    @Test
+    fun proTitleOverlaySplitAndDeleteUndoCleanly() {
+        val title = OverlayLayer(
+            id = "title_1",
+            type = OverlayType.TEXT,
+            text = "BREAKING HEADLINE",
+            subtitle = "Live Studio Report",
+            isBold = true,
+            isItalic = false,
+            isUppercase = true,
+            textAlignment = 1,
+            letterSpacingSp = 1.5f,
+            strokeWidthPx = 4f,
+            textMotionPreset = TextMotionPreset.SLIDE_UP,
+            exitMotionPreset = TextMotionPreset.FADE_IN,
+            exitMotionDurationMs = 400L,
+            startTimeMs = 1_000L,
+            durationMs = 4_000L
+        )
+        val doc = EditorDocumentState(timeline = TimelineDocument(overlays = listOf(title)))
+
+        // Split title at 3_000ms -> two segments preserving pro styling
+        val left = title.copy(durationMs = 2_000L)
+        val right = title.copy(id = "title_1_right", startTimeMs = 3_000L, durationMs = 2_000L)
+        val splitCmd = SplitOverlayCommand(
+            originalOverlay = title,
+            leftOverlay = left,
+            rightOverlay = right
+        )
+        val afterSplit = splitCmd.execute(doc)
+        assertEquals(2, afterSplit.timeline.overlays.size)
+        assertEquals(2_000L, afterSplit.timeline.overlays[0].durationMs)
+        assertEquals(3_000L, afterSplit.timeline.overlays[1].startTimeMs)
+        assertEquals("Live Studio Report", afterSplit.timeline.overlays[1].subtitle)
+        assertEquals(TextMotionPreset.FADE_IN, afterSplit.timeline.overlays[1].exitMotionPreset)
+
+        // Delete the second half and verify undo restores it cleanly
+        val removed = afterSplit.timeline.overlays[1]
+        val delCmd = DeleteOverlayCommand(removedIndex = 1, removedOverlay = removed)
+        val afterDelete = delCmd.execute(afterSplit)
+        assertEquals(1, afterDelete.timeline.overlays.size)
+        val afterUndoDelete = delCmd.undo(afterDelete)
+        assertEquals(2, afterUndoDelete.timeline.overlays.size)
+        assertEquals(removed.id, afterUndoDelete.timeline.overlays[1].id)
     }
 }

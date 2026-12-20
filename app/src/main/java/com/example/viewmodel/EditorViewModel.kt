@@ -133,6 +133,7 @@ import com.example.model.OverlayType
 import com.example.model.PanZoomSpec
 import com.example.model.SafeZoneOverlay
 import com.example.model.StudioFont
+import com.example.model.TitlePreviewSpec
 import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
 import com.example.model.TransformKeyframe
@@ -245,7 +246,11 @@ data class EditorUiState(
     val smartToolProcessing: Boolean = false,
     val smartToolStatus: String? = null,
     val useProxiesForPreview: Boolean = true,
-    val proxyGeneratingIds: Set<String> = emptySet()
+    val proxyGeneratingIds: Set<String> = emptySet(),
+    val previewFilterPreset: FilterPreset? = null,
+    val previewFxType: FxType? = null,
+    val previewTransitionType: TransitionType? = null,
+    val previewTitleSpec: TitlePreviewSpec? = null
 ) {
     val canUndo: Boolean get() = history.canUndo
     val canRedo: Boolean get() = history.canRedo
@@ -320,6 +325,9 @@ class EditorViewModel(
     private var playbackJob: Job? = null
     private var autosaveJob: Job? = null
     private var voiceoverMeterJob: Job? = null
+    @Volatile private var videoPlayerBuffering: Boolean = false
+    @Volatile private var videoBufferingStartWallMs: Long = 0L
+    @Volatile private var lastVideoClockSyncWallMs: Long = 0L
 
     init {
         loadProject()
@@ -589,24 +597,77 @@ class EditorViewModel(
     fun pausePlayback() {
         playbackJob?.cancel()
         playbackJob = null
+        videoPlayerBuffering = false
         _uiState.update { it.copy(isPlaying = false) }
+    }
+
+    fun reportVideoPlaybackClock(clipId: String?, sourcePosMs: Long, isBuffering: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (isBuffering) {
+            if (!videoPlayerBuffering) {
+                videoBufferingStartWallMs = now
+            }
+            videoPlayerBuffering = true
+            return
+        }
+        videoPlayerBuffering = false
+
+        val state = _uiState.value
+        if (!state.isPlaying || clipId == null) return
+        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == clipId } ?: return
+        val clip = range.clip
+        if (clip.mediaType != MainMediaType.VIDEO) return
+
+        val sourceOffset = (sourcePosMs - clip.trimStartMs).coerceAtLeast(0L)
+        val localTimelineMs = (sourceOffset / clip.safeSpeed).toLong()
+        val candidateMs = (range.startMs + localTimelineMs).coerceIn(range.startMs, range.endMs)
+        val total = state.timeline.totalDurationMs
+        if (total <= 0L) return
+
+        // Only pull playhead from ExoPlayer when it's reasonably near the active clip position
+        // so stale pre-seek frames can never yank the playhead backward to 00:00.
+        if (candidateMs >= state.playheadMs - 120L && candidateMs <= state.playheadMs + 1_500L) {
+            lastVideoClockSyncWallMs = now
+            if (candidateMs >= total) {
+                _uiState.update { it.copy(isPlaying = false, playheadMs = total) }
+            } else if (candidateMs > state.playheadMs) {
+                _uiState.update { it.copy(playheadMs = candidateMs) }
+            }
+        }
     }
 
     private fun startPlaybackTicker() {
         playbackJob?.cancel()
+        videoPlayerBuffering = false
+        lastVideoClockSyncWallMs = 0L
         playbackJob = viewModelScope.launch {
             var lastWallMs = android.os.SystemClock.elapsedRealtime()
             while (isActive && _uiState.value.isPlaying) {
                 delay(16L)
                 val now = android.os.SystemClock.elapsedRealtime()
-                val delta = (now - lastWallMs).coerceIn(1L, 80L)
+                val delta = (now - lastWallMs).coerceIn(1L, 64L)
                 lastWallMs = now
-                val total = _uiState.value.timeline.totalDurationMs
+                val state = _uiState.value
+                val total = state.timeline.totalDurationMs
                 if (total <= 0L) {
                     _uiState.update { it.copy(isPlaying = false, playheadMs = 0L) }
                     break
                 }
-                val nextMs = _uiState.value.playheadMs + delta
+                val activeClip = state.timeline.mainClipAt(state.playheadMs)?.clip
+                val isActiveVideo = activeClip?.mediaType == MainMediaType.VIDEO
+                // Hold wall-clock advance while ExoPlayer is actively buffering a cut/clip
+                // (with a 2.5s safety cap) so playhead never sprints ahead into a drift-seek freeze loop.
+                if (isActiveVideo && videoPlayerBuffering && (now - videoBufferingStartWallMs) < 2_500L) {
+                    continue
+                }
+                // If ExoPlayer's real hardware clock already updated playhead in the last 80ms,
+                // avoid double-stepping on top of it (still advance smoothly right at clip end boundary).
+                val range = state.timeline.mainClipAt(state.playheadMs)
+                val nearClipEnd = range != null && (range.endMs - state.playheadMs) <= 90L
+                if (isActiveVideo && !nearClipEnd && (now - lastVideoClockSyncWallMs) < 80L) {
+                    continue
+                }
+                val nextMs = state.playheadMs + delta
                 if (nextMs >= total) {
                     _uiState.update { it.copy(isPlaying = false, playheadMs = total) }
                     break
@@ -615,6 +676,146 @@ class EditorViewModel(
                 }
             }
         }
+    }
+
+    // --- Live Preview State (Effects, Transitions, Titles) ---
+
+    fun setPreviewFilter(preset: FilterPreset?) {
+        _uiState.update { it.copy(previewFilterPreset = preset) }
+    }
+
+    fun setPreviewFx(fxType: FxType?) {
+        _uiState.update { it.copy(previewFxType = fxType) }
+    }
+
+    fun setPreviewTransition(type: TransitionType?) {
+        _uiState.update { it.copy(previewTransitionType = type) }
+    }
+
+    fun setPreviewTitle(spec: TitlePreviewSpec?) {
+        _uiState.update { it.copy(previewTitleSpec = spec) }
+    }
+
+    fun clearAllLivePreviews() {
+        _uiState.update {
+            it.copy(
+                previewFilterPreset = null,
+                previewFxType = null,
+                previewTransitionType = null,
+                previewTitleSpec = null
+            )
+        }
+    }
+
+    // --- Direct Title / Overlay Management Helpers ---
+
+    fun selectAndJumpToOverlay(overlayId: String, openTextEditor: Boolean = true) {
+        val overlay = _uiState.value.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
+        val targetTime = (overlay.startTimeMs + (overlay.durationMs / 4L).coerceAtMost(400L))
+            .coerceIn(0L, _uiState.value.timeline.totalDurationMs.coerceAtLeast(overlay.endTimeMs))
+        val targetTab = if (openTextEditor && overlay.type == OverlayType.TEXT) {
+            InspectorTab.TEXT_STYLE
+        } else {
+            _uiState.value.activeInspector
+        }
+        _uiState.update {
+            it.copy(
+                selection = SelectedItem.OverlayItem(overlayId),
+                activeInspector = targetTab,
+                playheadMs = targetTime,
+                seekNonce = it.seekNonce + 1L
+            )
+        }
+    }
+
+    fun duplicateOverlayById(overlayId: String) {
+        val layer = _uiState.value.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
+        val nextZ = (_uiState.value.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+        val dup = layer.copy(
+            id = UUID.randomUUID().toString(),
+            zIndex = nextZ,
+            offsetX = (layer.offsetX + 0.04f).coerceIn(-0.45f, 0.45f),
+            offsetY = (layer.offsetY + 0.04f).coerceIn(-0.45f, 0.45f)
+        )
+        dispatchCommand(
+            command = AddOverlayCommand(dup, "Duplicate Title"),
+            newSelection = SelectedItem.OverlayItem(dup.id),
+            newInspector = if (dup.type == OverlayType.TEXT) InspectorTab.TEXT_STYLE else _uiState.value.activeInspector
+        )
+        _feedback.tryEmit("Duplicated title")
+    }
+
+    fun deleteOverlayById(overlayId: String) {
+        pausePlayback()
+        val overlays = _uiState.value.timeline.overlays
+        val idx = overlays.indexOfFirst { it.id == overlayId }
+        if (idx < 0) return
+        val removed = overlays[idx]
+        val wasSelected = (_uiState.value.selection as? SelectedItem.OverlayItem)?.overlayId == overlayId
+        dispatchCommand(
+            command = DeleteOverlayCommand(idx, removed, "Delete Title"),
+            newSelection = if (wasSelected) SelectedItem.None else _uiState.value.selection,
+            newInspector = if (wasSelected) InspectorTab.NONE else _uiState.value.activeInspector
+        )
+        _feedback.tryEmit("Deleted title (Undo available)")
+    }
+
+    fun splitOverlayByIdAtPlayhead(overlayId: String) {
+        pausePlayback()
+        val state = _uiState.value
+        val overlay = state.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
+        val playhead = state.playheadMs
+        val minPiece = 250L
+        val splitPoint = if (playhead > overlay.startTimeMs + minPiece && playhead < overlay.endTimeMs - minPiece) {
+            playhead
+        } else if (overlay.durationMs >= minPiece * 2L) {
+            overlay.startTimeMs + overlay.durationMs / 2L
+        } else {
+            _feedback.tryEmit("Title is too short to split")
+            return
+        }
+        val offsetInto = splitPoint - overlay.startTimeMs
+        val left = overlay.copy(durationMs = offsetInto)
+        val right = overlay.copy(
+            id = UUID.randomUUID().toString(),
+            startTimeMs = splitPoint,
+            durationMs = overlay.endTimeMs - splitPoint
+        )
+        dispatchCommand(
+            command = SplitOverlayCommand(overlay, left, right),
+            newSelection = SelectedItem.OverlayItem(right.id),
+            newInspector = if (overlay.type == OverlayType.TEXT) InspectorTab.TEXT_STYLE else state.activeInspector
+        )
+        _feedback.tryEmit("Split title into two clips")
+    }
+
+    fun resetSelectedTextStyle() {
+        updateSelectedTextOverlay { cur ->
+            cur.copy(
+                fontId = "bundled_bebas_neue",
+                fontSizeSp = 36f,
+                textColorArgb = 0xFFFFFFFF,
+                strokeColorArgb = 0xFF000000,
+                hasStroke = true,
+                strokeWidthPx = 6f,
+                hasDropShadow = false,
+                backgroundColorArgb = 0xAA0B0C0E,
+                hasBackground = false,
+                isBold = false,
+                isItalic = false,
+                isUppercase = false,
+                textAlignment = 1,
+                letterSpacingSp = 0f,
+                scale = 1f,
+                rotationDegrees = 0f,
+                opacity = 1f,
+                offsetX = 0f,
+                offsetY = 0f,
+                textMotionPreset = TextMotionPreset.NONE,
+                exitMotionPreset = TextMotionPreset.NONE
+            )
+        }
+        _feedback.tryEmit("Reset title style")
     }
 
     fun seekTo(ms: Long) {

@@ -1,5 +1,10 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -49,6 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,8 +115,23 @@ fun VisualFxInspector(
     onUpdateFx: ((FxLayer) -> FxLayer) -> Unit,
     onDeleteSelectedFx: () -> Unit,
     onClose: () -> Unit,
+    previewFxType: FxType? = null,
+    onPreviewFx: (FxType?) -> Unit = {},
     compactDocked: Boolean = false
 ) {
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPreviewFx(null) }
+    }
+    val fxInf = rememberInfiniteTransition(label = "fx_card_loop")
+    val fxPulse by fxInf.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1_300),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "fx_card_pulse"
+    )
     Surface(
         color = InspectorCharcoal,
         modifier = Modifier
@@ -176,13 +197,13 @@ fun VisualFxInspector(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // 1. Quick 1-Tap Add FX (All 12 Fusion FX Types)
+            // 1. Animated FX Preview Cards (Tap Preview to live-audition on main monitor, tap + Add to apply)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FxType.entries.forEach { fxType ->
                     val defaultFull = fxType in setOf(
@@ -196,12 +217,77 @@ fun VisualFxInspector(
                         FxType.KALEIDOSCOPE,
                         FxType.DUOTONE_HALFTONE
                     )
-                    FxQuickAddButton(
-                        icon = fxIconFor(fxType),
-                        label = "+ ${fxType.displayName}",
-                        onClick = { onAddFx(fxType, defaultFull) },
-                        modifier = Modifier.testTag("btn_add_fx_${fxType.name.lowercase()}")
-                    )
+                    val isPreviewing = previewFxType == fxType
+                    Column(
+                        modifier = Modifier
+                            .width(114.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isPreviewing) TrackFxBg else ObsidianBg)
+                            .border(
+                                width = if (isPreviewing) 1.5.dp else 1.dp,
+                                color = if (isPreviewing) CinemaAmber else BorderHairline,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .padding(7.dp)
+                            .testTag("fx_card_${fxType.name.lowercase()}"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    TrackFxViolet.copy(
+                                        alpha = if (isPreviewing) (0.28f + 0.35f * fxPulse) else (0.14f + 0.16f * fxPulse)
+                                    )
+                                )
+                                .clickable {
+                                    onPreviewFx(if (isPreviewing) null else fxType)
+                                }
+                                .testTag("btn_preview_fx_${fxType.name.lowercase()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = fxIconFor(fxType),
+                                    contentDescription = "Preview ${fxType.displayName}",
+                                    tint = if (isPreviewing) CinemaAmber else ChalkWhite,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isPreviewing) "LIVE" else "Preview",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isPreviewing) CinemaAmber else SilverMuted
+                                )
+                            }
+                        }
+                        Text(
+                            text = fxType.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChalkWhite,
+                            maxLines = 1
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                onPreviewFx(null)
+                                onAddFx(fxType, defaultFull)
+                            },
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = AmberContainer,
+                                contentColor = CinemaAmber
+                            ),
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_add_fx_${fxType.name.lowercase()}")
+                        ) {
+                            Text("+ Add", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
 

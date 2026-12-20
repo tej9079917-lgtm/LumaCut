@@ -7,20 +7,23 @@ use crate::editor_state::{
 };
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    evaluate_clip_transform, format_hex_rgb, format_timecode, new_id, parse_hex_rgb, AspectRatio,
-    CompositeMode, EasingCurve, KeyframeProperty, LogoEntrancePreset, LogoFrameShape, MediaAsset,
-    MediaKind, OutroBgStyle, OutroExitMotion, OutroFontStyle, OutroIconKind, OutroMotion,
-    OutroPlatform, SubtitleCue, SubtitleKeyframe, SubtitleTransitionKind, TextAppearEffect,
-    VideoClip, WatermarkPosition,
+    build_title_preset_overlay, evaluate_clip_transform, format_hex_rgb, format_timecode, new_id,
+    parse_hex_rgb, AspectRatio, CompositeMode, EasingCurve, KeyframeProperty, LogoEntrancePreset,
+    LogoFrameShape, MediaAsset, MediaKind, OutroBgStyle, OutroExitMotion, OutroFontStyle,
+    OutroIconKind, OutroMotion, OutroPlatform, SubtitleCue, SubtitleKeyframe,
+    SubtitleTransitionKind, TextAppearEffect, TextOverlay, VideoClip, WatermarkPosition,
+    TITLE_PRESET_LABELS,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
-    inset_panel_frame, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
-    ELEVATED_CTRL, GRAPHITE_CANVAS, ON_LIME, PRO_CRIMSON, SILVER_MUTED, SLATE_DIM,
+    inset_panel_frame, parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE,
+    ELECTRIC_LIME, ELEVATED_CTRL, GRAPHITE_CANVAS, ON_LIME, PRO_CRIMSON, SILVER_MUTED, SLATE_DIM,
     TRACK_AUDIO_EMERALD, TRACK_AUDIO_FILL, TRACK_OVERLAY_CYAN, TRACK_SUBTITLE_TEAL,
     TRACK_TITLE_AMBER, TRACK_VFX_VIOLET, TRACK_VIDEO_BLUE, TRACK_VIDEO_FILL,
 };
-use crate::ui_outro_builder::{render_logo_studio_panel, render_outro_builder_panel};
+use crate::ui_outro_builder::{
+    render_animated_overlay_on_canvas, render_logo_studio_panel, render_outro_builder_panel,
+};
 use crate::ui_panels::{pill_badge, render_center_preview_card, tab_chip};
 use crate::ui_timeline::render_bottom_timeline_card;
 use eframe::egui::{
@@ -745,12 +748,18 @@ fn render_right_dock_library(
     });
     ui.add_space(6.0);
 
+    // Clear transient hover previews each frame; active hovered card sets it below
+    state.preview_transition_id = None;
+    state.preview_effect_id = None;
+    state.preview_title_preset = None;
+    let anim_t = ui.input(|i| i.time);
+
     match state.library_tab {
         LibraryTab::Transitions | LibraryTab::Media | LibraryTab::Audio => {
             ui.add(
                 egui::TextEdit::singleline(&mut state.search_query)
                     .desired_width(ui.available_width())
-                    .hint_text("Search 50 transitions…"),
+                    .hint_text("Search 50 transitions (hover to live-preview)…"),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -775,7 +784,8 @@ fn render_right_dock_library(
                             c.transition_id = None;
                         }
                     }
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
+                    let phase = ((anim_t % 1.8) / 1.8) as f32;
                     for tr in TRANSITIONS_50 {
                         if state.transition_category != "All"
                             && tr.category != state.transition_category
@@ -786,14 +796,71 @@ fn render_right_dock_library(
                             continue;
                         }
                         let is_cur = active_tr.as_deref() == Some(tr.id);
-                        let btn = egui::Button::new(
-                            RichText::new(format!("{}  [{}]", tr.name, tr.category))
-                                .color(if is_cur { ON_LIME } else { CHALK_WHITE })
-                                .size(11.0),
-                        )
-                        .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add_sized([ui.available_width(), 25.0], btn).clicked() {
+                        let (card_rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width().max(120.0), 40.0),
+                            egui::Sense::click(),
+                        );
+                        let hovered = resp.hovered();
+                        if hovered {
+                            state.preview_transition_id = Some(tr.id.to_string());
+                            ui.ctx().request_repaint();
+                        }
+                        let p = ui.painter_at(card_rect);
+                        p.rect(
+                            card_rect,
+                            CornerRadius::same(5),
+                            if is_cur {
+                                Color32::from_rgb(0x23, 0x2B, 0x10)
+                            } else if hovered {
+                                Color32::from_rgb(0x1E, 0x22, 0x2B)
+                            } else {
+                                ELEVATED_CTRL
+                            },
+                            Stroke::new(
+                                if is_cur || hovered { 1.4 } else { 1.0 },
+                                if is_cur || hovered {
+                                    ELECTRIC_LIME
+                                } else {
+                                    BORDER_HAIRLINE
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        // Animated mini A->B transition preview strip on left
+                        let thumb = Rect::from_min_size(
+                            Pos2::new(card_rect.left() + 5.0, card_rect.top() + 5.0),
+                            Vec2::new(50.0, 30.0),
+                        );
+                        let tp = if hovered { phase } else { 0.45 };
+                        p.rect_filled(thumb, CornerRadius::same(3), Color32::from_rgb(0x1D, 0x4E, 0xD8));
+                        let split_x = thumb.left() + thumb.width() * tp;
+                        let right_r = Rect::from_min_max(Pos2::new(split_x, thumb.top()), thumb.max);
+                        let b_col = match tr.category {
+                            "Glitch" | "Light" => Color32::from_rgb(0xEC, 0x48, 0x99),
+                            "Zoom" => Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                            _ => Color32::from_rgb(0x10, 0xB9, 0x81),
+                        };
+                        p.rect_filled(right_r, CornerRadius::same(2), b_col);
+                        p.line_segment(
+                            [Pos2::new(split_x, thumb.top()), Pos2::new(split_x, thumb.bottom())],
+                            Stroke::new(1.5, ELECTRIC_LIME),
+                        );
+                        p.text(
+                            Pos2::new(thumb.right() + 8.0, card_rect.top() + 12.0),
+                            Align2::LEFT_CENTER,
+                            tr.name,
+                            FontId::proportional(11.0),
+                            if is_cur { ELECTRIC_LIME } else { CHALK_WHITE },
+                        );
+                        p.text(
+                            Pos2::new(thumb.right() + 8.0, card_rect.bottom() - 11.0),
+                            Align2::LEFT_CENTER,
+                            if hovered { "LIVE PREVIEW • Click to apply" } else { tr.category },
+                            FontId::proportional(9.5),
+                            if hovered { ELECTRIC_LIME } else { SILVER_MUTED },
+                        );
+
+                        if resp.clicked() {
                             if let Some(c) = state.selected_video_clip_mut() {
                                 c.transition_id = Some(tr.id.to_string());
                                 state.unsaved_changes = true;
@@ -804,7 +871,7 @@ fn render_right_dock_library(
                                     "Select a video clip on the timeline first".to_string();
                             }
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(3.0);
                     }
                 });
         }
@@ -812,7 +879,7 @@ fn render_right_dock_library(
             ui.add(
                 egui::TextEdit::singleline(&mut state.search_query)
                     .desired_width(ui.available_width())
-                    .hint_text("Search 60 live GPU effects…"),
+                    .hint_text("Search 60 live GPU effects (hover to preview)…"),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -837,7 +904,8 @@ fn render_right_dock_library(
                             c.effect_id = None;
                         }
                     }
-                    ui.add_space(3.0);
+                    ui.add_space(4.0);
+                    let pulse = ((anim_t * 2.2).sin() * 0.5 + 0.5) as f32;
                     for fx in EFFECTS_60 {
                         if state.effect_category != "All" && fx.category != state.effect_category {
                             continue;
@@ -846,14 +914,76 @@ fn render_right_dock_library(
                             continue;
                         }
                         let is_cur = active_fx.as_deref() == Some(fx.id);
-                        let btn = egui::Button::new(
-                            RichText::new(format!("{}  [{}]", fx.name, fx.category))
-                                .color(if is_cur { ON_LIME } else { CHALK_WHITE })
-                                .size(11.0),
-                        )
-                        .fill(if is_cur { ELECTRIC_LIME } else { ELEVATED_CTRL })
-                        .corner_radius(CornerRadius::same(4));
-                        if ui.add_sized([ui.available_width(), 25.0], btn).clicked() {
+                        let (card_rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width().max(120.0), 38.0),
+                            egui::Sense::click(),
+                        );
+                        let hovered = resp.hovered();
+                        if hovered {
+                            state.preview_effect_id = Some(fx.id.to_string());
+                            ui.ctx().request_repaint();
+                        }
+                        let p = ui.painter_at(card_rect);
+                        p.rect(
+                            card_rect,
+                            CornerRadius::same(5),
+                            if is_cur {
+                                Color32::from_rgb(0x23, 0x2B, 0x10)
+                            } else if hovered {
+                                Color32::from_rgb(0x1E, 0x22, 0x2B)
+                            } else {
+                                ELEVATED_CTRL
+                            },
+                            Stroke::new(
+                                if is_cur || hovered { 1.4 } else { 1.0 },
+                                if is_cur || hovered {
+                                    ELECTRIC_LIME
+                                } else {
+                                    BORDER_HAIRLINE
+                                },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        let swatch = Rect::from_min_size(
+                            Pos2::new(card_rect.left() + 6.0, card_rect.top() + 6.0),
+                            Vec2::new(36.0, 26.0),
+                        );
+                        let accent = match fx.category {
+                            "Cinematic" | "Color" => Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                            "Retro" | "Film" => Color32::from_rgb(0xD9, 0x77, 0x06),
+                            "Glitch" | "Cyber" => Color32::from_rgb(0x06, 0xB6, 0xD4),
+                            "Blur" | "Glow" => Color32::from_rgb(0xA8, 0x55, 0xF7),
+                            _ => TRACK_VFX_VIOLET,
+                        };
+                        p.rect_filled(swatch, CornerRadius::same(4), Color32::from_rgb(0x10, 0x13, 0x1A));
+                        let inner_alpha = if hovered { (140.0 + 100.0 * pulse) as u8 } else { 170 };
+                        p.rect_filled(
+                            swatch.shrink(3.0),
+                            CornerRadius::same(3),
+                            Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), inner_alpha),
+                        );
+                        p.text(
+                            swatch.center(),
+                            Align2::CENTER_CENTER,
+                            "FX",
+                            FontId::proportional(9.5),
+                            Color32::WHITE,
+                        );
+                        p.text(
+                            Pos2::new(swatch.right() + 8.0, card_rect.top() + 12.0),
+                            Align2::LEFT_CENTER,
+                            fx.name,
+                            FontId::proportional(11.0),
+                            if is_cur { ELECTRIC_LIME } else { CHALK_WHITE },
+                        );
+                        p.text(
+                            Pos2::new(swatch.right() + 8.0, card_rect.bottom() - 10.0),
+                            Align2::LEFT_CENTER,
+                            if hovered { "LIVE ON MONITOR • Click to apply" } else { fx.category },
+                            FontId::proportional(9.5),
+                            if hovered { ELECTRIC_LIME } else { SILVER_MUTED },
+                        );
+                        if resp.clicked() {
                             if let Some(c) = state.selected_video_clip_mut() {
                                 c.effect_id = Some(fx.id.to_string());
                                 c.effect_bypass = false;
@@ -864,7 +994,7 @@ fn render_right_dock_library(
                                     "Select a video clip on the timeline first".to_string();
                             }
                         }
-                        ui.add_space(2.0);
+                        ui.add_space(3.0);
                     }
                 });
         }
@@ -876,8 +1006,153 @@ fn render_right_dock_library(
             egui::ScrollArea::vertical()
                 .id_salt("right_lib_titles")
                 .show(ui, |ui| {
+                    // 1. Active Timeline Titles Manager (Edit / Duplicate / Delete)
+                    let active_titles: Vec<(String, String, usize, u64, u64, bool)> = state
+                        .project
+                        .active_seq()
+                        .text_overlays
+                        .iter()
+                        .map(|t| {
+                            (
+                                t.id.clone(),
+                                t.text.clone(),
+                                t.track_index,
+                                t.start_time_ms,
+                                t.duration_ms,
+                                t.outro.is_some(),
+                            )
+                        })
+                        .collect();
+
+                    inset_panel_frame().show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Active Timeline Titles ({})", active_titles.len()))
+                                    .strong()
+                                    .color(TRACK_TITLE_AMBER)
+                                    .size(11.5),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .small_button(RichText::new("+ Blank").color(ELECTRIC_LIME))
+                                    .clicked()
+                                {
+                                    state.add_text_overlay("CREATOR TITLE");
+                                }
+                            });
+                        });
+                        ui.add_space(3.0);
+                        if active_titles.is_empty() {
+                            ui.label(
+                                RichText::new("No titles on timeline yet — hover any preset below to live-preview, click to add.")
+                                    .color(SILVER_MUTED)
+                                    .size(10.0),
+                            );
+                        } else {
+                            let mut edit_id: Option<(String, u64)> = None;
+                            let mut dup_id: Option<String> = None;
+                            let mut del_id: Option<String> = None;
+                            for (tid, ttext, t_idx, st_ms, dur_ms, is_outro) in &active_titles {
+                                let is_sel = matches!(&state.selection, Selection::Text(s) if s == tid);
+                                egui::Frame::new()
+                                    .fill(if is_sel {
+                                        Color32::from_rgb(0x26, 0x2A, 0x16)
+                                    } else {
+                                        ELEVATED_CTRL
+                                    })
+                                    .stroke(Stroke::new(
+                                        1.0,
+                                        if is_sel { ELECTRIC_LIME } else { BORDER_HAIRLINE },
+                                    ))
+                                    .corner_radius(CornerRadius::same(4))
+                                    .inner_margin(egui::Margin::symmetric(6, 4))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let tag = if *is_outro { "OUTRO" } else { "TITLE" };
+                                            let preview_txt: String = ttext.chars().take(20).collect();
+                                            ui.label(
+                                                RichText::new(format!("T{} • {} ", t_idx + 1, tag))
+                                                    .color(TRACK_TITLE_AMBER)
+                                                    .size(9.5)
+                                                    .strong(),
+                                            );
+                                            ui.label(
+                                                RichText::new(if preview_txt.is_empty() {
+                                                    "(Empty)"
+                                                } else {
+                                                    &preview_txt
+                                                })
+                                                .color(CHALK_WHITE)
+                                                .size(10.5),
+                                            );
+                                        });
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} • {:.1}s",
+                                                    format_timecode(*st_ms, 30),
+                                                    *dur_ms as f32 / 1000.0
+                                                ))
+                                                .monospace()
+                                                .color(SILVER_MUTED)
+                                                .size(9.5),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Delete")
+                                                                    .color(Color32::WHITE)
+                                                                    .size(9.5),
+                                                            )
+                                                            .fill(PRO_CRIMSON),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        del_id = Some(tid.clone());
+                                                    }
+                                                    if ui.small_button("Dup").clicked() {
+                                                        dup_id = Some(tid.clone());
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            egui::Button::new(
+                                                                RichText::new("Edit")
+                                                                    .color(ON_LIME)
+                                                                    .size(9.5)
+                                                                    .strong(),
+                                                            )
+                                                            .fill(ELECTRIC_LIME),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        edit_id = Some((tid.clone(), *st_ms));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                                ui.add_space(3.0);
+                            }
+                            if let Some((tid, st_ms)) = edit_id {
+                                state.selection = Selection::Text(tid);
+                                state.playhead_ms = st_ms.saturating_add(250);
+                                state.right_dock_mode = RightDockMode::Inspector;
+                            }
+                            if let Some(tid) = dup_id {
+                                state.duplicate_text_overlay(&tid);
+                            }
+                            if let Some(tid) = del_id {
+                                state.delete_text_overlay(&tid);
+                            }
+                        }
+                    });
+
+                    ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new("Layer:").color(SILVER_MUTED).size(10.5));
+                        ui.label(RichText::new("Target Layer:").color(SILVER_MUTED).size(10.5));
                         for ti in 0..t_tracks {
                             if tab_chip(ui, &format!("T{}", ti + 1), state.outro_target_track == ti)
                             {
@@ -893,63 +1168,61 @@ fn render_right_dock_library(
                     });
                     ui.add_space(6.0);
 
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 28.0],
-                            egui::Button::new(
-                                RichText::new("+ Animated Lower Third Title")
-                                    .strong()
-                                    .color(ON_LIME),
-                            )
-                            .fill(ELECTRIC_LIME),
-                        )
-                        .clicked()
-                    {
-                        state.add_text_overlay("CREATOR TITLE");
-                    }
+                    ui.label(
+                        RichText::new("Animated Title Presets (Hover to Live-Preview)")
+                            .strong()
+                            .color(ELECTRIC_LIME)
+                            .size(11.0),
+                    );
                     ui.add_space(4.0);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 26.0],
-                            egui::Button::new(
-                                RichText::new("+ Bold Center Hook Title").color(CHALK_WHITE),
-                            )
-                            .fill(ELEVATED_CTRL),
-                        )
-                        .clicked()
-                    {
-                        let track = state.outro_target_track;
-                        state.add_text_overlay_on_track("WATCH UNTIL THE END", track);
-                        if let Some(last) = state.project.active_seq_mut().text_overlays.last_mut()
-                        {
-                            last.pos_y_norm = 0.45;
-                            last.font_size_px = 58.0;
-                            last.motion = OutroMotion::ZoomPop;
-                            last.text_effect = TextAppearEffect::WordPop;
+
+                    for (idx, (preset_name, preset_desc)) in TITLE_PRESET_LABELS.iter().enumerate() {
+                        let (card_rect, resp) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width().max(120.0), 66.0),
+                            egui::Sense::click(),
+                        );
+                        let hovered = resp.hovered();
+                        if hovered {
+                            state.preview_title_preset = Some(idx);
+                            ui.ctx().request_repaint();
                         }
-                    }
-                    ui.add_space(4.0);
-                    if ui
-                        .add_sized(
-                            [ui.available_width(), 26.0],
-                            egui::Button::new(
-                                RichText::new("+ Typewriter Chapter Heading").color(CHALK_WHITE),
-                            )
-                            .fill(ELEVATED_CTRL),
-                        )
-                        .clicked()
-                    {
-                        let track = state.outro_target_track;
-                        state.add_text_overlay_on_track("CHAPTER 01 — INTRODUCTION", track);
-                        if let Some(last) = state.project.active_seq_mut().text_overlays.last_mut()
-                        {
-                            last.pos_y_norm = 0.50;
-                            last.motion = OutroMotion::SlideLeft;
-                            last.text_effect = TextAppearEffect::Typewriter;
+                        let p = ui.painter_at(card_rect);
+                        p.rect(
+                            card_rect,
+                            CornerRadius::same(6),
+                            Color32::from_rgb(0x0E, 0x11, 0x17),
+                            Stroke::new(
+                                if hovered { 1.5 } else { 1.0 },
+                                if hovered { ELECTRIC_LIME } else { BORDER_HAIRLINE },
+                            ),
+                            StrokeKind::Inside,
+                        );
+                        let stage_r = Rect::from_min_max(
+                            Pos2::new(card_rect.left() + 4.0, card_rect.top() + 4.0),
+                            Pos2::new(card_rect.right() - 4.0, card_rect.bottom() - 20.0),
+                        );
+                        let demo_ov = build_title_preset_overlay(idx, 0, 0);
+                        let demo_dur = demo_ov.duration_ms.max(1_600);
+                        let demo_ph = if hovered {
+                            ((anim_t * 1000.0) as u64) % demo_dur
+                        } else {
+                            demo_dur / 2
+                        };
+                        render_animated_overlay_on_canvas(&ui.painter_at(stage_r), stage_r, &demo_ov, demo_ph, None);
+                        p.text(
+                            Pos2::new(card_rect.left() + 8.0, card_rect.bottom() - 10.0),
+                            Align2::LEFT_CENTER,
+                            format!("{preset_name} — {preset_desc}"),
+                            FontId::proportional(9.5),
+                            if hovered { ELECTRIC_LIME } else { SILVER_MUTED },
+                        );
+                        if resp.clicked() {
+                            state.add_title_preset_overlay(idx);
                         }
+                        ui.add_space(4.0);
                     }
 
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.separator();
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
@@ -1522,6 +1795,11 @@ fn render_inspector_video_tab(
         }
         Selection::Text(tid) => {
             let t_tracks = state.project.active_seq().effective_title_tracks();
+            let mut req_duplicate = false;
+            let mut req_split = false;
+            let mut req_delete = false;
+            let mut req_jump_start = false;
+
             if let Some(ov) = state
                 .project
                 .active_seq_mut()
@@ -1533,7 +1811,7 @@ fn render_inspector_video_tab(
                     RichText::new(if ov.outro.is_some() {
                         "Custom Channel Outro Inspector"
                     } else {
-                        "Animated Title Overlay Inspector"
+                        "Pro Animated Title Inspector"
                     })
                     .strong()
                     .color(TRACK_TITLE_AMBER)
@@ -1541,14 +1819,75 @@ fn render_inspector_video_tab(
                 );
                 ui.add_space(4.0);
 
+                // Top Quick Actions Bar (Duplicate / Split / Center / Reset / Delete)
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Jump Start").clicked() {
+                        req_jump_start = true;
+                    }
+                    if ui.small_button("Duplicate").clicked() {
+                        req_duplicate = true;
+                    }
+                    if ui.small_button("Split").clicked() {
+                        req_split = true;
+                    }
+                    if ui.small_button("Center").clicked() {
+                        ov.pos_x_norm = 0.50;
+                        ov.pos_y_norm = 0.50;
+                    }
+                    if ui.small_button("Reset").clicked() {
+                        let keep_id = ov.id.clone();
+                        let keep_text = ov.text.clone();
+                        let keep_sub = ov.subtitle.clone();
+                        let keep_start = ov.start_time_ms;
+                        let keep_dur = ov.duration_ms;
+                        let keep_track = ov.track_index;
+                        let keep_outro = ov.outro.clone();
+                        *ov = TextOverlay {
+                            id: keep_id,
+                            text: keep_text,
+                            subtitle: keep_sub,
+                            start_time_ms: keep_start,
+                            duration_ms: keep_dur,
+                            track_index: keep_track,
+                            outro: keep_outro,
+                            ..TextOverlay::default()
+                        };
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Delete Title").color(Color32::WHITE).strong().size(10.5),
+                            )
+                            .fill(PRO_CRIMSON),
+                        )
+                        .clicked()
+                    {
+                        req_delete = true;
+                    }
+                });
+                ui.add_space(5.0);
+
                 inset_panel_frame().show(ui, |ui| {
+                    ui.label(RichText::new("Title Text").color(SILVER_MUTED).size(10.0));
+                    ui.add(
+                        egui::TextEdit::multiline(&mut ov.text)
+                            .desired_rows(2)
+                            .desired_width(ui.available_width()),
+                    );
                     ui.horizontal(|ui| {
-                        ui.label("Text:");
-                        ui.text_edit_singleline(&mut ov.text);
+                        ui.label("Subtitle:");
+                        ui.text_edit_singleline(&mut ov.subtitle);
                     });
+                    let mut start_s = ov.start_time_ms as f32 / 1000.0;
+                    if ui
+                        .add(egui::Slider::new(&mut start_s, 0.0..=300.0).text("Start (s)"))
+                        .changed()
+                    {
+                        ov.start_time_ms = (start_s.max(0.0) * 1000.0).round() as u64;
+                    }
                     let mut dur_s = ov.duration_ms as f32 / 1000.0;
                     if ui
-                        .add(egui::Slider::new(&mut dur_s, 1.0..=20.0).text("Duration (s)"))
+                        .add(egui::Slider::new(&mut dur_s, 0.4..=30.0).text("Duration (s)"))
                         .changed()
                     {
                         ov.duration_ms = (dur_s * 1000.0).round() as u64;
@@ -1561,31 +1900,157 @@ fn render_inspector_video_tab(
                             }
                         }
                     });
-                    ui.add(egui::Slider::new(&mut ov.font_size_px, 16.0..=96.0).text("Font px"));
-                    ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
-                    ui.add(egui::Slider::new(&mut ov.pos_y_norm, 0.05..=0.95).text("Pos Y"));
-                    ui.horizontal(|ui| {
-                        ui.label("Color Hex:");
-                        ui.text_edit_singleline(&mut ov.color_hex);
-                    });
-                    ui.checkbox(&mut ov.background_plate, "Dark Title Plate");
                 });
 
                 ui.add_space(5.0);
                 inset_panel_frame().show(ui, |ui| {
                     ui.label(
-                        RichText::new("Motion & Text Appearing Effect")
+                        RichText::new("Typography, Color & Plate")
                             .strong()
                             .color(ELECTRIC_LIME)
                             .size(11.0),
                     );
-                    egui::ComboBox::from_label("Motion")
+                    egui::ComboBox::from_id_salt("title_font_style_cb")
+                        .selected_text(ov.font_style.label())
+                        .show_ui(ui, |ui| {
+                            for f in OutroFontStyle::ALL {
+                                ui.selectable_value(&mut ov.font_style, f, f.label());
+                            }
+                        });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut ov.bold, "Bold");
+                        ui.checkbox(&mut ov.italic, "Italic");
+                        ui.checkbox(&mut ov.uppercase, "UPPER");
+                        if tab_chip(ui, "L", ov.alignment == 0) {
+                            ov.alignment = 0;
+                        }
+                        if tab_chip(ui, "C", ov.alignment == 1) {
+                            ov.alignment = 1;
+                        }
+                        if tab_chip(ui, "R", ov.alignment == 2) {
+                            ov.alignment = 2;
+                        }
+                    });
+                    ui.add(egui::Slider::new(&mut ov.font_size_px, 14.0..=110.0).text("Font px"));
+                    ui.add(egui::Slider::new(&mut ov.scale, 0.40..=2.50).text("Scale"));
+                    ui.add(egui::Slider::new(&mut ov.opacity, 0.10..=1.0).text("Opacity"));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Color:");
+                        for hex in ["#FFFFFF", "#D4FF00", "#FFF176", "#00E5FF", "#FF2D55", "#0A0C10"] {
+                            let c = parse_hex_color(hex, CHALK_WHITE);
+                            if ui
+                                .add(
+                                    egui::Button::new("  ")
+                                        .fill(c)
+                                        .stroke(Stroke::new(
+                                            if ov.color_hex.eq_ignore_ascii_case(hex) { 2.0 } else { 1.0 },
+                                            if ov.color_hex.eq_ignore_ascii_case(hex) {
+                                                ELECTRIC_LIME
+                                            } else {
+                                                BORDER_HAIRLINE
+                                            },
+                                        )),
+                                )
+                                .clicked()
+                            {
+                                ov.color_hex = hex.to_string();
+                            }
+                        }
+                        ui.add(egui::TextEdit::singleline(&mut ov.color_hex).desired_width(68.0));
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut ov.shadow_enabled, "Drop Shadow");
+                        ui.checkbox(&mut ov.outline_enabled, "Outline");
+                        ui.checkbox(&mut ov.background_plate, "Bg Plate");
+                    });
+                    if ov.outline_enabled {
+                        ui.horizontal(|ui| {
+                            ui.label("Outline Hex:");
+                            ui.add(egui::TextEdit::singleline(&mut ov.outline_color_hex).desired_width(72.0));
+                        });
+                        ui.add(egui::Slider::new(&mut ov.outline_width, 1.0..=6.0).text("Outline W"));
+                    }
+                    if ov.background_plate {
+                        ui.horizontal(|ui| {
+                            ui.label("Plate Hex:");
+                            ui.add(egui::TextEdit::singleline(&mut ov.plate_color_hex).desired_width(72.0));
+                        });
+                        ui.add(egui::Slider::new(&mut ov.plate_opacity, 0.10..=1.0).text("Plate Alpha"));
+                        ui.add(egui::Slider::new(&mut ov.plate_radius, 0.0..=24.0).text("Plate Radius"));
+                    }
+                });
+
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Position & 9-Point Snap")
+                            .strong()
+                            .color(TRACK_OVERLAY_CYAN)
+                            .size(11.0),
+                    );
+                    let anchors = [
+                        ("TL", 0.22f32, 0.16f32),
+                        ("TC", 0.50, 0.16),
+                        ("TR", 0.78, 0.16),
+                        ("ML", 0.22, 0.50),
+                        ("MC", 0.50, 0.50),
+                        ("MR", 0.78, 0.50),
+                        ("BL", 0.22, 0.82),
+                        ("BC", 0.50, 0.82),
+                        ("BR", 0.78, 0.82),
+                    ];
+                    for row in 0..3 {
+                        ui.horizontal(|ui| {
+                            for col in 0..3 {
+                                let (lbl, ax, ay) = anchors[row * 3 + col];
+                                let near = (ov.pos_x_norm - ax).abs() < 0.06 && (ov.pos_y_norm - ay).abs() < 0.06;
+                                if tab_chip(ui, lbl, near) {
+                                    ov.pos_x_norm = ax;
+                                    ov.pos_y_norm = ay;
+                                }
+                            }
+                        });
+                    }
+                    ui.add(egui::Slider::new(&mut ov.pos_x_norm, 0.05..=0.95).text("Pos X"));
+                    ui.add(egui::Slider::new(&mut ov.pos_y_norm, 0.05..=0.95).text("Pos Y"));
+                });
+
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Entrance, Exit & Text Effects")
+                            .strong()
+                            .color(ELECTRIC_LIME)
+                            .size(11.0),
+                    );
+                    egui::ComboBox::from_label("Entrance Motion")
                         .selected_text(ov.motion.label())
                         .show_ui(ui, |ui| {
                             for m in OutroMotion::ALL {
                                 ui.selectable_value(&mut ov.motion, m, m.label());
                             }
                         });
+                    let mut in_ms_f = ov.entrance_ms.clamp(150, 2_500) as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut in_ms_f, 150.0..=2500.0).suffix(" ms").text("In Dur"))
+                        .changed()
+                    {
+                        ov.entrance_ms = in_ms_f.round() as u64;
+                    }
+                    egui::ComboBox::from_label("Exit Motion")
+                        .selected_text(ov.exit_motion.label())
+                        .show_ui(ui, |ui| {
+                            for ex in OutroExitMotion::ALL {
+                                ui.selectable_value(&mut ov.exit_motion, ex, ex.label());
+                            }
+                        });
+                    let mut out_ms_f = ov.exit_ms.clamp(150, 2_000) as f32;
+                    if ui
+                        .add(egui::Slider::new(&mut out_ms_f, 150.0..=2000.0).suffix(" ms").text("Out Dur"))
+                        .changed()
+                    {
+                        ov.exit_ms = out_ms_f.round() as u64;
+                    }
                     egui::ComboBox::from_label("Text Effect")
                         .selected_text(ov.text_effect.label())
                         .show_ui(ui, |ui| {
@@ -1595,6 +2060,7 @@ fn render_inspector_video_tab(
                         });
                     if let Some(ref mut cfg) = ov.outro {
                         cfg.motion = ov.motion;
+                        cfg.exit_motion = ov.exit_motion;
                         cfg.text_effect = ov.text_effect;
                         ui.separator();
                         ui.horizontal_wrapped(|ui| {
@@ -1617,20 +2083,6 @@ fn render_inspector_video_tab(
                             ui.label("CTA:");
                             ui.text_edit_singleline(&mut cfg.cta_text);
                         });
-                        egui::ComboBox::from_label("Exit Trans")
-                            .selected_text(cfg.exit_motion.label())
-                            .show_ui(ui, |ui| {
-                                for ex in OutroExitMotion::ALL {
-                                    ui.selectable_value(&mut cfg.exit_motion, ex, ex.label());
-                                }
-                            });
-                        egui::ComboBox::from_label("Font Style")
-                            .selected_text(cfg.font_style.label())
-                            .show_ui(ui, |ui| {
-                                for f in OutroFontStyle::ALL {
-                                    ui.selectable_value(&mut cfg.font_style, f, f.label());
-                                }
-                            });
                         egui::ComboBox::from_label("Custom Icon")
                             .selected_text(cfg.icon_kind.label())
                             .show_ui(ui, |ui| {
@@ -1722,6 +2174,27 @@ fn render_inspector_video_tab(
                     }
                 });
             }
+
+            if req_jump_start {
+                if let Some(st) = state
+                    .project
+                    .active_seq()
+                    .text_overlays
+                    .iter()
+                    .find(|x| x.id == tid)
+                    .map(|x| x.start_time_ms)
+                {
+                    state.playhead_ms = st;
+                }
+            }
+            if req_duplicate {
+                state.duplicate_text_overlay(&tid);
+            } else if req_split {
+                state.split_text_overlay_at_playhead(&tid);
+            } else if req_delete {
+                state.delete_text_overlay(&tid);
+            }
+
             // Prefetch any newly uploaded outro logo on this clip
             let maybe_logo = state
                 .project

@@ -54,6 +54,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,7 @@ fun TransitionPickerModal(
     onApplyToAllCuts: (TransitionSpec) -> Unit,
     onPreviewOnTimeline: (clipId: String) -> Unit,
     onOpenAddOnStore: (AddOnCategory) -> Unit,
+    onPreviewTransition: (TransitionType?) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -128,6 +130,13 @@ fun TransitionPickerModal(
     var searchQuery by remember { mutableStateOf("") }
     var isPreviewPlaying by remember { mutableStateOf(true) }
     var manualProgress by remember { mutableFloatStateOf(0.5f) }
+
+    LaunchedEffect(previewType) {
+        onPreviewTransition(if (previewType == TransitionType.NONE) null else previewType)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { onPreviewTransition(null) }
+    }
 
     val filteredTransitions = remember(activeCategory, searchQuery) {
         val q = searchQuery.trim().lowercase()

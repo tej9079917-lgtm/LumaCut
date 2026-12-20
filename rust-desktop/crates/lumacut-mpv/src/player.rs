@@ -159,6 +159,8 @@ pub struct MpvGpuPlayer {
     pub telemetry: MpvTelemetry,
     last_visuals: MpvVisualParams,
     last_telemetry_poll: Instant,
+    pending_start_seek: Option<f64>,
+    load_wall: Instant,
     destroyed: bool,
 }
 
@@ -187,14 +189,12 @@ impl MpvGpuPlayer {
         set_opt("hwdec", hw_profile.mpv_hwdec_string());
         set_opt("hwdec-codecs", "all");
         set_opt("vd-lavc-dr", "yes");
-        set_opt("vd-lavc-fast", "yes");
-        set_opt("opengl-pbo", "yes");
 
         // High-bitrate 4K/60fps streaming cache & exact NLE timeline scrubbing
         set_opt("keep-open", "yes");
         set_opt("idle", "yes");
         set_opt("hr-seek", "yes");
-        set_opt("hr-seek-framedrop", "yes");
+        set_opt("hr-seek-framedrop", "no");
         set_opt("video-sync", "audio");
         set_opt("cache", "yes");
         set_opt("demuxer-max-bytes", "256MiB");
@@ -272,6 +272,8 @@ impl MpvGpuPlayer {
             telemetry: MpvTelemetry::default(),
             last_visuals: MpvVisualParams::default(),
             last_telemetry_poll: Instant::now(),
+            pending_start_seek: None,
+            load_wall: Instant::now(),
             destroyed: false,
         })
     }
@@ -290,7 +292,17 @@ impl MpvGpuPlayer {
         if self.destroyed {
             return;
         }
+        let clamped_start = start_secs.max(0.0);
         self.set_paused(paused);
+        // Set libmpv's `start` option BEFORE `loadfile` so the async loader opens
+        // directly at the trimmed/cut timestamp instead of restarting from 00:00.
+        if clamped_start > 0.02 {
+            self.set_string_prop("start", &format!("{clamped_start:.3}"));
+            self.pending_start_seek = Some(clamped_start);
+        } else {
+            self.set_string_prop("start", "none");
+            self.pending_start_seek = None;
+        }
         let c_cmd = CString::new("loadfile").unwrap_or_default();
         let Ok(c_path) = CString::new(path) else {
             return;
@@ -306,10 +318,26 @@ impl MpvGpuPlayer {
             (self.vtable.command)(self.handle, args.as_ptr());
         }
         self.loaded_path = Some(path.to_string());
-        if start_secs > 0.02 {
-            self.seek_seconds(start_secs, true);
-        }
+        self.load_wall = Instant::now();
         self.needs_redraw.store(true, Ordering::Release);
+    }
+
+    /// Verifies after async `loadfile` finishes opening that libmpv actually landed at
+    /// the requested cut/trim start offset (guarding against demuxers that ignore `start`).
+    pub fn settle_pending_seek(&mut self) {
+        let Some(target) = self.pending_start_seek else {
+            return;
+        };
+        if self.load_wall.elapsed().as_millis() > 2_500 {
+            self.pending_start_seek = None;
+            return;
+        }
+        if let Some(cur) = self.time_pos_seconds() {
+            if (cur - target).abs() > 0.30 {
+                self.seek_seconds(target, true);
+            }
+            self.pending_start_seek = None;
+        }
     }
 
     pub fn stop_playback(&mut self) {
@@ -323,6 +351,7 @@ impl MpvGpuPlayer {
             (self.vtable.command_async)(self.handle, 0, args.as_ptr());
         }
         self.loaded_path = None;
+        self.pending_start_seek = None;
         self.telemetry = MpvTelemetry::default();
     }
 
@@ -538,6 +567,11 @@ impl MpvGpuPlayer {
             );
             // Always restore egui's active framebuffer before returning
             gl.bind_framebuffer(glow::FRAMEBUFFER, intermediate_fbo);
+            if should_draw_frame {
+                if let Some(report_swap) = self.vtable.render_context_report_swap {
+                    report_swap(self.render_ctx);
+                }
+            }
 
             self.fbo = Some(fbo);
         }

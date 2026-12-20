@@ -172,6 +172,11 @@ pub struct LumaCutState {
     pub outro_target_track: usize,
     pub active_subtitle_track: usize,
 
+    // Transient live-monitor hover/card preview states (cleared on apply or mouse exit)
+    pub preview_effect_id: Option<String>,
+    pub preview_transition_id: Option<String>,
+    pub preview_title_preset: Option<usize>,
+
     // Video thumbnail GPU cache & offline AI model downloader
     pub thumbnails: ThumbnailCache,
     pub offline_models: OfflineModelManager,
@@ -248,8 +253,10 @@ pub struct LumaCutState {
     pub active_mpv_clip_id: Option<String>,
     pub active_mpv_clip_start_ms: u64,
     pub active_mpv_trim_start_ms: u64,
+    pub active_mpv_clip_speed: f32,
     last_wall_tick: Instant,
     last_seek_wall: Instant,
+    last_mpv_load_wall: Instant,
 }
 
 impl LumaCutState {
@@ -320,6 +327,9 @@ impl LumaCutState {
             outro_draft_duration_secs: 5.0,
             outro_target_track: 0,
             active_subtitle_track: 0,
+            preview_effect_id: None,
+            preview_transition_id: None,
+            preview_title_preset: None,
             thumbnails: ThumbnailCache::new(),
             offline_models,
             selected_color_node_idx: 0,
@@ -387,8 +397,10 @@ impl LumaCutState {
             active_mpv_clip_id: None,
             active_mpv_clip_start_ms: 0,
             active_mpv_trim_start_ms: 0,
+            active_mpv_clip_speed: 1.0,
             last_wall_tick: Instant::now(),
             last_seek_wall: Instant::now(),
+            last_mpv_load_wall: Instant::now(),
         }
     }
 
@@ -1823,6 +1835,7 @@ impl LumaCutState {
             motion: OutroMotion::SlideUp,
             text_effect: TextAppearEffect::FadeRise,
             outro: None,
+            ..TextOverlay::default()
         };
         let seq = self.project.active_seq_mut();
         if track_index + 1 > seq.title_track_count {
@@ -1830,7 +1843,109 @@ impl LumaCutState {
         }
         seq.text_overlays.push(t);
         self.selection = Selection::Text(id);
+        self.right_dock_mode = RightDockMode::Inspector;
         self.status_banner = format!("Added title overlay on T{}", track_index + 1);
+    }
+
+    pub fn add_title_preset_overlay(&mut self, preset_idx: usize) {
+        self.push_undo_snapshot();
+        let track_index = self.outro_target_track;
+        let ov = crate::models::build_title_preset_overlay(preset_idx, self.playhead_ms, track_index);
+        let id = ov.id.clone();
+        let title_name = crate::models::TITLE_PRESET_LABELS
+            .get(preset_idx)
+            .map(|(n, _)| *n)
+            .unwrap_or("Title Preset");
+        let seq = self.project.active_seq_mut();
+        if track_index + 1 > seq.title_track_count {
+            seq.title_track_count = track_index + 1;
+        }
+        seq.text_overlays.push(ov);
+        self.selection = Selection::Text(id);
+        self.right_dock_mode = RightDockMode::Inspector;
+        self.status_banner = format!("Added '{}' on T{}", title_name, track_index + 1);
+    }
+
+    pub fn delete_text_overlay(&mut self, id: &str) {
+        let exists = self
+            .project
+            .active_seq()
+            .text_overlays
+            .iter()
+            .any(|t| t.id == id);
+        if !exists {
+            return;
+        }
+        self.push_undo_snapshot();
+        self.project
+            .active_seq_mut()
+            .text_overlays
+            .retain(|t| t.id != id);
+        if matches!(&self.selection, Selection::Text(sel_id) if sel_id == id) {
+            self.selection = Selection::None;
+        }
+        self.status_banner = "Deleted title overlay (Ctrl+Z to undo)".to_string();
+    }
+
+    pub fn duplicate_text_overlay(&mut self, id: &str) {
+        let Some(orig) = self
+            .project
+            .active_seq()
+            .text_overlays
+            .iter()
+            .find(|t| t.id == id)
+            .cloned()
+        else {
+            return;
+        };
+        self.push_undo_snapshot();
+        let mut dup = orig;
+        let new_tid = new_id();
+        dup.id = new_tid.clone();
+        dup.start_time_ms = dup.start_time_ms.saturating_add(dup.duration_ms.min(500));
+        dup.pos_y_norm = (dup.pos_y_norm - 0.06).clamp(0.08, 0.92);
+        self.project.active_seq_mut().text_overlays.push(dup);
+        self.selection = Selection::Text(new_tid);
+        self.right_dock_mode = RightDockMode::Inspector;
+        self.status_banner = "Duplicated title overlay".to_string();
+    }
+
+    pub fn split_text_overlay_at_playhead(&mut self, id: &str) {
+        let Some(idx) = self
+            .project
+            .active_seq()
+            .text_overlays
+            .iter()
+            .position(|t| t.id == id)
+        else {
+            return;
+        };
+        let orig = self.project.active_seq().text_overlays[idx].clone();
+        let min_piece = 250u64;
+        let end_ms = orig.start_time_ms.saturating_add(orig.duration_ms);
+        let split_ms = if self.playhead_ms > orig.start_time_ms + min_piece
+            && self.playhead_ms + min_piece < end_ms
+        {
+            self.playhead_ms
+        } else if orig.duration_ms >= min_piece * 2 {
+            orig.start_time_ms + orig.duration_ms / 2
+        } else {
+            self.status_banner = "Title is too short to split".to_string();
+            return;
+        };
+        self.push_undo_snapshot();
+        let left_dur = split_ms.saturating_sub(orig.start_time_ms);
+        let right_dur = end_ms.saturating_sub(split_ms);
+        let mut right = orig.clone();
+        let right_id = new_id();
+        right.id = right_id.clone();
+        right.start_time_ms = split_ms;
+        right.duration_ms = right_dur;
+        let seq = self.project.active_seq_mut();
+        seq.text_overlays[idx].duration_ms = left_dur;
+        seq.text_overlays.insert(idx + 1, right);
+        self.selection = Selection::Text(right_id);
+        self.status_banner = "Split title into two clips".to_string();
     }
 
     pub fn add_custom_outro(&mut self, at_end: bool) {
@@ -1864,6 +1979,7 @@ impl LumaCutState {
             motion: cfg.motion,
             text_effect: cfg.text_effect,
             outro: Some(cfg.clone()),
+            ..TextOverlay::default()
         };
         let seq = self.project.active_seq_mut();
         if track_idx + 1 > seq.title_track_count {
@@ -1903,6 +2019,7 @@ impl LumaCutState {
             motion: OutroMotion::SlideUp,
             text_effect: TextAppearEffect::Typewriter,
             outro: None,
+            ..TextOverlay::default()
         });
         seq.text_overlays.push(TextOverlay {
             id: id_cta,
@@ -1919,6 +2036,7 @@ impl LumaCutState {
             motion: OutroMotion::ZoomPop,
             text_effect: TextAppearEffect::WordPop,
             outro: None,
+            ..TextOverlay::default()
         });
         self.playhead_ms = end_ms;
         self.selection = Selection::Text(id_head);
@@ -2039,6 +2157,16 @@ impl LumaCutState {
 
             seq.video_clips[pos].trim_end_ms = split_src;
             seq.video_clips.insert(pos + 1, right.clone());
+            // Keep active mpv tracking anchored to the right half at the cut timestamp so
+            // resuming playback glides seamlessly from `split_src` without reloading or jumping to 0.
+            if self.active_mpv_clip_id.as_deref() == Some(hit.clip.id.as_str())
+                && self.playhead_ms >= cut_ms
+            {
+                self.active_mpv_clip_id = Some(right.id.clone());
+                self.active_mpv_clip_start_ms = cut_ms;
+                self.active_mpv_trim_start_ms = split_src;
+                self.active_mpv_clip_speed = right.speed.clamp(0.25, 4.0);
+            }
             self.selection = Selection::Video(right.id);
             self.status_banner = "Blade cut applied cleanly".to_string();
         }
@@ -2658,18 +2786,24 @@ impl LumaCutState {
         }
 
         let mut advanced_from_mpv = false;
+        let past_grace = self.last_mpv_load_wall.elapsed().as_millis() >= 260
+            && self.last_seek_wall.elapsed().as_millis() >= 180;
         if let Some(ref player) = mpv {
-            if self.active_mpv_clip_id.is_some()
+            if past_grace
+                && self.active_mpv_clip_id.is_some()
                 && !player.is_paused
                 && (self.shuttle_rate - 1.0).abs() < 0.05
             {
                 if let Some(mpv_sec) = player.time_pos_seconds() {
                     let mpv_ms = (mpv_sec * 1000.0).round() as u64;
                     if mpv_ms >= self.active_mpv_trim_start_ms {
-                        let local = mpv_ms - self.active_mpv_trim_start_ms;
+                        let speed = self.active_mpv_clip_speed.clamp(0.25, 4.0) as f64;
+                        let local =
+                            (((mpv_ms - self.active_mpv_trim_start_ms) as f64) / speed).round()
+                                as u64;
                         let candidate = self.active_mpv_clip_start_ms + local;
                         if candidate >= self.playhead_ms
-                            && candidate.saturating_sub(self.playhead_ms) < 2_500
+                            && candidate.saturating_sub(self.playhead_ms) < 2_000
                         {
                             self.playhead_ms = candidate.min(total_ms);
                             advanced_from_mpv = true;
@@ -2709,6 +2843,7 @@ impl LumaCutState {
     }
 
     pub fn sync_mpv_to_playhead(&mut self, player: &mut MpvGpuPlayer, force_seek: bool) {
+        player.settle_pending_seek();
         let hit = self.project.active_seq().topmost_video_at(self.playhead_ms);
         let Some(placed) = hit else {
             if self.active_mpv_clip_id.is_some() {
@@ -2722,23 +2857,47 @@ impl LumaCutState {
         let path = clip
             .playable_path(self.settings.use_proxies_for_preview)
             .to_string();
+        let clip_speed = clip.speed.clamp(0.25, 4.0);
         let local_ms = self.playhead_ms.saturating_sub(placed.start_ms);
         let src_offset_ms = clip.trim_start_ms
-            + ((local_ms as f64) * (clip.speed.clamp(0.25, 4.0) as f64)).round() as u64;
+            + ((local_ms as f64) * (clip_speed as f64)).round() as u64;
         let src_secs = (src_offset_ms.min(clip.trim_end_ms) as f64) / 1000.0;
 
-        let switched_clip = self.active_mpv_clip_id.as_deref() != Some(clip.id.as_str())
-            || player.loaded_path.as_deref() != Some(path.as_str());
+        let same_file = player.loaded_path.as_deref() == Some(path.as_str());
+        let same_clip = self.active_mpv_clip_id.as_deref() == Some(clip.id.as_str());
+        let current_mpv_secs = player.time_pos_seconds();
+        let allow_drift_seek = self.last_mpv_load_wall.elapsed().as_millis() >= 650
+            && self.last_seek_wall.elapsed().as_millis() >= 850;
 
-        if switched_clip {
-            self.active_mpv_clip_id = Some(clip.id.clone());
-            self.active_mpv_clip_start_ms = placed.start_ms;
-            self.active_mpv_trim_start_ms = clip.trim_start_ms;
-            player.load_file(&path, src_secs, !self.is_playing);
-            self.last_seek_wall = Instant::now();
-        } else if force_seek && self.last_seek_wall.elapsed().as_millis() >= 25 {
-            player.seek_seconds(src_secs, !self.is_playing);
-            self.last_seek_wall = Instant::now();
+        let action = plan_clip_playback_action(
+            same_file,
+            same_clip,
+            self.is_playing,
+            force_seek,
+            allow_drift_seek,
+            current_mpv_secs,
+            src_secs,
+        );
+
+        // Always keep active clip clock metadata aligned to the current placed clip
+        self.active_mpv_clip_id = Some(clip.id.clone());
+        self.active_mpv_clip_start_ms = placed.start_ms;
+        self.active_mpv_trim_start_ms = clip.trim_start_ms;
+        self.active_mpv_clip_speed = clip_speed;
+
+        match action {
+            ClipPlaybackAction::LoadFile(target_secs) => {
+                player.load_file(&path, target_secs, !self.is_playing);
+                self.last_mpv_load_wall = Instant::now();
+                self.last_seek_wall = Instant::now();
+            }
+            ClipPlaybackAction::SeekOnly(target_secs) => {
+                if !same_clip || !force_seek || self.last_seek_wall.elapsed().as_millis() >= 25 {
+                    player.seek_seconds(target_secs, !self.is_playing || !same_clip);
+                    self.last_seek_wall = Instant::now();
+                }
+            }
+            ClipPlaybackAction::KeepPlaying => {}
         }
 
         let eval = evaluate_clip_transform(clip, local_ms);
@@ -2752,7 +2911,11 @@ impl LumaCutState {
         if let Some(ck_vf) = clip.build_chroma_key_vf() {
             vf_parts.push(format!("lavfi=[{ck_vf}]"));
         }
-        if !clip.effect_bypass {
+        if let Some(ref preview_fx_id) = self.preview_effect_id {
+            if let Some(fx) = find_effect(Some(preview_fx_id.as_str())) {
+                vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
+            }
+        } else if !clip.effect_bypass {
             if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
                 vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
             }
@@ -2908,3 +3071,107 @@ fn safe_remove_dir_contents(path: &std::path::Path) {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClipPlaybackAction {
+    KeepPlaying,
+    SeekOnly(f64),
+    LoadFile(f64),
+}
+
+pub fn plan_clip_playback_action(
+    same_file: bool,
+    same_clip: bool,
+    is_playing: bool,
+    force_seek: bool,
+    allow_drift_seek: bool,
+    current_mpv_secs: Option<f64>,
+    target_secs: f64,
+) -> ClipPlaybackAction {
+    let target = target_secs.max(0.0);
+    if !same_file {
+        return ClipPlaybackAction::LoadFile(target);
+    }
+    if !same_clip {
+        // Continuous cut boundary inside the same source file: let decoder keep flowing with zero seek/reload
+        if is_playing {
+            if let Some(cur) = current_mpv_secs {
+                if (cur - target).abs() <= 0.28 {
+                    return ClipPlaybackAction::KeepPlaying;
+                }
+            }
+        }
+        return ClipPlaybackAction::SeekOnly(target);
+    }
+    if force_seek {
+        return ClipPlaybackAction::SeekOnly(target);
+    }
+    if is_playing && allow_drift_seek {
+        if let Some(cur) = current_mpv_secs {
+            if (cur - target).abs() > 0.75 {
+                return ClipPlaybackAction::SeekOnly(target);
+            }
+        }
+    }
+    ClipPlaybackAction::KeepPlaying
+}
+
+#[cfg(test)]
+mod playback_sync_tests {
+    use super::*;
+
+    #[test]
+    fn continuous_same_file_cut_keeps_playing_without_reload_or_seek() {
+        let action = plan_clip_playback_action(
+            true,
+            false,
+            true,
+            false,
+            true,
+            Some(5.02),
+            5.0,
+        );
+        assert_eq!(action, ClipPlaybackAction::KeepPlaying);
+    }
+
+    #[test]
+    fn non_contiguous_same_file_cut_seeks_directly_to_target_without_reload() {
+        let action = plan_clip_playback_action(
+            true,
+            false,
+            true,
+            false,
+            true,
+            Some(4.95),
+            12.5,
+        );
+        assert_eq!(action, ClipPlaybackAction::SeekOnly(12.5));
+    }
+
+    #[test]
+    fn different_file_loads_at_exact_trim_offset() {
+        let action = plan_clip_playback_action(
+            false,
+            false,
+            true,
+            false,
+            true,
+            Some(5.0),
+            8.25,
+        );
+        assert_eq!(action, ClipPlaybackAction::LoadFile(8.25));
+    }
+
+    #[test]
+    fn excessive_drift_triggers_seek_while_small_jitter_keeps_playing() {
+        assert_eq!(
+            plan_clip_playback_action(true, true, true, false, true, Some(3.15), 3.0),
+            ClipPlaybackAction::KeepPlaying
+        );
+        assert_eq!(
+            plan_clip_playback_action(true, true, true, false, true, Some(4.2), 3.0),
+            ClipPlaybackAction::SeekOnly(3.0)
+        );
+    }
+}
+
