@@ -1291,8 +1291,8 @@ object PlaybackSyncPlanner {
         elapsedSinceLastSeekMs: Long
     ): Boolean {
         if (!isPlaying || isBuffering || !isPlayerReadyAndPlaying) return false
-        if (elapsedSinceLastSeekMs < 1_200L) return false
-        val toleranceMs = (850f * clipSpeed.coerceIn(0.25f, 4f)).toLong().coerceAtLeast(650L)
+        if (elapsedSinceLastSeekMs < 2_000L) return false
+        val toleranceMs = (1_200f * clipSpeed.coerceIn(0.25f, 4f)).toLong().coerceAtLeast(950L)
         return kotlin.math.abs(currentPlayerPosMs - targetSourcePosMs) > toleranceMs
     }
 }

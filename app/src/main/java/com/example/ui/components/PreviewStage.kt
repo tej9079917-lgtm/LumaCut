@@ -119,6 +119,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -225,18 +226,28 @@ fun PreviewStage(
 ) {
     val context = LocalContext.current
 
-    // Primary ExoPlayer + fast-start DefaultLoadControl + explicit DefaultTrackSelector
+    // Primary ExoPlayer with generous time-prioritized buffer + hardware decoder fallback to eliminate micro-stalls & frame drops
     val videoTrackSelector = remember(context) { DefaultTrackSelector(context) }
     val videoPlayer = remember(context, videoTrackSelector) {
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setAllowedVideoJoiningTimeMs(5_000L)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1_500, 15_000, 250, 500)
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 6_000,
+                /* maxBufferMs = */ 30_000,
+                /* bufferForPlaybackMs = */ 500,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_200
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        ExoPlayer.Builder(context)
+        ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(videoTrackSelector)
             .setLoadControl(loadControl)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
             }
     }
 
@@ -317,7 +328,9 @@ fun PreviewStage(
             delay(33L)
             val clipId = loadedClipId
             val buffering = videoPlayer.playbackState == Player.STATE_BUFFERING
-            isVideoBuffering = buffering
+            if (isVideoBuffering != buffering) {
+                isVideoBuffering = buffering
+            }
             if (clipId != null && (buffering || (videoPlayer.playbackState == Player.STATE_READY && videoPlayer.isPlaying))) {
                 latestOnVideoClockSample(clipId, videoPlayer.currentPosition, buffering)
             }
@@ -504,9 +517,12 @@ fun PreviewStage(
         }
     }
 
-    // 4. Live speed, pitch, volume envelope & gentle playback drift correction (no mid-buffer seek storms)
+    // 4A. Immediate speed & pitch sync whenever clip audio/speed parameters change (NOT restarted every frame)
+    val latestTimeline by rememberUpdatedState(timeline)
+    val latestAnyAudioSoloed by rememberUpdatedState(anyAudioSoloed)
+    val latestVoiceDuckWindows by rememberUpdatedState(voiceDuckWindowsMs)
+    val latestVideoBuffering by rememberUpdatedState(isVideoBuffering)
     LaunchedEffect(
-        playheadMs,
         isPlaying,
         anyAudioSoloed,
         timeline.muteAllImportedVideos,
@@ -516,17 +532,14 @@ fun PreviewStage(
         activeRange?.clip?.pitchShiftSemitones,
         activeRange?.clip?.preservePitch
     ) {
-        val range = activeRange
+        val range = latestActiveRange
         if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
             val clip = range.clip
-            val localMs = (playheadMs - range.startMs).coerceIn(0L, clip.durationMs)
-            val sourcePosMs = computeSourcePosMs(range, playheadMs)
-
+            val localMs = (latestPlayheadMs - range.startMs).coerceIn(0L, clip.durationMs)
             val targetParams = PlaybackParameters(clip.safeSpeed, clip.effectiveAudioPitch)
             if (videoPlayer.playbackParameters != targetParams) {
                 videoPlayer.playbackParameters = targetParams
             }
-
             val effectiveMuted = isVideoClipEffectivelyMuted(clip)
             val gain = computeLiveEnvelopeGain(
                 localMs = localMs,
@@ -537,95 +550,150 @@ fun PreviewStage(
                 fadeOutMs = clip.audio.fadeOutMs
             )
             syncVideoTrackSelectorAndVolume(muted = effectiveMuted, gain = gain)
-
-            // Only correct large drift while ExoPlayer is READY and actively playing, never while buffering
-            val now = SystemClock.elapsedRealtime()
-            val shouldCorrect = PlaybackSyncPlanner.shouldDriftCorrect(
-                isPlaying = isPlaying,
-                isBuffering = isVideoBuffering,
-                isPlayerReadyAndPlaying = videoPlayer.playbackState == Player.STATE_READY && videoPlayer.isPlaying,
-                currentPlayerPosMs = videoPlayer.currentPosition,
-                targetSourcePosMs = sourcePosMs,
-                clipSpeed = clip.safeSpeed,
-                elapsedSinceLastSeekMs = now - lastMainDriftSeekWallMs
-            )
-            if (shouldCorrect) {
-                lastMainDriftSeekWallMs = now
-                videoPlayer.setSeekParameters(if (sourcePosMs > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
-                videoPlayer.seekTo(sourcePosMs)
-            }
         }
     }
 
-    // 5. Multi-track audio player transport & sync (unconditional pause + zero seek storms)
-    LaunchedEffect(timeline.audioClips, playheadMs, isPlaying, seekNonce, anyAudioSoloed, timeline.audioTrackSolo) {
-        val validIds = timeline.audioClips.map { it.id }.toSet()
+    // 4B. Persistent low-overhead volume envelope & gentle playback drift monitor (prevents 60Hz coroutine churn)
+    LaunchedEffect(isPlaying, activeRange?.clip?.id) {
+        if (!isPlaying) return@LaunchedEffect
+        while (isPlaying) {
+            val range = latestActiveRange
+            if (range != null && range.clip.mediaType == MainMediaType.VIDEO) {
+                val clip = range.clip
+                val ph = latestPlayheadMs
+                val localMs = (ph - range.startMs).coerceIn(0L, clip.durationMs)
+                val sourcePosMs = computeSourcePosMs(range, ph)
+                if (clip.audio.fadeInMs > 0L || clip.audio.fadeOutMs > 0L) {
+                    val effectiveMuted = isVideoClipEffectivelyMuted(clip)
+                    val gain = computeLiveEnvelopeGain(
+                        localMs = localMs,
+                        durationMs = clip.durationMs,
+                        volume = clip.audio.volume,
+                        isMuted = effectiveMuted,
+                        fadeInMs = clip.audio.fadeInMs,
+                        fadeOutMs = clip.audio.fadeOutMs
+                    )
+                    val targetVol = if (effectiveMuted) 0f else gain.coerceIn(0f, 1f)
+                    if (abs(videoPlayer.volume - targetVol) > 0.01f) {
+                        videoPlayer.volume = targetVol
+                    }
+                }
+                val now = SystemClock.elapsedRealtime()
+                val shouldCorrect = PlaybackSyncPlanner.shouldDriftCorrect(
+                    isPlaying = true,
+                    isBuffering = latestVideoBuffering,
+                    isPlayerReadyAndPlaying = videoPlayer.playbackState == Player.STATE_READY && videoPlayer.isPlaying,
+                    currentPlayerPosMs = videoPlayer.currentPosition,
+                    targetSourcePosMs = sourcePosMs,
+                    clipSpeed = clip.safeSpeed,
+                    elapsedSinceLastSeekMs = now - lastMainDriftSeekWallMs
+                )
+                if (shouldCorrect) {
+                    lastMainDriftSeekWallMs = now
+                    videoPlayer.setSeekParameters(if (sourcePosMs > 0L) SeekParameters.EXACT else SeekParameters.DEFAULT)
+                    videoPlayer.seekTo(sourcePosMs)
+                }
+            }
+            delay(120L)
+        }
+    }
+
+    // 5A. Clean up released auxiliary audio players only when the audio clip list changes
+    LaunchedEffect(timeline.audioClips) {
+        val validIds = timeline.audioClips.mapTo(HashSet(timeline.audioClips.size)) { it.id }
         val stale = audioPlayers.keys.filter { it !in validIds }
         stale.forEach { id ->
             runCatching { audioPlayers.remove(id)?.release() }
             audioLastSeekMs.remove(id)
         }
+    }
 
-        val now = SystemClock.elapsedRealtime()
-        for (audioClip in timeline.audioClips) {
-            val inWindow = playheadMs in audioClip.startTimeMs until audioClip.endTimeMs
-            val effectiveMuted = audioClip.audio.isMuted || (anyAudioSoloed && !audioClip.audio.isSolo && !timeline.audioTrackSolo)
-            if (inWindow && isPlaying && !effectiveMuted) {
-                var newlyCreated = false
-                val player = audioPlayers.getOrPut(audioClip.id) {
-                    newlyCreated = true
-                    ExoPlayer.Builder(context).build().apply {
-                        setMediaItem(MediaItem.fromUri(Uri.parse(audioClip.uri)))
-                        prepare()
-                    }
-                }
-                val localMs = (playheadMs - audioClip.startTimeMs).coerceIn(0L, audioClip.durationMs)
-                val targetSourceMs = (audioClip.trimStartMs + localMs)
-                    .coerceIn(0L, audioClip.sourceDurationMs.coerceAtLeast(1L))
-                val baseGain = computeLiveEnvelopeGain(
-                    localMs = localMs,
-                    durationMs = audioClip.durationMs,
-                    volume = audioClip.audio.volume,
-                    isMuted = false,
-                    fadeInMs = audioClip.audio.fadeInMs,
-                    fadeOutMs = audioClip.audio.fadeOutMs
-                )
-                val duckFactor = if (audioClip.audio.autoDuckMusic && voiceDuckWindowsMs.isNotEmpty()) {
-                    AutoDuckEvaluator.evaluateGainMultiplier(playheadMs, voiceDuckWindowsMs)
-                } else {
-                    1f
-                }
-                player.volume = (baseGain * duckFactor).coerceIn(0f, 1f)
-                val targetAudioParams = PlaybackParameters(1f, audioClip.audio.voiceEffect.pitchFactor)
-                if (player.playbackParameters != targetAudioParams) {
-                    player.playbackParameters = targetAudioParams
-                }
-
-                val wasPaused = !player.playWhenReady
-                val lastSeek = audioLastSeekMs[audioClip.id] ?: 0L
-                val drift = abs(player.currentPosition - targetSourceMs)
-                if (newlyCreated || wasPaused) {
-                    player.seekTo(targetSourceMs)
-                    audioLastSeekMs[audioClip.id] = now
-                } else if (player.playbackState == Player.STATE_READY &&
-                    player.isPlaying &&
-                    drift > 650L &&
-                    (now - lastSeek) > 950L
-                ) {
-                    player.seekTo(targetSourceMs)
-                    audioLastSeekMs[audioClip.id] = now
-                }
-                player.playWhenReady = true
-                if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
-                    player.play()
-                }
-            } else {
-                audioPlayers[audioClip.id]?.let { p ->
+    // 5B. Persistent multi-track audio player transport & sync loop (avoids 60Hz coroutine restart & allocations)
+    LaunchedEffect(isPlaying, timeline.audioClips, anyAudioSoloed, timeline.audioTrackSolo) {
+        if (!isPlaying) {
+            audioPlayers.values.forEach { p ->
+                if (p.playWhenReady || p.isPlaying) {
                     p.volume = 0f
                     p.playWhenReady = false
                     p.pause()
                 }
             }
+            return@LaunchedEffect
+        }
+        while (isPlaying) {
+            val ph = latestPlayheadMs
+            val now = SystemClock.elapsedRealtime()
+            val curTimeline = latestTimeline
+            val soloed = latestAnyAudioSoloed
+            val duckWindows = latestVoiceDuckWindows
+            for (audioClip in curTimeline.audioClips) {
+                val inWindow = ph in audioClip.startTimeMs until audioClip.endTimeMs
+                val effectiveMuted = audioClip.audio.isMuted || (soloed && !audioClip.audio.isSolo && !curTimeline.audioTrackSolo)
+                if (inWindow && !effectiveMuted) {
+                    var newlyCreated = false
+                    val player = audioPlayers.getOrPut(audioClip.id) {
+                        newlyCreated = true
+                        ExoPlayer.Builder(context).build().apply {
+                            setMediaItem(MediaItem.fromUri(Uri.parse(audioClip.uri)))
+                            prepare()
+                        }
+                    }
+                    val localMs = (ph - audioClip.startTimeMs).coerceIn(0L, audioClip.durationMs)
+                    val targetSourceMs = (audioClip.trimStartMs + localMs)
+                        .coerceIn(0L, audioClip.sourceDurationMs.coerceAtLeast(1L))
+                    val baseGain = computeLiveEnvelopeGain(
+                        localMs = localMs,
+                        durationMs = audioClip.durationMs,
+                        volume = audioClip.audio.volume,
+                        isMuted = false,
+                        fadeInMs = audioClip.audio.fadeInMs,
+                        fadeOutMs = audioClip.audio.fadeOutMs
+                    )
+                    val duckFactor = if (audioClip.audio.autoDuckMusic && duckWindows.isNotEmpty()) {
+                        AutoDuckEvaluator.evaluateGainMultiplier(ph, duckWindows)
+                    } else {
+                        1f
+                    }
+                    val targetVol = (baseGain * duckFactor).coerceIn(0f, 1f)
+                    if (abs(player.volume - targetVol) > 0.01f) {
+                        player.volume = targetVol
+                    }
+                    val targetAudioParams = PlaybackParameters(1f, audioClip.audio.voiceEffect.pitchFactor)
+                    if (player.playbackParameters != targetAudioParams) {
+                        player.playbackParameters = targetAudioParams
+                    }
+
+                    val wasPaused = !player.playWhenReady
+                    val lastSeek = audioLastSeekMs[audioClip.id] ?: 0L
+                    val drift = abs(player.currentPosition - targetSourceMs)
+                    if (newlyCreated || wasPaused) {
+                        player.seekTo(targetSourceMs)
+                        audioLastSeekMs[audioClip.id] = now
+                    } else if (player.playbackState == Player.STATE_READY &&
+                        player.isPlaying &&
+                        drift > 850L &&
+                        (now - lastSeek) > 1_500L
+                    ) {
+                        player.seekTo(targetSourceMs)
+                        audioLastSeekMs[audioClip.id] = now
+                    }
+                    if (!player.playWhenReady) {
+                        player.playWhenReady = true
+                    }
+                    if (!player.isPlaying && player.playbackState == Player.STATE_READY) {
+                        player.play()
+                    }
+                } else {
+                    audioPlayers[audioClip.id]?.let { p ->
+                        if (p.playWhenReady || p.isPlaying) {
+                            p.volume = 0f
+                            p.playWhenReady = false
+                            p.pause()
+                        }
+                    }
+                }
+            }
+            delay(80L)
         }
     }
 
@@ -1450,6 +1518,8 @@ private fun MainVideoTextureView(
         }
     }
 
+    var lastAppliedTransformKey by remember { mutableStateOf<String?>(null) }
+
     AndroidView(
         factory = { ctx ->
             TextureView(ctx).apply {
@@ -1460,32 +1530,45 @@ private fun MainVideoTextureView(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                    (v as? TextureView)?.let { tv ->
-                        applyCenterCropTransform(tv, player.videoSize)
+                addOnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                    if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                        (v as? TextureView)?.let { tv ->
+                            lastAppliedTransformKey = applyCenterCropTransformIfNeeded(tv, player.videoSize, null)
+                        }
                     }
                 }
                 player.setVideoTextureView(this)
                 textureViewRef = this
-                applyCenterCropTransform(this, player.videoSize)
+                lastAppliedTransformKey = applyCenterCropTransformIfNeeded(this, player.videoSize, null)
             }
         },
         update = { tv ->
-            applyCenterCropTransform(tv, videoSize)
+            lastAppliedTransformKey = applyCenterCropTransformIfNeeded(tv, videoSize, lastAppliedTransformKey)
         },
         modifier = modifier
     )
 }
 
 private fun applyCenterCropTransform(textureView: TextureView, videoSize: VideoSize) {
-    val viewW = textureView.width.toFloat()
-    val viewH = textureView.height.toFloat()
-    val rawW = videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio
-    val rawH = videoSize.height.toFloat()
-    if (viewW <= 1f || viewH <= 1f || rawW <= 1f || rawH <= 1f) return
+    applyCenterCropTransformIfNeeded(textureView, videoSize, null)
+}
 
-    val viewRatio = viewW / viewH
-    val videoRatio = rawW / rawH
+private fun applyCenterCropTransformIfNeeded(
+    textureView: TextureView,
+    videoSize: VideoSize,
+    previousKey: String?
+): String? {
+    val viewW = textureView.width
+    val viewH = textureView.height
+    val rawW = (videoSize.width * videoSize.pixelWidthHeightRatio).roundToInt()
+    val rawH = videoSize.height
+    if (viewW <= 1 || viewH <= 1 || rawW <= 1 || rawH <= 1) return previousKey
+
+    val key = "${viewW}x${viewH}_${rawW}x${rawH}"
+    if (key == previousKey) return key
+
+    val viewRatio = viewW.toFloat() / viewH.toFloat()
+    val videoRatio = rawW.toFloat() / rawH.toFloat()
     var scaleX = 1f
     var scaleY = 1f
     if (videoRatio > viewRatio) {
@@ -1496,6 +1579,7 @@ private fun applyCenterCropTransform(textureView: TextureView, videoSize: VideoS
     val matrix = Matrix()
     matrix.setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
     textureView.setTransform(matrix)
+    return key
 }
 
 private class RectFractionClipShape(
@@ -2154,6 +2238,23 @@ private fun VideoGradePreviewOverlay(
     intensity: Float,
     adjustments: ColorAdjustments
 ) {
+    if (preset == FilterPreset.ORIGINAL &&
+        abs(adjustments.brightness) <= 0.01f &&
+        adjustments.saturation >= 0.85f &&
+        abs(adjustments.temperature) <= 0.02f &&
+        abs(adjustments.tint) <= 0.02f &&
+        abs(adjustments.contrast - 1f) <= 0.05f &&
+        adjustments.filmGrain <= 0.01f &&
+        adjustments.halation <= 0.01f &&
+        adjustments.cubeLutPath.isNullOrBlank() &&
+        adjustments.lift.luma == 0f &&
+        adjustments.gamma.luma == 0f &&
+        adjustments.gain.luma == 0f &&
+        abs(adjustments.highlights) <= 0.01f &&
+        abs(adjustments.shadows) <= 0.01f
+    ) {
+        return
+    }
     val presetTint = when (preset) {
         FilterPreset.ORIGINAL -> Color.Transparent
         FilterPreset.NOIR -> Color(0xFF1A1D24).copy(alpha = 0.36f * intensity)

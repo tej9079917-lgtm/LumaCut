@@ -241,7 +241,8 @@ impl eframe::App for LumaCutApp {
             || self.state.ai_key_test_busy
             || self.state.ai_models_fetching
         {
-            ctx.request_repaint_after(Duration::from_millis(16));
+            // 33ms fallback UI clock while libmpv's wakeup callback drives smooth native video frame repaints
+            ctx.request_repaint_after(Duration::from_millis(33));
         }
 
         // 4b. Full-screen Welcome Back Project Hub (opens on launch or via Projects button)

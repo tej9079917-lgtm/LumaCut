@@ -351,7 +351,7 @@ class StudioExpansionTest {
             )
         )
 
-        // 5. Drift guard NEVER seeks during buffering or inside 1200ms cooldown
+        // 5. Drift guard NEVER seeks during buffering or inside 2000ms cooldown
         assertFalse(
             PlaybackSyncPlanner.shouldDriftCorrect(
                 isPlaying = true,
@@ -371,7 +371,19 @@ class StudioExpansionTest {
                 currentPlayerPosMs = 3_000L,
                 targetSourcePosMs = 5_000L,
                 clipSpeed = 1f,
-                elapsedSinceLastSeekMs = 400L
+                elapsedSinceLastSeekMs = 1_200L
+            )
+        )
+        // Small jitter (< 1200ms) must NOT trigger decoder-flushing seeks
+        assertFalse(
+            PlaybackSyncPlanner.shouldDriftCorrect(
+                isPlaying = true,
+                isBuffering = false,
+                isPlayerReadyAndPlaying = true,
+                currentPlayerPosMs = 3_000L,
+                targetSourcePosMs = 3_900L,
+                clipSpeed = 1f,
+                elapsedSinceLastSeekMs = 2_500L
             )
         )
         assertTrue(
@@ -380,9 +392,9 @@ class StudioExpansionTest {
                 isBuffering = false,
                 isPlayerReadyAndPlaying = true,
                 currentPlayerPosMs = 3_000L,
-                targetSourcePosMs = 4_200L,
+                targetSourcePosMs = 4_500L,
                 clipSpeed = 1f,
-                elapsedSinceLastSeekMs = 1_500L
+                elapsedSinceLastSeekMs = 2_500L
             )
         )
     }

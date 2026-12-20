@@ -190,12 +190,16 @@ impl MpvGpuPlayer {
         set_opt("hwdec-codecs", "all");
         set_opt("vd-lavc-dr", "yes");
 
-        // High-bitrate 4K/60fps streaming cache & exact NLE timeline scrubbing
+        // High-bitrate 4K/60fps streaming cache, smooth frame pacing & multi-threaded fallback
         set_opt("keep-open", "yes");
         set_opt("idle", "yes");
         set_opt("hr-seek", "yes");
-        set_opt("hr-seek-framedrop", "no");
+        set_opt("hr-seek-framedrop", "yes");
+        set_opt("framedrop", "vo");
+        set_opt("vd-lavc-threads", "0");
         set_opt("video-sync", "audio");
+        set_opt("audio-buffer", "0.2");
+        set_opt("opengl-waitvsync", "no");
         set_opt("cache", "yes");
         set_opt("demuxer-max-bytes", "256MiB");
         set_opt("demuxer-max-back-bytes", "64MiB");
@@ -518,8 +522,8 @@ impl MpvGpuPlayer {
 
             let update_flags = (self.vtable.render_context_update)(self.render_ctx);
             let pending_redraw = self.needs_redraw.swap(false, Ordering::AcqRel);
-            let should_draw_frame =
-                resized || pending_redraw || (update_flags & MPV_RENDER_UPDATE_FRAME) != 0;
+            let has_new_video_frame = (update_flags & MPV_RENDER_UPDATE_FRAME) != 0;
+            let should_draw_frame = resized || pending_redraw || has_new_video_frame;
 
             if should_draw_frame {
                 let mut mpv_fbo = MpvOpenglFbo {
@@ -567,7 +571,7 @@ impl MpvGpuPlayer {
             );
             // Always restore egui's active framebuffer before returning
             gl.bind_framebuffer(glow::FRAMEBUFFER, intermediate_fbo);
-            if should_draw_frame {
+            if has_new_video_frame {
                 if let Some(report_swap) = self.vtable.render_context_report_swap {
                     report_swap(self.render_ctx);
                 }

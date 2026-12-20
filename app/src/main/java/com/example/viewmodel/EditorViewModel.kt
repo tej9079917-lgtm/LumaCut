@@ -624,13 +624,14 @@ class EditorViewModel(
         val total = state.timeline.totalDurationMs
         if (total <= 0L) return
 
-        // Only pull playhead from ExoPlayer when it's reasonably near the active clip position
-        // so stale pre-seek frames can never yank the playhead backward to 00:00.
-        if (candidateMs >= state.playheadMs - 120L && candidateMs <= state.playheadMs + 1_500L) {
+        // Lock playhead smoothly to ExoPlayer's real hardware clock within a bounded window
+        // so minor decode jitter never runs the UI clock ahead into a seek storm,
+        // while stale pre-seek frames can never yank the playhead backward to 00:00.
+        if (candidateMs >= state.playheadMs - 280L && candidateMs <= state.playheadMs + 1_500L) {
             lastVideoClockSyncWallMs = now
             if (candidateMs >= total) {
                 _uiState.update { it.copy(isPlaying = false, playheadMs = total) }
-            } else if (candidateMs > state.playheadMs) {
+            } else if (kotlin.math.abs(candidateMs - state.playheadMs) >= 12L) {
                 _uiState.update { it.copy(playheadMs = candidateMs) }
             }
         }
@@ -643,9 +644,11 @@ class EditorViewModel(
         playbackJob = viewModelScope.launch {
             var lastWallMs = android.os.SystemClock.elapsedRealtime()
             while (isActive && _uiState.value.isPlaying) {
-                delay(16L)
+                // 33ms UI playhead cadence cuts full-screen Compose recomposition overhead in half
+                // while ExoPlayer renders decoded video frames natively at full hardware 60fps.
+                delay(33L)
                 val now = android.os.SystemClock.elapsedRealtime()
-                val delta = (now - lastWallMs).coerceIn(1L, 64L)
+                val delta = (now - lastWallMs).coerceIn(1L, 80L)
                 lastWallMs = now
                 val state = _uiState.value
                 val total = state.timeline.totalDurationMs
@@ -660,11 +663,10 @@ class EditorViewModel(
                 if (isActiveVideo && videoPlayerBuffering && (now - videoBufferingStartWallMs) < 2_500L) {
                     continue
                 }
-                // If ExoPlayer's real hardware clock already updated playhead in the last 80ms,
-                // avoid double-stepping on top of it (still advance smoothly right at clip end boundary).
+                // Defer to ExoPlayer's real hardware clock while active (still advance smoothly right at clip end boundary).
                 val range = state.timeline.mainClipAt(state.playheadMs)
-                val nearClipEnd = range != null && (range.endMs - state.playheadMs) <= 90L
-                if (isActiveVideo && !nearClipEnd && (now - lastVideoClockSyncWallMs) < 80L) {
+                val nearClipEnd = range != null && (range.endMs - state.playheadMs) <= 110L
+                if (isActiveVideo && !nearClipEnd && (now - lastVideoClockSyncWallMs) < 160L) {
                     continue
                 }
                 val nextMs = state.playheadMs + delta

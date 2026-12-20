@@ -2802,9 +2802,11 @@ impl LumaCutState {
                             (((mpv_ms - self.active_mpv_trim_start_ms) as f64) / speed).round()
                                 as u64;
                         let candidate = self.active_mpv_clip_start_ms + local;
-                        if candidate >= self.playhead_ms
-                            && candidate.saturating_sub(self.playhead_ms) < 2_000
-                        {
+                        let behind = self.playhead_ms.saturating_sub(candidate);
+                        let ahead = candidate.saturating_sub(self.playhead_ms);
+                        // Lock tightly to libmpv's real hardware clock within [-280ms, +2000ms]
+                        // so a single slow UI frame can never push playhead ahead into a drift-seek loop.
+                        if behind <= 280 && ahead < 2_000 {
                             self.playhead_ms = candidate.min(total_ms);
                             advanced_from_mpv = true;
                         }
@@ -2866,8 +2868,8 @@ impl LumaCutState {
         let same_file = player.loaded_path.as_deref() == Some(path.as_str());
         let same_clip = self.active_mpv_clip_id.as_deref() == Some(clip.id.as_str());
         let current_mpv_secs = player.time_pos_seconds();
-        let allow_drift_seek = self.last_mpv_load_wall.elapsed().as_millis() >= 650
-            && self.last_seek_wall.elapsed().as_millis() >= 850;
+        let allow_drift_seek = self.last_mpv_load_wall.elapsed().as_millis() >= 1_200
+            && self.last_seek_wall.elapsed().as_millis() >= 1_800;
 
         let action = plan_clip_playback_action(
             same_file,
@@ -3108,7 +3110,7 @@ pub fn plan_clip_playback_action(
     }
     if is_playing && allow_drift_seek {
         if let Some(cur) = current_mpv_secs {
-            if (cur - target).abs() > 0.75 {
+            if (cur - target).abs() > 1.25 {
                 return ClipPlaybackAction::SeekOnly(target);
             }
         }
@@ -3165,11 +3167,11 @@ mod playback_sync_tests {
     #[test]
     fn excessive_drift_triggers_seek_while_small_jitter_keeps_playing() {
         assert_eq!(
-            plan_clip_playback_action(true, true, true, false, true, Some(3.15), 3.0),
+            plan_clip_playback_action(true, true, true, false, true, Some(3.9), 3.0),
             ClipPlaybackAction::KeepPlaying
         );
         assert_eq!(
-            plan_clip_playback_action(true, true, true, false, true, Some(4.2), 3.0),
+            plan_clip_playback_action(true, true, true, false, true, Some(4.5), 3.0),
             ClipPlaybackAction::SeekOnly(3.0)
         );
     }
