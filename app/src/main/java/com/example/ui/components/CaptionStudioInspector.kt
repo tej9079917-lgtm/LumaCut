@@ -67,8 +67,11 @@ import com.example.model.CAPTION_FONT_SIZE_MIN_SP
 import com.example.model.CaptionAnimationPreset
 import com.example.model.CaptionClip
 import com.example.model.FeatureHelpTopic
+import com.example.model.KeyframeEasing
 import com.example.model.SafeZoneOverlay
 import com.example.model.StudioFont
+import com.example.model.SubtitleKeyframe
+import com.example.model.SubtitleTransitionType
 import com.example.model.formatShortDuration
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -109,6 +112,8 @@ fun CaptionStudioInspector(
     onSelectCaption: (String) -> Unit,
     onUpdateCaption: ((CaptionClip) -> CaptionClip) -> Unit,
     onApplyCaptionSizeToAll: (Float) -> Unit = {},
+    onApplyCaptionAnimationToAll: (CaptionClip) -> Unit = {},
+    playheadMs: Long = 0L,
     onDeleteSelectedCaption: () -> Unit,
     onDeleteAllCaptions: () -> Unit = {},
     onImportSrt: () -> Unit,
@@ -796,6 +801,17 @@ fun CaptionStudioInspector(
                     }
                 }
 
+                Spacer(modifier = Modifier.height(6.dp))
+
+                // Subtitle Keyframe Entrance & Exit Transitions (16 Presets + Duration + Easing + Custom Keyframes)
+                SubtitleKeyframeAnimationSection(
+                    caption = selectedCaption,
+                    totalCaptionCount = captions.size,
+                    playheadMs = playheadMs,
+                    onUpdateCaption = onUpdateCaption,
+                    onApplyAnimationToAll = { onApplyCaptionAnimationToAll(selectedCaption) }
+                )
+
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Font Picker Strip
@@ -1132,6 +1148,337 @@ private fun CaptionSizeControlSection(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (isSelected) CinemaAmber else ChalkWhite,
                         maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubtitleKeyframeAnimationSection(
+    caption: CaptionClip,
+    totalCaptionCount: Int,
+    playheadMs: Long,
+    onUpdateCaption: ((CaptionClip) -> CaptionClip) -> Unit,
+    onApplyAnimationToAll: () -> Unit
+) {
+    var animTab by remember { mutableStateOf(0) } // 0 = In, 1 = Out, 2 = Keyframes
+    var selectedKfId by remember(caption.id) { mutableStateOf(caption.keyframes.firstOrNull()?.id) }
+    val activeKf = caption.keyframes.firstOrNull { it.id == selectedKfId } ?: caption.keyframes.firstOrNull()
+    val currentNormT = ((playheadMs - caption.startTimeMs).toFloat() / caption.durationMs.coerceAtLeast(250L).toFloat())
+        .coerceIn(0f, 1f)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(ObsidianBg)
+            .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
+            .padding(10.dp)
+            .testTag("subtitle_keyframe_anim_section"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Entrance, Exit & Keyframes",
+                style = MaterialTheme.typography.labelMedium,
+                color = CinemaAmber
+            )
+            if (totalCaptionCount > 1) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(AmberContainer)
+                        .border(1.dp, CinemaAmber, RoundedCornerShape(7.dp))
+                        .clickable { onApplyAnimationToAll() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("btn_apply_caption_anim_all")
+                ) {
+                    Text(
+                        text = "Apply All ($totalCaptionCount)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CinemaAmber
+                    )
+                }
+            }
+        }
+
+        // Sub-tabs: In Transition | Out Transition | Custom Keyframes
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val tabs = listOf(
+                0 to "In: ${caption.entranceAnimation.displayName}",
+                1 to "Out: ${caption.exitAnimation.displayName}",
+                2 to "Keyframes (${caption.keyframes.size})"
+            )
+            tabs.forEach { (idx, label) ->
+                val selected = animTab == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) AmberContainer else ActiveRail)
+                        .border(1.dp, if (selected) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                        .clickable { animTab = idx }
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
+                        .testTag("caption_anim_tab_$idx"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected) CinemaAmber else ChalkWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        when (animTab) {
+            0, 1 -> {
+                val isEntrance = animTab == 0
+                val currentType = if (isEntrance) caption.entranceAnimation else caption.exitAnimation
+                val currentDurMs = if (isEntrance) caption.entranceDurationMs else caption.exitDurationMs
+
+                // 16 Entrance / Exit Transition Presets Strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SubtitleTransitionType.entries.forEach { preset ->
+                        val picked = preset == currentType
+                        Column(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (picked) AmberContainer else ActiveRail)
+                                .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    onUpdateCaption {
+                                        if (isEntrance) it.copy(entranceAnimation = preset)
+                                        else it.copy(exitAnimation = preset)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .testTag("sub_trans_${if (isEntrance) "in" else "out"}_${preset.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = preset.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (picked) CinemaAmber else ChalkWhite,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = preset.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // Duration Slider (100ms .. 1500ms)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isEntrance) "In Speed" else "Out Speed",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted,
+                        modifier = Modifier.width(66.dp)
+                    )
+                    Slider(
+                        value = currentDurMs.toFloat().coerceIn(100f, 1500f),
+                        onValueChange = { v ->
+                            val ms = (v / 20f).roundToInt() * 20L
+                            onUpdateCaption {
+                                if (isEntrance) it.copy(entranceDurationMs = ms.coerceIn(100L, 1500L))
+                                else it.copy(exitDurationMs = ms.coerceIn(100L, 1500L))
+                            }
+                        },
+                        valueRange = 100f..1500f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = CinemaAmber,
+                            activeTrackColor = CinemaAmber,
+                            inactiveTrackColor = ActiveRail
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${currentDurMs}ms",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ChalkWhite,
+                        modifier = Modifier.width(46.dp)
+                    )
+                }
+
+                // Easing Curve Picker
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Curve", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    listOf(
+                        KeyframeEasing.LINEAR,
+                        KeyframeEasing.EASE_OUT,
+                        KeyframeEasing.EASE_IN,
+                        KeyframeEasing.EASE_IN_OUT,
+                        KeyframeEasing.SPRING,
+                        KeyframeEasing.BOUNCE
+                    ).forEach { curve ->
+                        val picked = caption.animationEasing == curve
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (picked) TrackOverlayEmerald.copy(alpha = 0.2f) else ActiveRail)
+                                .border(1.dp, if (picked) TrackOverlayEmerald else BorderHairline, RoundedCornerShape(7.dp))
+                                .clickable { onUpdateCaption { it.copy(animationEasing = curve) } }
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = curve.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (picked) TrackOverlayEmerald else ChalkWhite
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                // Keyframe Timeline & Editor
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val newKf = SubtitleKeyframe(
+                                normalizedTime = currentNormT,
+                                offsetX = 0f,
+                                offsetY = 0f,
+                                scale = 1f,
+                                rotationDegrees = 0f,
+                                opacity = 1f,
+                                easing = caption.animationEasing
+                            )
+                            onUpdateCaption { c ->
+                                c.copy(keyframes = (c.keyframes + newKf).sortedBy { it.normalizedTime })
+                            }
+                            selectedKfId = newKf.id
+                        },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = AmberContainer,
+                            contentColor = CinemaAmber
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .testTag("btn_add_subtitle_keyframe")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Keyframe @ ${(currentNormT * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (activeKf != null) {
+                        IconButton(
+                            onClick = {
+                                onUpdateCaption { c ->
+                                    c.copy(keyframes = c.keyframes.filterNot { it.id == activeKf.id })
+                                }
+                                selectedKfId = null
+                            },
+                            modifier = Modifier.testTag("btn_delete_subtitle_keyframe")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete keyframe",
+                                tint = ErrorCrimson
+                            )
+                        }
+                    }
+                }
+
+                if (caption.keyframes.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        caption.keyframes.sortedBy { it.normalizedTime }.forEachIndexed { i, kf ->
+                            val picked = kf.id == activeKf?.id
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                                    .clickable { selectedKfId = kf.id }
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "KF ${i + 1} · ${(kf.normalizedTime * 100).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (picked) CinemaAmber else ChalkWhite
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeKf != null) {
+                        val updateKf: ((SubtitleKeyframe) -> SubtitleKeyframe) -> Unit = { transform ->
+                            onUpdateCaption { c ->
+                                c.copy(
+                                    keyframes = c.keyframes.map { if (it.id == activeKf.id) transform(it) else it }
+                                        .sortedBy { it.normalizedTime }
+                                )
+                            }
+                        }
+                        CaptionSliderRow("Time", "${(activeKf.normalizedTime * 100).roundToInt()}%", activeKf.normalizedTime, 0f..1f) { t ->
+                            updateKf { it.copy(normalizedTime = t) }
+                        }
+                        CaptionSliderRow("Pos X", "${(activeKf.offsetX * 100).roundToInt()}%", activeKf.offsetX, -0.45f..0.45f) { x ->
+                            updateKf { it.copy(offsetX = x) }
+                        }
+                        CaptionSliderRow("Pos Y", "${(activeKf.offsetY * 100).roundToInt()}%", activeKf.offsetY, -0.45f..0.45f) { y ->
+                            updateKf { it.copy(offsetY = y) }
+                        }
+                        CaptionSliderRow("Scale", "${(activeKf.scale * 100).roundToInt()}%", activeKf.scale, 0.25f..2.5f) { s ->
+                            updateKf { it.copy(scale = s) }
+                        }
+                        CaptionSliderRow("Rotate", "${activeKf.rotationDegrees.roundToInt()}°", activeKf.rotationDegrees, -180f..180f) { r ->
+                            updateKf { it.copy(rotationDegrees = r) }
+                        }
+                        CaptionSliderRow("Opacity", "${(activeKf.opacity * 100).roundToInt()}%", activeKf.opacity, 0f..1f) { a ->
+                            updateKf { it.copy(opacity = a) }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Scrub inside the caption and tap Add Keyframe to animate position, scale, rotation & opacity.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
                     )
                 }
             }

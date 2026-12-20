@@ -137,6 +137,23 @@ impl ThumbnailCache {
         self.try_load_ppm_file(ctx, ppm_path, Path::new(ppm_path))
     }
 
+    /// Returns a cached GPU texture for a source image/video path without spawning FFmpeg.
+    /// Used by the preview canvas to render uploaded channel logos once prefetched.
+    pub fn get_cached_by_source(
+        &mut self,
+        ctx: &egui::Context,
+        source_path: &str,
+    ) -> Option<TextureId> {
+        if source_path.trim().is_empty() {
+            return None;
+        }
+        if let Some(handle) = self.textures.get(source_path) {
+            return Some(handle.id());
+        }
+        let ppm_path = cached_thumb_path_for(source_path);
+        self.try_load_ppm_file(ctx, source_path, &ppm_path)
+    }
+
     fn try_load_ppm_file(
         &mut self,
         ctx: &egui::Context,

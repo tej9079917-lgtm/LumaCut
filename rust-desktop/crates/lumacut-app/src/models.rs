@@ -180,6 +180,8 @@ pub enum CompositeMode {
     Multiply,
     Screen,
     Overlay,
+    SoftLight,
+    Difference,
 }
 
 impl Default for CompositeMode {
@@ -189,12 +191,14 @@ impl Default for CompositeMode {
 }
 
 impl CompositeMode {
-    pub const ALL: [CompositeMode; 5] = [
+    pub const ALL: [CompositeMode; 7] = [
         CompositeMode::Normal,
         CompositeMode::Add,
         CompositeMode::Multiply,
         CompositeMode::Screen,
         CompositeMode::Overlay,
+        CompositeMode::SoftLight,
+        CompositeMode::Difference,
     ];
 
     pub fn label(self) -> &'static str {
@@ -204,6 +208,8 @@ impl CompositeMode {
             CompositeMode::Multiply => "Multiply",
             CompositeMode::Screen => "Screen",
             CompositeMode::Overlay => "Overlay",
+            CompositeMode::SoftLight => "Soft Light",
+            CompositeMode::Difference => "Difference",
         }
     }
 }
@@ -350,6 +356,28 @@ pub struct ColorNode {
     pub lut_path: Option<String>,
     #[serde(default = "default_one")]
     pub lut_strength: f32,
+    // Pro Optics & Split Toning
+    #[serde(default)]
+    pub vibrance: f32,
+    #[serde(default)]
+    pub clarity: f32,
+    #[serde(default)]
+    pub dehaze: f32,
+    #[serde(default)]
+    pub vignette_strength: f32,
+    #[serde(default = "default_split_shadow_hue")]
+    pub split_shadow_hue: f32,
+    #[serde(default)]
+    pub split_shadow_amt: f32,
+    #[serde(default = "default_split_hi_hue")]
+    pub split_highlight_hue: f32,
+    #[serde(default)]
+    pub split_highlight_amt: f32,
+    #[serde(default)]
+    pub split_balance: f32,
+    // 8-band HSL Secondary: [Hue (-30..30), Sat (-1..1), Luma (-1..1)] for Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta
+    #[serde(default)]
+    pub hsl_bands: [[f32; 3]; 8],
     // Visual graph node position
     #[serde(default)]
     pub pos_x: f32,
@@ -357,6 +385,12 @@ pub struct ColorNode {
     pub pos_y: f32,
 }
 
+fn default_split_shadow_hue() -> f32 {
+    210.0
+}
+fn default_split_hi_hue() -> f32 {
+    38.0
+}
 fn default_curve_pts() -> [f32; 5] {
     [0.0, 0.25, 0.5, 0.75, 1.0]
 }
@@ -366,6 +400,10 @@ fn default_50() -> f32 {
 fn default_100() -> f32 {
     100.0
 }
+
+pub const HSL_BAND_LABELS: [&str; 8] = [
+    "Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta",
+];
 
 impl ColorNode {
     pub fn new_corrector(index: usize, label: impl Into<String>) -> Self {
@@ -400,6 +438,16 @@ impl ColorNode {
             window_invert: false,
             lut_path: None,
             lut_strength: 1.0,
+            vibrance: 0.0,
+            clarity: 0.0,
+            dehaze: 0.0,
+            vignette_strength: 0.0,
+            split_shadow_hue: 210.0,
+            split_shadow_amt: 0.0,
+            split_highlight_hue: 38.0,
+            split_highlight_amt: 0.0,
+            split_balance: 0.0,
+            hsl_bands: [[0.0; 3]; 8],
             pos_x: 110.0 + (index as f32) * 145.0,
             pos_y: 85.0,
         }
@@ -417,6 +465,13 @@ impl ColorNode {
             && self.exposure.abs() < 0.005
             && self.highlights.abs() < 0.005
             && self.shadows.abs() < 0.005
+            && self.vibrance.abs() < 0.005
+            && self.clarity.abs() < 0.005
+            && self.dehaze.abs() < 0.005
+            && self.vignette_strength.abs() < 0.005
+            && self.split_shadow_amt.abs() < 0.005
+            && self.split_highlight_amt.abs() < 0.005
+            && self.hsl_bands.iter().all(|b| b[0].abs() < 0.01 && b[1].abs() < 0.01 && b[2].abs() < 0.01)
             && self.lut_path.is_none()
             && self.window_shape == PowerWindowShape::None
             && (self.master_curve[1] - 0.25).abs() < 0.01
@@ -431,13 +486,15 @@ impl ColorNode {
         }
         let mut out = Vec::new();
 
-        // 1. Primary Exposure, Contrast, Saturation, Offset/Lift brightness
+        // 1. Primary Exposure, Contrast, Saturation, Offset/Lift brightness + Vibrance + Dehaze + HSL averages
+        let hsl_sat_avg: f32 = self.hsl_bands.iter().map(|b| b[1]).sum::<f32>() / 8.0;
+        let hsl_luma_avg: f32 = self.hsl_bands.iter().map(|b| b[2]).sum::<f32>() / 8.0;
         let avg_offset = (self.offset_rgb[0] + self.offset_rgb[1] + self.offset_rgb[2]) / 3.0;
         let avg_gamma = (self.gamma_rgb[0] + self.gamma_rgb[1] + self.gamma_rgb[2]) / 3.0;
-        let brightness = (self.exposure * 0.16 + avg_offset * 0.4 + self.shadows * 0.08).clamp(-0.6, 0.6);
+        let brightness = (self.exposure * 0.16 + avg_offset * 0.4 + self.shadows * 0.08 - self.dehaze * 0.06 + hsl_luma_avg * 0.08).clamp(-0.6, 0.6);
         let gamma = (1.0 + avg_gamma * 0.9 + self.highlights * 0.12).clamp(0.35, 2.8);
-        let contrast = self.contrast.clamp(0.2, 2.5);
-        let sat = self.saturation.clamp(0.0, 2.5);
+        let contrast = (self.contrast + self.dehaze * 0.28 + self.clarity * 0.14).clamp(0.2, 2.5);
+        let sat = (self.saturation + self.vibrance * 0.45 + self.dehaze * 0.12 + hsl_sat_avg * 0.45).clamp(0.0, 2.5);
 
         if brightness.abs() > 0.005
             || (contrast - 1.0).abs() > 0.005
@@ -449,18 +506,23 @@ impl ColorNode {
             ));
         }
 
-        // 2. Lift / Gamma / Gain RGB Color Wheels + Temperature & Tint -> FFmpeg `colorbalance`
-        let rs = (self.lift_rgb[0] + self.temperature * 0.12).clamp(-0.9, 0.9);
-        let gs = (self.lift_rgb[1] - self.tint * 0.10).clamp(-0.9, 0.9);
-        let bs = (self.lift_rgb[2] - self.temperature * 0.12).clamp(-0.9, 0.9);
+        // 2. Lift / Gamma / Gain RGB Color Wheels + Temperature & Tint + Split Toning -> FFmpeg `colorbalance`
+        let sh_rad = self.split_shadow_hue.to_radians();
+        let sh_w = self.split_shadow_amt.clamp(0.0, 1.0) * 0.25;
+        let hi_rad = self.split_highlight_hue.to_radians();
+        let hi_w = self.split_highlight_amt.clamp(0.0, 1.0) * 0.25;
+
+        let rs = (self.lift_rgb[0] + self.temperature * 0.12 + sh_rad.cos() * sh_w).clamp(-0.9, 0.9);
+        let gs = (self.lift_rgb[1] - self.tint * 0.10 + (sh_rad - 2.094).cos() * sh_w).clamp(-0.9, 0.9);
+        let bs = (self.lift_rgb[2] - self.temperature * 0.12 + (sh_rad + 2.094).cos() * sh_w).clamp(-0.9, 0.9);
 
         let rm = (self.gamma_rgb[0] + self.temperature * 0.15 + self.tint * 0.06).clamp(-0.9, 0.9);
         let gm = (self.gamma_rgb[1] - self.tint * 0.12).clamp(-0.9, 0.9);
         let bm = (self.gamma_rgb[2] - self.temperature * 0.15 + self.tint * 0.06).clamp(-0.9, 0.9);
 
-        let rh = (self.gain_rgb[0] + self.temperature * 0.10).clamp(-0.9, 0.9);
-        let gh = (self.gain_rgb[1] - self.tint * 0.08).clamp(-0.9, 0.9);
-        let bh = (self.gain_rgb[2] - self.temperature * 0.10).clamp(-0.9, 0.9);
+        let rh = (self.gain_rgb[0] + self.temperature * 0.10 + hi_rad.cos() * hi_w).clamp(-0.9, 0.9);
+        let gh = (self.gain_rgb[1] - self.tint * 0.08 + (hi_rad - 2.094).cos() * hi_w).clamp(-0.9, 0.9);
+        let bh = (self.gain_rgb[2] - self.temperature * 0.10 + (hi_rad + 2.094).cos() * hi_w).clamp(-0.9, 0.9);
 
         if [rs, gs, bs, rm, gm, bm, rh, gh, bh]
             .iter()
@@ -469,6 +531,12 @@ impl ColorNode {
             out.push(format!(
                 "colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rm={rm:.3}:gm={gm:.3}:bm={bm:.3}:rh={rh:.3}:gh={gh:.3}:bh={bh:.3}"
             ));
+        }
+
+        // 2b. Clarity local contrast (unsharp)
+        if self.clarity.abs() > 0.04 {
+            let amt = (self.clarity * 1.4).clamp(-1.5, 1.5);
+            out.push(format!("unsharp=5:5:{amt:.2}:5:5:0.0"));
         }
 
         // 3. Master Curve (5-point spline)
@@ -489,9 +557,14 @@ impl ColorNode {
             ));
         }
 
-        // 4. Power Window Circular Vignette Approximation
-        if self.window_shape == PowerWindowShape::Circle {
-            let angle = (0.35 + self.window_feather * 0.8).clamp(0.25, 1.4);
+        // 4. Power Window Circular Vignette or Optics Vignette
+        if self.window_shape == PowerWindowShape::Circle || self.vignette_strength > 0.04 {
+            let v = if self.window_shape == PowerWindowShape::Circle {
+                self.window_feather
+            } else {
+                self.vignette_strength
+            };
+            let angle = (0.35 + v * 0.85).clamp(0.25, 1.45);
             let mode = if self.window_invert { "backward" } else { "forward" };
             out.push(format!("vignette=angle={angle:.2}:mode={mode}"));
         }
@@ -569,6 +642,14 @@ pub enum VfxNodeKind {
     FilmGrain,
     Vignette,
     ChromaticAberration,
+    GlitchVhs,
+    LightLeak,
+    LensDistortion,
+    CameraShake,
+    Kaleidoscope,
+    DuotoneHalftone,
+    MosaicCensor,
+    MagnifierLens,
     Transform,
     Text3D,
     ShapeMask,
@@ -577,7 +658,7 @@ pub enum VfxNodeKind {
 }
 
 impl VfxNodeKind {
-    pub const ADDABLE: [VfxNodeKind; 13] = [
+    pub const ADDABLE: [VfxNodeKind; 21] = [
         VfxNodeKind::ChromaKey,
         VfxNodeKind::LumaKey,
         VfxNodeKind::GaussianBlur,
@@ -587,6 +668,14 @@ impl VfxNodeKind {
         VfxNodeKind::FilmGrain,
         VfxNodeKind::Vignette,
         VfxNodeKind::ChromaticAberration,
+        VfxNodeKind::GlitchVhs,
+        VfxNodeKind::LightLeak,
+        VfxNodeKind::LensDistortion,
+        VfxNodeKind::CameraShake,
+        VfxNodeKind::Kaleidoscope,
+        VfxNodeKind::DuotoneHalftone,
+        VfxNodeKind::MosaicCensor,
+        VfxNodeKind::MagnifierLens,
         VfxNodeKind::Transform,
         VfxNodeKind::Text3D,
         VfxNodeKind::ShapeMask,
@@ -605,6 +694,14 @@ impl VfxNodeKind {
             VfxNodeKind::FilmGrain => "Film Grain",
             VfxNodeKind::Vignette => "Lens Vignette",
             VfxNodeKind::ChromaticAberration => "Chromatic Shift",
+            VfxNodeKind::GlitchVhs => "Glitch VHS",
+            VfxNodeKind::LightLeak => "Light Leak",
+            VfxNodeKind::LensDistortion => "Lens Warp",
+            VfxNodeKind::CameraShake => "Camera Shake",
+            VfxNodeKind::Kaleidoscope => "Kaleidoscope",
+            VfxNodeKind::DuotoneHalftone => "Duotone",
+            VfxNodeKind::MosaicCensor => "Mosaic Censor",
+            VfxNodeKind::MagnifierLens => "Magnifier Lens",
             VfxNodeKind::Transform => "2D/3D Transform",
             VfxNodeKind::Text3D => "3D Title / Light",
             VfxNodeKind::ShapeMask => "Alpha Mask",
@@ -629,6 +726,18 @@ pub struct VfxNode {
     pub secondary: f32, // Secondary tolerance/softness (0..1)
     #[serde(default)]
     pub text_param: String, // Used by Text3D / ChromaKey hex / Expression
+    #[serde(default)]
+    pub blend_mode: CompositeMode,
+    #[serde(default)]
+    pub invert_mask: bool,
+    #[serde(default = "default_one")]
+    pub anim_speed: f32,
+    #[serde(default = "default_amber_hex")]
+    pub accent_hex: String,
+}
+
+fn default_amber_hex() -> String {
+    "#F59E0B".to_string()
 }
 
 impl VfxNode {
@@ -676,11 +785,52 @@ impl VfxNode {
             }
             VfxNodeKind::Vignette => {
                 let angle = (0.3 + self.amount * 1.1).clamp(0.25, 1.45);
-                Some(format!("vignette=angle={angle:.2}"))
+                let mode = if self.invert_mask { "backward" } else { "forward" };
+                Some(format!("vignette=angle={angle:.2}:mode={mode}"))
             }
             VfxNodeKind::ChromaticAberration => {
                 let shift = (1.0 + self.amount * 8.0).round() as i32;
                 Some(format!("rgbashift=rh=-{shift}:bh={shift}"))
+            }
+            VfxNodeKind::GlitchVhs => {
+                let shift = (2.0 + self.amount * 12.0).round() as i32;
+                let grain = (8.0 + self.amount * 28.0).round() as i32;
+                Some(format!("rgbashift=rh=-{shift}:bh={shift}:gv=2,noise=alls={grain}:allf=t"))
+            }
+            VfxNodeKind::LightLeak => {
+                let boost = (0.12 + self.amount * 0.35).clamp(0.05, 0.55);
+                Some(format!("colorbalance=rh={boost:.2}:gh={:.2}:bh=-0.08", boost * 0.55))
+            }
+            VfxNodeKind::LensDistortion => {
+                let k1 = ((self.amount - 0.5) * 0.7).clamp(-0.45, 0.45);
+                Some(format!("lenscorrection=cx=0.5:cy=0.5:k1={k1:.3}:k2=0.0"))
+            }
+            VfxNodeKind::CameraShake => {
+                let amp = (3.0 + self.amount * 18.0).round() as i32;
+                let spd = (self.anim_speed * 12.0).clamp(2.0, 40.0);
+                Some(format!(
+                    "crop=iw-{}:ih-{}:{amp}+{amp}*sin(t*{spd:.1}):{amp}+{amp}*cos(t*{:.1}),scale=iw+{}:ih+{}",
+                    amp * 2,
+                    amp * 2,
+                    spd * 1.3,
+                    amp * 2,
+                    amp * 2
+                ))
+            }
+            VfxNodeKind::Kaleidoscope => {
+                Some("split[a][b];[b]hflip[bf];[a][bf]blend=all_mode=lighten".to_string())
+            }
+            VfxNodeKind::DuotoneHalftone => {
+                let c = (1.15 + self.amount * 0.45).clamp(1.0, 1.8);
+                Some(format!("hue=s=0,colorbalance=rs=0.18:bs=0.35:rh=0.35:gh=0.12:bh=-0.15,eq=contrast={c:.2}"))
+            }
+            VfxNodeKind::MosaicCensor => {
+                let div = (4.0 + self.amount * 26.0).round() as i32;
+                Some(format!("scale=iw/{div}:ih/{div}:flags=neighbor,scale=iw*{div}:ih*{div}:flags=neighbor"))
+            }
+            VfxNodeKind::MagnifierLens => {
+                let zoom = (1.2 + self.amount * 1.4).clamp(1.1, 2.6);
+                Some(format!("scale=iw*{zoom:.2}:ih*{zoom:.2},crop=iw/{zoom:.2}:ih/{zoom:.2}"))
             }
             VfxNodeKind::Transform => {
                 let zoom = (1.0 + (self.amount - 0.5) * 0.8).clamp(0.6, 1.8);
@@ -738,6 +888,10 @@ fn default_vfx_nodes() -> Vec<VfxNode> {
             amount: 0.5,
             secondary: 0.5,
             text_param: String::new(),
+            blend_mode: CompositeMode::Normal,
+            invert_mask: false,
+            anim_speed: 1.0,
+            accent_hex: default_amber_hex(),
         },
         VfxNode {
             id: "vfx_out".to_string(),
@@ -749,6 +903,10 @@ fn default_vfx_nodes() -> Vec<VfxNode> {
             amount: 0.5,
             secondary: 0.5,
             text_param: String::new(),
+            blend_mode: CompositeMode::Normal,
+            invert_mask: false,
+            anim_speed: 1.0,
+            accent_hex: default_amber_hex(),
         },
     ]
 }
@@ -821,6 +979,10 @@ impl VfxNodeGraph {
             } else {
                 String::new()
             },
+            blend_mode: CompositeMode::Normal,
+            invert_mask: false,
+            anim_speed: 1.0,
+            accent_hex: default_amber_hex(),
         };
         let out_id = self
             .nodes
@@ -858,11 +1020,20 @@ pub struct AudioTrackChannel {
     pub armed: bool,
     #[serde(default)]
     pub locked: bool,
-    // 5-Band Parametric EQ (80Hz, 250Hz, 1kHz, 4kHz, 12kHz) in dB (-12..+12)
+    // 7-Band Parametric EQ: 60Hz sub + core 5 bands (160Hz, 400Hz, 1kHz, 3kHz, 8kHz) + 14kHz air
     #[serde(default)]
     pub eq_enabled: bool,
     #[serde(default)]
     pub eq_bands_db: [f32; 5],
+    #[serde(default)]
+    pub eq_sub_60_db: f32,
+    #[serde(default)]
+    pub eq_air_14k_db: f32,
+    // High-Pass & Low-Pass Filters
+    #[serde(default)]
+    pub high_pass_hz: f32, // 0 = off, else 20..300 Hz
+    #[serde(default = "default_lpf_hz")]
+    pub low_pass_hz: f32, // 20000 = off, else 2000..20000 Hz
     // Dynamics: Compressor + Limiter + Noise Gate
     #[serde(default)]
     pub compressor_enabled: bool,
@@ -870,23 +1041,41 @@ pub struct AudioTrackChannel {
     pub compressor_threshold_db: f32,
     #[serde(default = "default_comp_ratio")]
     pub compressor_ratio: f32,
+    #[serde(default = "default_comp_atk")]
+    pub comp_attack_ms: f32,
+    #[serde(default = "default_comp_rel")]
+    pub comp_release_ms: f32,
+    #[serde(default)]
+    pub comp_makeup_db: f32,
     #[serde(default)]
     pub limiter_enabled: bool,
     #[serde(default = "default_lim_ceil")]
     pub limiter_ceiling_db: f32,
     #[serde(default)]
     pub noise_gate_enabled: bool,
+    #[serde(default = "default_gate_thr")]
+    pub gate_threshold_db: f32,
     // Creative FX & Cleanup
     #[serde(default)]
     pub reverb_wet: f32, // 0..1
+    #[serde(default = "default_reverb_room")]
+    pub reverb_room_size: f32, // 0..1
     #[serde(default)]
-    pub delay_ms: f32, // 0..500
+    pub delay_ms: f32, // 0..600
+    #[serde(default = "default_echo_fb")]
+    pub echo_feedback: f32, // 0.05..0.85
+    #[serde(default)]
+    pub auto_duck_db: f32, // -24..0
     #[serde(default)]
     pub deesser_enabled: bool,
+    #[serde(default = "default_half")]
+    pub deesser_amount: f32,
     #[serde(default)]
     pub noise_reduction_enabled: bool,
     #[serde(default)]
     pub loudnorm_enabled: bool,
+    #[serde(default = "default_target_lufs")]
+    pub target_lufs: f32, // -14, -16, -23, -9
 }
 
 fn default_comp_thr() -> f32 {
@@ -895,8 +1084,29 @@ fn default_comp_thr() -> f32 {
 fn default_comp_ratio() -> f32 {
     3.5
 }
+fn default_comp_atk() -> f32 {
+    12.0
+}
+fn default_comp_rel() -> f32 {
+    140.0
+}
 fn default_lim_ceil() -> f32 {
     -1.0
+}
+fn default_gate_thr() -> f32 {
+    -38.0
+}
+fn default_lpf_hz() -> f32 {
+    20_000.0
+}
+fn default_reverb_room() -> f32 {
+    0.45
+}
+fn default_echo_fb() -> f32 {
+    0.35
+}
+fn default_target_lufs() -> f32 {
+    -14.0
 }
 
 impl AudioTrackChannel {
@@ -912,33 +1122,60 @@ impl AudioTrackChannel {
             locked: false,
             eq_enabled: false,
             eq_bands_db: [0.0; 5],
+            eq_sub_60_db: 0.0,
+            eq_air_14k_db: 0.0,
+            high_pass_hz: 0.0,
+            low_pass_hz: 20_000.0,
             compressor_enabled: false,
             compressor_threshold_db: -18.0,
             compressor_ratio: 3.5,
+            comp_attack_ms: 12.0,
+            comp_release_ms: 140.0,
+            comp_makeup_db: 0.0,
             limiter_enabled: false,
             limiter_ceiling_db: -1.0,
             noise_gate_enabled: false,
+            gate_threshold_db: -38.0,
             reverb_wet: 0.0,
+            reverb_room_size: 0.45,
             delay_ms: 0.0,
+            echo_feedback: 0.35,
+            auto_duck_db: 0.0,
             deesser_enabled: false,
+            deesser_amount: 0.5,
             noise_reduction_enabled: false,
             loudnorm_enabled: false,
+            target_lufs: -14.0,
         }
     }
 
     /// Compiles this Fairlight channel strip's active DSP rack into real FFmpeg audio filters.
     pub fn compile_af(&self) -> Vec<String> {
         let mut af = Vec::new();
+        if self.high_pass_hz > 25.0 {
+            af.push(format!("highpass=f={:.0}", self.high_pass_hz.clamp(25.0, 300.0)));
+        }
+        if self.low_pass_hz < 19_500.0 {
+            af.push(format!("lowpass=f={:.0}", self.low_pass_hz.clamp(2000.0, 19500.0)));
+        }
         if self.noise_reduction_enabled {
             af.push("highpass=f=80,afftdn=nf=-25".to_string());
         }
         if self.noise_gate_enabled {
-            af.push("agate=threshold=0.02:ratio=3".to_string());
+            let lin_gate = 10.0_f32.powf(self.gate_threshold_db.clamp(-60.0, -10.0) / 20.0);
+            af.push(format!("agate=threshold={lin_gate:.5}:ratio=3"));
         }
         if self.deesser_enabled {
-            af.push("equalizer=f=6800:width_type=q:w=2.0:g=-4.5".to_string());
+            let cut = -(2.0 + self.deesser_amount.clamp(0.0, 1.0) * 6.0);
+            af.push(format!("equalizer=f=6800:width_type=q:w=2.0:g={cut:.1}"));
         }
         if self.eq_enabled {
+            if self.eq_sub_60_db.abs() > 0.25 {
+                af.push(format!(
+                    "equalizer=f=60:width_type=q:w=1.2:g={:.1}",
+                    self.eq_sub_60_db.clamp(-12.0, 12.0)
+                ));
+            }
             const FREQS: [u32; 5] = [80, 250, 1000, 4000, 12000];
             for (freq, gain) in FREQS.iter().zip(self.eq_bands_db.iter()) {
                 if gain.abs() > 0.25 {
@@ -948,31 +1185,45 @@ impl AudioTrackChannel {
                     ));
                 }
             }
+            if self.eq_air_14k_db.abs() > 0.25 {
+                af.push(format!(
+                    "equalizer=f=14000:width_type=q:w=1.2:g={:.1}",
+                    self.eq_air_14k_db.clamp(-12.0, 12.0)
+                ));
+            }
         }
         if self.compressor_enabled {
             let lin_thr = 10.0_f32.powf(self.compressor_threshold_db.clamp(-40.0, -2.0) / 20.0);
+            let atk = self.comp_attack_ms.clamp(1.0, 100.0);
+            let rel = self.comp_release_ms.clamp(20.0, 800.0);
+            let mk = 10.0_f32.powf(self.comp_makeup_db.clamp(0.0, 12.0) / 20.0);
             af.push(format!(
-                "acompressor=threshold={lin_thr:.4}:ratio={:.1}:attack=12:release=140",
+                "acompressor=threshold={lin_thr:.4}:ratio={:.1}:attack={atk:.0}:release={rel:.0}:makeup={mk:.2}",
                 self.compressor_ratio.clamp(1.2, 12.0)
             ));
         }
         if self.reverb_wet > 0.04 {
             let decay = (0.15 + self.reverb_wet * 0.55).clamp(0.1, 0.75);
-            af.push(format!("aecho=0.8:0.85:45|90:{decay:.2}|{:.2}", decay * 0.6));
+            let d1 = (28.0 + self.reverb_room_size.clamp(0.0, 1.0) * 60.0).round() as u32;
+            let d2 = d1 * 2;
+            af.push(format!("aecho=0.8:0.85:{d1}|{d2}:{decay:.2}|{:.2}", decay * 0.6));
         }
         if self.delay_ms > 20.0 {
             let ms = self.delay_ms.clamp(20.0, 600.0).round() as u32;
-            af.push(format!("aecho=0.8:0.7:{ms}:0.35"));
+            let fb = self.echo_feedback.clamp(0.05, 0.85);
+            af.push(format!("aecho=0.8:0.7:{ms}:{fb:.2}"));
         }
         if self.limiter_enabled {
             let lin_lim = 10.0_f32.powf(self.limiter_ceiling_db.clamp(-12.0, -0.1) / 20.0);
             af.push(format!("alimiter=limit={lin_lim:.4}"));
         }
         if self.loudnorm_enabled {
-            af.push("loudnorm=I=-14:TP=-1.0:LRA=11".to_string());
+            let lufs = self.target_lufs.clamp(-24.0, -6.0);
+            af.push(format!("loudnorm=I={lufs:.0}:TP=-1.0:LRA=11"));
         }
-        if self.gain_db.abs() > 0.1 {
-            af.push(format!("volume={:.1}dB", self.gain_db.clamp(-48.0, 12.0)));
+        let total_gain = self.gain_db + self.auto_duck_db.clamp(-24.0, 0.0);
+        if total_gain.abs() > 0.1 {
+            af.push(format!("volume={:.1}dB", total_gain.clamp(-48.0, 12.0)));
         }
         if self.pan.abs() > 0.04 {
             let l = (1.0 - self.pan.max(0.0)).clamp(0.0, 1.0);
@@ -987,7 +1238,99 @@ pub const SUBTITLE_FONT_SIZE_MIN_PX: f32 = 6.0;
 pub const SUBTITLE_FONT_SIZE_MAX_PX: f32 = 120.0;
 pub const SUBTITLE_FONT_SIZE_DEFAULT_PX: f32 = 16.0;
 
-/// Timed subtitle cue supporting SRT/VTT import, editing, styling, and export.
+/// 16 Pro Subtitle Entrance & Exit Transition Presets (parity with Android SubtitleTransitionType).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubtitleTransitionKind {
+    None,
+    Fade,
+    SlideUp,
+    SlideDown,
+    SlideLeft,
+    SlideRight,
+    Pop,
+    ZoomIn,
+    ZoomOut,
+    Bounce,
+    Flip3D,
+    RotateSpin,
+    Typewriter,
+    GlitchRgb,
+    WaveRise,
+    BlurFocus,
+}
+
+impl Default for SubtitleTransitionKind {
+    fn default() -> Self {
+        Self::None
+    }
+}
+
+impl SubtitleTransitionKind {
+    pub const ALL: [SubtitleTransitionKind; 16] = [
+        SubtitleTransitionKind::None,
+        SubtitleTransitionKind::Fade,
+        SubtitleTransitionKind::SlideUp,
+        SubtitleTransitionKind::SlideDown,
+        SubtitleTransitionKind::SlideLeft,
+        SubtitleTransitionKind::SlideRight,
+        SubtitleTransitionKind::Pop,
+        SubtitleTransitionKind::ZoomIn,
+        SubtitleTransitionKind::ZoomOut,
+        SubtitleTransitionKind::Bounce,
+        SubtitleTransitionKind::Flip3D,
+        SubtitleTransitionKind::RotateSpin,
+        SubtitleTransitionKind::Typewriter,
+        SubtitleTransitionKind::GlitchRgb,
+        SubtitleTransitionKind::WaveRise,
+        SubtitleTransitionKind::BlurFocus,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SubtitleTransitionKind::None => "None",
+            SubtitleTransitionKind::Fade => "Fade",
+            SubtitleTransitionKind::SlideUp => "Slide Up",
+            SubtitleTransitionKind::SlideDown => "Slide Down",
+            SubtitleTransitionKind::SlideLeft => "Slide Left",
+            SubtitleTransitionKind::SlideRight => "Slide Right",
+            SubtitleTransitionKind::Pop => "Pop",
+            SubtitleTransitionKind::ZoomIn => "Zoom In",
+            SubtitleTransitionKind::ZoomOut => "Zoom Out",
+            SubtitleTransitionKind::Bounce => "Bounce",
+            SubtitleTransitionKind::Flip3D => "3D Flip",
+            SubtitleTransitionKind::RotateSpin => "Spin",
+            SubtitleTransitionKind::Typewriter => "Typewriter",
+            SubtitleTransitionKind::GlitchRgb => "Glitch RGB",
+            SubtitleTransitionKind::WaveRise => "Wave Rise",
+            SubtitleTransitionKind::BlurFocus => "Blur Focus",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SubtitleKeyframe {
+    pub id: String,
+    pub time_offset_ms: u64,
+    #[serde(default)]
+    pub offset_x: f32,
+    #[serde(default)]
+    pub offset_y: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    #[serde(default = "default_one")]
+    pub opacity: f32,
+}
+
+fn default_sub_anim_in_ms() -> u64 {
+    350
+}
+fn default_sub_anim_out_ms() -> u64 {
+    300
+}
+
+/// Timed subtitle cue supporting SRT/VTT import, editing, styling, keyframe animation, and export.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubtitleCue {
     pub id: String,
@@ -1014,6 +1357,46 @@ pub struct SubtitleCue {
     pub plate_opacity: f32,
     #[serde(default)]
     pub word_pop: bool,
+    // Keyframe Animation & In/Out Transition fields
+    #[serde(default)]
+    pub entrance_anim: SubtitleTransitionKind,
+    #[serde(default)]
+    pub exit_anim: SubtitleTransitionKind,
+    #[serde(default = "default_sub_anim_in_ms")]
+    pub entrance_ms: u64,
+    #[serde(default = "default_sub_anim_out_ms")]
+    pub exit_ms: u64,
+    #[serde(default)]
+    pub anim_easing: EasingCurve,
+    #[serde(default)]
+    pub keyframes: Vec<SubtitleKeyframe>,
+}
+
+impl Default for SubtitleCue {
+    fn default() -> Self {
+        Self {
+            id: new_id(),
+            start_ms: 0,
+            end_ms: 3_000,
+            text: String::new(),
+            track_index: 0,
+            speaker: String::new(),
+            language: default_lang(),
+            font_size_px: SUBTITLE_FONT_SIZE_DEFAULT_PX,
+            color_hex: default_white_hex(),
+            background_plate: true,
+            pos_y_norm: default_sub_pos_y(),
+            outline_enabled: true,
+            plate_opacity: default_plate_opacity(),
+            word_pop: false,
+            entrance_anim: SubtitleTransitionKind::None,
+            exit_anim: SubtitleTransitionKind::None,
+            entrance_ms: default_sub_anim_in_ms(),
+            exit_ms: default_sub_anim_out_ms(),
+            anim_easing: EasingCurve::EaseOut,
+            keyframes: Vec::new(),
+        }
+    }
 }
 
 fn default_lang() -> String {
@@ -1641,6 +2024,11 @@ pub enum OutroMotion {
     ElasticBounce,
     Swing3D,
     CinematicDrift,
+    Flip3D,
+    CurtainReveal,
+    SpiralSpin,
+    PulseDrop,
+    GlideRight,
 }
 
 impl Default for OutroMotion {
@@ -1650,7 +2038,7 @@ impl Default for OutroMotion {
 }
 
 impl OutroMotion {
-    pub const ALL: [OutroMotion; 7] = [
+    pub const ALL: [OutroMotion; 12] = [
         OutroMotion::None,
         OutroMotion::SlideUp,
         OutroMotion::SlideLeft,
@@ -1658,6 +2046,11 @@ impl OutroMotion {
         OutroMotion::ElasticBounce,
         OutroMotion::Swing3D,
         OutroMotion::CinematicDrift,
+        OutroMotion::Flip3D,
+        OutroMotion::CurtainReveal,
+        OutroMotion::SpiralSpin,
+        OutroMotion::PulseDrop,
+        OutroMotion::GlideRight,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1669,6 +2062,46 @@ impl OutroMotion {
             OutroMotion::ElasticBounce => "Elastic Bounce",
             OutroMotion::Swing3D => "3D Swing",
             OutroMotion::CinematicDrift => "Cinematic Drift",
+            OutroMotion::Flip3D => "3D Flip",
+            OutroMotion::CurtainReveal => "Curtain Reveal",
+            OutroMotion::SpiralSpin => "Spiral Spin",
+            OutroMotion::PulseDrop => "Pulse Drop",
+            OutroMotion::GlideRight => "Glide Right",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroExitMotion {
+    FadeOut,
+    SlideDown,
+    ZoomOut,
+    WhipLeft,
+    Instant,
+}
+
+impl Default for OutroExitMotion {
+    fn default() -> Self {
+        Self::FadeOut
+    }
+}
+
+impl OutroExitMotion {
+    pub const ALL: [OutroExitMotion; 5] = [
+        OutroExitMotion::FadeOut,
+        OutroExitMotion::SlideDown,
+        OutroExitMotion::ZoomOut,
+        OutroExitMotion::WhipLeft,
+        OutroExitMotion::Instant,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroExitMotion::FadeOut => "Fade Out",
+            OutroExitMotion::SlideDown => "Slide Down",
+            OutroExitMotion::ZoomOut => "Zoom Out",
+            OutroExitMotion::WhipLeft => "Whip Left",
+            OutroExitMotion::Instant => "Cut",
         }
     }
 }
@@ -1683,6 +2116,8 @@ pub enum TextAppearEffect {
     GlitchReveal,
     NeonPulse,
     ScaleBlurIn,
+    WaveCascade,
+    CinematicTracking,
 }
 
 impl Default for TextAppearEffect {
@@ -1692,7 +2127,7 @@ impl Default for TextAppearEffect {
 }
 
 impl TextAppearEffect {
-    pub const ALL: [TextAppearEffect; 8] = [
+    pub const ALL: [TextAppearEffect; 10] = [
         TextAppearEffect::None,
         TextAppearEffect::Typewriter,
         TextAppearEffect::LetterReveal,
@@ -1701,6 +2136,8 @@ impl TextAppearEffect {
         TextAppearEffect::GlitchReveal,
         TextAppearEffect::NeonPulse,
         TextAppearEffect::ScaleBlurIn,
+        TextAppearEffect::WaveCascade,
+        TextAppearEffect::CinematicTracking,
     ];
 
     pub fn label(self) -> &'static str {
@@ -1713,6 +2150,8 @@ impl TextAppearEffect {
             TextAppearEffect::GlitchReveal => "Glitch Reveal",
             TextAppearEffect::NeonPulse => "Neon Pulse",
             TextAppearEffect::ScaleBlurIn => "Scale Blur-In",
+            TextAppearEffect::WaveCascade => "Wave Cascade",
+            TextAppearEffect::CinematicTracking => "Wide Tracking",
         }
     }
 }
@@ -1723,6 +2162,10 @@ pub enum OutroBgStyle {
     NeonGradient,
     VignetteBanner,
     MinimalTransparent,
+    CyberGrid,
+    SunsetGradient,
+    FilmLetterbox,
+    SpotlightGlow,
 }
 
 impl Default for OutroBgStyle {
@@ -1732,19 +2175,167 @@ impl Default for OutroBgStyle {
 }
 
 impl OutroBgStyle {
-    pub const ALL: [OutroBgStyle; 4] = [
+    pub const ALL: [OutroBgStyle; 8] = [
         OutroBgStyle::DarkGlass,
         OutroBgStyle::NeonGradient,
         OutroBgStyle::VignetteBanner,
         OutroBgStyle::MinimalTransparent,
+        OutroBgStyle::CyberGrid,
+        OutroBgStyle::SunsetGradient,
+        OutroBgStyle::FilmLetterbox,
+        OutroBgStyle::SpotlightGlow,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            OutroBgStyle::DarkGlass => "Dark Glass Card",
-            OutroBgStyle::NeonGradient => "Neon Gradient",
+            OutroBgStyle::DarkGlass => "Dark Glass",
+            OutroBgStyle::NeonGradient => "Neon Grad",
             OutroBgStyle::VignetteBanner => "Cinema Vignette",
-            OutroBgStyle::MinimalTransparent => "Minimal Overlay",
+            OutroBgStyle::MinimalTransparent => "Minimal",
+            OutroBgStyle::CyberGrid => "Cyber Grid",
+            OutroBgStyle::SunsetGradient => "Sunset Grad",
+            OutroBgStyle::FilmLetterbox => "Letterbox",
+            OutroBgStyle::SpotlightGlow => "Spotlight",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroFontStyle {
+    ModernSans,
+    CinemaSerif,
+    TechMono,
+    BoldDisplay,
+    Editorial,
+}
+
+impl Default for OutroFontStyle {
+    fn default() -> Self {
+        Self::ModernSans
+    }
+}
+
+impl OutroFontStyle {
+    pub const ALL: [OutroFontStyle; 5] = [
+        OutroFontStyle::ModernSans,
+        OutroFontStyle::CinemaSerif,
+        OutroFontStyle::TechMono,
+        OutroFontStyle::BoldDisplay,
+        OutroFontStyle::Editorial,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroFontStyle::ModernSans => "Modern Sans",
+            OutroFontStyle::CinemaSerif => "Cinema Serif",
+            OutroFontStyle::TechMono => "Tech Mono",
+            OutroFontStyle::BoldDisplay => "Bold Display",
+            OutroFontStyle::Editorial => "Editorial",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutroIconKind {
+    None,
+    Bell,
+    PlayButton,
+    Heart,
+    Star,
+    Sparkle,
+    Verified,
+    Camera,
+    Crown,
+    Flame,
+    Bolt,
+    Trophy,
+}
+
+impl Default for OutroIconKind {
+    fn default() -> Self {
+        Self::Bell
+    }
+}
+
+impl OutroIconKind {
+    pub const ALL: [OutroIconKind; 12] = [
+        OutroIconKind::None,
+        OutroIconKind::Bell,
+        OutroIconKind::PlayButton,
+        OutroIconKind::Heart,
+        OutroIconKind::Star,
+        OutroIconKind::Sparkle,
+        OutroIconKind::Verified,
+        OutroIconKind::Camera,
+        OutroIconKind::Crown,
+        OutroIconKind::Flame,
+        OutroIconKind::Bolt,
+        OutroIconKind::Trophy,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutroIconKind::None => "None",
+            OutroIconKind::Bell => "Bell",
+            OutroIconKind::PlayButton => "Play",
+            OutroIconKind::Heart => "Heart",
+            OutroIconKind::Star => "Star",
+            OutroIconKind::Sparkle => "Sparkle",
+            OutroIconKind::Verified => "Verified",
+            OutroIconKind::Camera => "Camera",
+            OutroIconKind::Crown => "Crown",
+            OutroIconKind::Flame => "Flame",
+            OutroIconKind::Bolt => "Bolt",
+            OutroIconKind::Trophy => "Trophy",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            OutroIconKind::None => "",
+            OutroIconKind::Bell => "🔔",
+            OutroIconKind::PlayButton => "▶",
+            OutroIconKind::Heart => "♥",
+            OutroIconKind::Star => "★",
+            OutroIconKind::Sparkle => "✦",
+            OutroIconKind::Verified => "✔",
+            OutroIconKind::Camera => "🎬",
+            OutroIconKind::Crown => "👑",
+            OutroIconKind::Flame => "🔥",
+            OutroIconKind::Bolt => "⚡",
+            OutroIconKind::Trophy => "🏆",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LogoFrameShape {
+    Circle,
+    RoundedSquare,
+    Pill,
+    Raw,
+}
+
+impl Default for LogoFrameShape {
+    fn default() -> Self {
+        Self::Circle
+    }
+}
+
+impl LogoFrameShape {
+    pub const ALL: [LogoFrameShape; 4] = [
+        LogoFrameShape::Circle,
+        LogoFrameShape::RoundedSquare,
+        LogoFrameShape::Pill,
+        LogoFrameShape::Raw,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LogoFrameShape::Circle => "Circle",
+            LogoFrameShape::RoundedSquare => "Rounded",
+            LogoFrameShape::Pill => "Pill Badge",
+            LogoFrameShape::Raw => "Raw",
         }
     }
 }
@@ -1767,6 +2358,38 @@ pub struct CustomOutroConfig {
     pub sparkle_fx: bool,
     #[serde(default = "default_true")]
     pub drop_shadow: bool,
+    // Pro Outro Studio extensions
+    #[serde(default)]
+    pub exit_motion: OutroExitMotion,
+    #[serde(default)]
+    pub font_style: OutroFontStyle,
+    #[serde(default = "default_true")]
+    pub bold: bool,
+    #[serde(default)]
+    pub italic: bool,
+    #[serde(default)]
+    pub uppercase: bool,
+    #[serde(default = "default_white_hex")]
+    pub text_color_hex: String,
+    #[serde(default = "default_outro_bg2")]
+    pub bg_secondary_hex: String,
+    #[serde(default)]
+    pub icon_kind: OutroIconKind,
+    #[serde(default)]
+    pub logo_path: Option<String>,
+    #[serde(default)]
+    pub logo_shape: LogoFrameShape,
+    #[serde(default = "default_logo_scale")]
+    pub logo_scale: f32,
+    #[serde(default = "default_true")]
+    pub logo_glow: bool,
+}
+
+fn default_outro_bg2() -> String {
+    "#0D111A".to_string()
+}
+fn default_logo_scale() -> f32 {
+    0.22
 }
 
 impl Default for CustomOutroConfig {
@@ -1784,6 +2407,76 @@ impl Default for CustomOutroConfig {
             accent_bar: true,
             sparkle_fx: true,
             drop_shadow: true,
+            exit_motion: OutroExitMotion::FadeOut,
+            font_style: OutroFontStyle::ModernSans,
+            bold: true,
+            italic: false,
+            uppercase: false,
+            text_color_hex: "#FFFFFF".to_string(),
+            bg_secondary_hex: default_outro_bg2(),
+            icon_kind: OutroIconKind::Bell,
+            logo_path: None,
+            logo_shape: LogoFrameShape::Circle,
+            logo_scale: default_logo_scale(),
+            logo_glow: true,
+        }
+    }
+}
+
+/// Standalone persistent Channel Logo Overlay placed over the timeline & exported via FFmpeg.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StandaloneLogoConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub logo_path: Option<String>,
+    #[serde(default = "default_logo_corner")]
+    pub position: WatermarkPosition,
+    #[serde(default = "default_standalone_logo_scale")]
+    pub scale: f32, // 0.05..0.50 of canvas height
+    #[serde(default = "default_logo_opacity")]
+    pub opacity: f32, // 0.10..1.0
+    #[serde(default)]
+    pub shape: LogoFrameShape,
+    #[serde(default = "default_true")]
+    pub show_border: bool,
+    #[serde(default = "default_white_hex")]
+    pub border_hex: String,
+    #[serde(default)]
+    pub glow: bool,
+    #[serde(default = "default_logo_fade_ms")]
+    pub fade_ms: u64,
+    #[serde(default)]
+    pub label_text: String,
+}
+
+fn default_logo_corner() -> WatermarkPosition {
+    WatermarkPosition::TopRight
+}
+fn default_standalone_logo_scale() -> f32 {
+    0.14
+}
+fn default_logo_opacity() -> f32 {
+    0.92
+}
+fn default_logo_fade_ms() -> u64 {
+    300
+}
+
+impl Default for StandaloneLogoConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            logo_path: None,
+            position: WatermarkPosition::TopRight,
+            scale: default_standalone_logo_scale(),
+            opacity: default_logo_opacity(),
+            shape: LogoFrameShape::Circle,
+            show_border: true,
+            border_hex: "#FFFFFF".to_string(),
+            glow: false,
+            fade_ms: default_logo_fade_ms(),
+            label_text: String::new(),
         }
     }
 }
@@ -2341,6 +3034,8 @@ pub struct ProjectDocument {
     #[serde(default)]
     pub watermark: BrandWatermarkConfig,
     #[serde(default)]
+    pub logo_overlay: StandaloneLogoConfig,
+    #[serde(default)]
     pub gallery_stills: Vec<GalleryStill>,
     #[serde(default)]
     pub lut_library: Vec<String>,
@@ -2372,6 +3067,7 @@ impl Default for ProjectDocument {
             magnetic_snap_enabled: true,
             mute_all_imported_videos: false,
             watermark: BrandWatermarkConfig::default(),
+            logo_overlay: StandaloneLogoConfig::default(),
             gallery_stills: Vec::new(),
             lut_library: Vec::new(),
         }

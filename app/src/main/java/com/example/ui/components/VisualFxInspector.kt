@@ -16,17 +16,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Camera
+import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.CropFree
 import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.Flare
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.LensBlur
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Vibration
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -42,6 +52,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -49,6 +60,7 @@ import com.example.model.FeatureHelpTopic
 import com.example.model.FxLayer
 import com.example.model.FxShape
 import com.example.model.FxType
+import com.example.model.OverlayBlendMode
 import com.example.model.formatShortDuration
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
@@ -63,6 +75,30 @@ import com.example.ui.theme.SilverMuted
 import com.example.ui.theme.TrackFxBg
 import com.example.ui.theme.TrackFxViolet
 import kotlin.math.roundToInt
+
+private val fxAccentSwatches = listOf(
+    0xFFF59E0BL, // Amber Gold
+    0xFF00E5FFL, // Neon Cyan
+    0xFFFF3366L, // Cyber Magenta
+    0xFF8B5CF6L, // Electric Violet
+    0xFF22C55EL, // Matrix Emerald
+    0xFFFFFFFFL  // Pure White
+)
+
+private data class FusionMacroPreset(
+    val id: String,
+    val label: String,
+    val fxType: FxType,
+    val fullFrame: Boolean
+)
+
+private val fusionMacroPresets = listOf(
+    FusionMacroPreset("cinema_dream", "Cinema Dream", FxType.GLOW_BLOOM, true),
+    FusionMacroPreset("cyber_glitch", "Cyberpunk Glitch", FxType.GLITCH_VHS, true),
+    FusionMacroPreset("retro_leak", "Warm Light Leak", FxType.LIGHT_LEAK, true),
+    FusionMacroPreset("action_shake", "Action Shake", FxType.CAMERA_SHAKE, true),
+    FusionMacroPreset("privacy_blur", "Privacy Blur", FxType.MOSAIC, false)
+)
 
 @Composable
 fun VisualFxInspector(
@@ -84,19 +120,19 @@ fun VisualFxInspector(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (compactDocked) Modifier else Modifier.heightIn(max = 340.dp))
+                .then(if (compactDocked) Modifier else Modifier.heightIn(max = 380.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 12.dp)
         ) {
             InspectorHeader(
-                title = "FX Studio • Magnifier / Mosaic / Blur",
+                title = "Fusion FX Studio • 12 VFX & Macros",
                 onClose = onClose,
                 helpTopic = FeatureHelpTopic.VISUAL_FX,
                 trailingAction = {
                     if (selectedFx != null) {
                         IconButton(
                             onClick = onDeleteSelectedFx,
-                            modifier = Modifier.size(34.dp).testTag("btn_delete_fx")
+                            modifier = Modifier.testTag("btn_delete_fx")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
@@ -109,31 +145,64 @@ fun VisualFxInspector(
                 }
             )
 
-            // 1. Quick 1-Tap Add Magnifier, Mosaic, or Blur FX
+            // 0. One-Tap Fusion VFX Macros
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("MACROS", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                fusionMacroPresets.forEach { macro ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(AmberContainer.copy(alpha = 0.7f))
+                            .border(1.dp, CinemaAmber.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                            .clickable { onAddFx(macro.fxType, macro.fullFrame) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("fx_macro_${macro.id}")
+                    ) {
+                        Text(
+                            text = "✦ ${macro.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ChalkWhite
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // 1. Quick 1-Tap Add FX (All 12 Fusion FX Types)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                FxQuickAddButton(
-                    icon = Icons.Default.Search,
-                    label = "+ Magnifier",
-                    onClick = { onAddFx(FxType.MAGNIFIER, false) },
-                    modifier = Modifier.weight(1f).testTag("btn_add_fx_magnifier")
-                )
-                FxQuickAddButton(
-                    icon = Icons.Default.GridOn,
-                    label = "+ Mosaic",
-                    onClick = { onAddFx(FxType.MOSAIC, false) },
-                    modifier = Modifier.weight(1f).testTag("btn_add_fx_mosaic")
-                )
-                FxQuickAddButton(
-                    icon = Icons.Default.BlurOn,
-                    label = "+ Blur",
-                    onClick = { onAddFx(FxType.BLUR, false) },
-                    modifier = Modifier.weight(1f).testTag("btn_add_fx_blur")
-                )
+                FxType.entries.forEach { fxType ->
+                    val defaultFull = fxType in setOf(
+                        FxType.GLOW_BLOOM,
+                        FxType.CHROMATIC_ABERRATION,
+                        FxType.GLITCH_VHS,
+                        FxType.LIGHT_LEAK,
+                        FxType.VIGNETTE_FOCUS,
+                        FxType.LENS_DISTORTION,
+                        FxType.CAMERA_SHAKE,
+                        FxType.KALEIDOSCOPE,
+                        FxType.DUOTONE_HALFTONE
+                    )
+                    FxQuickAddButton(
+                        icon = fxIconFor(fxType),
+                        label = "+ ${fxType.displayName}",
+                        onClick = { onAddFx(fxType, defaultFull) },
+                        modifier = Modifier.testTag("btn_add_fx_${fxType.name.lowercase()}")
+                    )
+                }
             }
 
             // 2. Existing FX Layers strip selector
@@ -180,10 +249,11 @@ fun VisualFxInspector(
             if (selectedFx != null) {
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Switch FX Type (Magnifier / Mosaic / Blur)
+                // Switch FX Type (all 12 Fusion types in scrollable strip)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -191,7 +261,6 @@ fun VisualFxInspector(
                         val active = selectedFx.type == fxType
                         Box(
                             modifier = Modifier
-                                .weight(1f)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (active) AmberContainer else ActiveRail)
                                 .border(
@@ -200,7 +269,7 @@ fun VisualFxInspector(
                                     shape = RoundedCornerShape(8.dp)
                                 )
                                 .clickable { onUpdateFx { it.copy(type = fxType) } }
-                                .padding(vertical = 7.dp)
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
                                 .testTag("fx_type_${fxType.name.lowercase()}"),
                             contentAlignment = Alignment.Center
                         ) {
@@ -262,9 +331,66 @@ fun VisualFxInspector(
                             modifier = Modifier.weight(1f).testTag("fx_shape_rect")
                         )
                     }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("Invert Mask Region", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
+                        Switch(
+                            checked = selectedFx.invertMask,
+                            onCheckedChange = { onUpdateFx { fx -> fx.copy(invertMask = it) } },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = OnAmber,
+                                checkedTrackColor = CinemaAmber,
+                                uncheckedThumbColor = SilverMuted,
+                                uncheckedTrackColor = ActiveRail
+                            ),
+                            modifier = Modifier.testTag("switch_fx_invert_mask")
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(6.dp))
+
+                // Blend Mode Selector (7 pro blend modes)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Blend", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    OverlayBlendMode.entries.forEach { mode ->
+                        val picked = selectedFx.blendMode == mode
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (picked) AmberContainer else ActiveRail)
+                                .border(
+                                    width = if (picked) 1.5.dp else 1.dp,
+                                    color = if (picked) CinemaAmber else BorderHairline,
+                                    shape = RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onUpdateFx { it.copy(blendMode = mode) } }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                                .testTag("fx_blend_${mode.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = mode.displayName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (picked) CinemaAmber else ChalkWhite
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
 
                 // Effect-specific primary parameter
                 when (selectedFx.type) {
@@ -320,6 +446,137 @@ fun VisualFxInspector(
                             testTag = "slider_fx_blur_radius"
                         )
                     }
+                    FxType.GLOW_BLOOM -> {
+                        FxSliderRow(
+                            label = "Bloom Glow",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_glow_bloom"
+                        )
+                    }
+                    FxType.CHROMATIC_ABERRATION -> {
+                        FxSliderRow(
+                            label = "RGB Split",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_chromatic"
+                        )
+                    }
+                    FxType.GLITCH_VHS -> {
+                        FxSliderRow(
+                            label = "Glitch Amt",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_glitch"
+                        )
+                    }
+                    FxType.LIGHT_LEAK -> {
+                        FxSliderRow(
+                            label = "Leak Flare",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_light_leak"
+                        )
+                    }
+                    FxType.VIGNETTE_FOCUS -> {
+                        FxSliderRow(
+                            label = "Vignette",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_vignette"
+                        )
+                    }
+                    FxType.LENS_DISTORTION -> {
+                        FxSliderRow(
+                            label = "Warp Curve",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_lens_warp"
+                        )
+                    }
+                    FxType.CAMERA_SHAKE -> {
+                        FxSliderRow(
+                            label = "Shake Amp",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_shake"
+                        )
+                    }
+                    FxType.KALEIDOSCOPE -> {
+                        FxSliderRow(
+                            label = "Facets",
+                            valueText = "${(2 + (selectedFx.intensity * 10).roundToInt())}x",
+                            value = selectedFx.intensity,
+                            range = 0.1f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_kaleidoscope"
+                        )
+                    }
+                    FxType.DUOTONE_HALFTONE -> {
+                        FxSliderRow(
+                            label = "Duotone",
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_duotone"
+                        )
+                    }
+                }
+
+                // Accent Tint Swatches for Glow, Light Leak, Duotone
+                if (selectedFx.type in setOf(FxType.GLOW_BLOOM, FxType.LIGHT_LEAK, FxType.DUOTONE_HALFTONE)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("FX Tint", style = MaterialTheme.typography.labelMedium, color = SilverMuted, modifier = Modifier.width(66.dp))
+                        fxAccentSwatches.forEach { argb ->
+                            val picked = selectedFx.accentColorArgb == argb
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(
+                                        width = if (picked) 2.5.dp else 1.dp,
+                                        color = if (picked) ChalkWhite else BorderHairline,
+                                        shape = CircleShape
+                                    )
+                                    .clickable { onUpdateFx { it.copy(accentColorArgb = argb) } }
+                                    .testTag("fx_tint_${argb.toString(16)}")
+                            )
+                        }
+                    }
+                }
+
+                // Animation Speed for motion VFX
+                if (selectedFx.type in setOf(FxType.GLITCH_VHS, FxType.CAMERA_SHAKE, FxType.LIGHT_LEAK, FxType.KALEIDOSCOPE)) {
+                    FxSliderRow(
+                        label = "Speed",
+                        valueText = String.format("%.1fx", selectedFx.animationSpeed),
+                        value = selectedFx.animationSpeed,
+                        range = 0.2f..3.0f,
+                        onValueChange = { v -> onUpdateFx { it.copy(animationSpeed = v) } },
+                        testTag = "slider_fx_anim_speed"
+                    )
                 }
 
                 FxSliderRow(
@@ -369,7 +626,7 @@ fun VisualFxInspector(
             } else {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Add a Magnifier lens, Mosaic censor block, or Gaussian Blur—drag it anywhere on the preview or switch to Full Clip.",
+                    text = "Tap any 1-tap Fusion Macro or choose from 12 VFX nodes (Glow Bloom, Chromatic RGB, Glitch VHS, Light Leak, Camera Shake, Kaleidoscope, Duotone, Magnifier, Mosaic, Blur).",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverMuted,
                     modifier = Modifier.padding(horizontal = 14.dp)
@@ -377,6 +634,21 @@ fun VisualFxInspector(
             }
         }
     }
+}
+
+private fun fxIconFor(type: FxType): ImageVector = when (type) {
+    FxType.MAGNIFIER -> Icons.Default.Search
+    FxType.MOSAIC -> Icons.Default.GridOn
+    FxType.BLUR -> Icons.Default.BlurOn
+    FxType.GLOW_BLOOM -> Icons.Default.WbSunny
+    FxType.CHROMATIC_ABERRATION -> Icons.Default.LensBlur
+    FxType.GLITCH_VHS -> Icons.Default.Bolt
+    FxType.LIGHT_LEAK -> Icons.Default.Flare
+    FxType.VIGNETTE_FOCUS -> Icons.Default.FilterCenterFocus
+    FxType.LENS_DISTORTION -> Icons.Default.Camera
+    FxType.CAMERA_SHAKE -> Icons.Default.Vibration
+    FxType.KALEIDOSCOPE -> Icons.Default.AutoAwesome
+    FxType.DUOTONE_HALFTONE -> Icons.Default.Contrast
 }
 
 @Composable
@@ -395,7 +667,7 @@ private fun FxQuickAddButton(
         modifier = modifier.height(38.dp)
     ) {
         Icon(icon, contentDescription = null, tint = TrackFxViolet, modifier = Modifier.size(15.dp))
-        Spacer(modifier = Modifier.width(3.dp))
+        Spacer(modifier = Modifier.width(4.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }

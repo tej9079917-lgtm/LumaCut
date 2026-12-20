@@ -745,6 +745,7 @@ pub fn chunk_script_into_cues(
             outline_enabled: true,
             plate_opacity: 0.65,
             word_pop: false,
+            ..Default::default()
         };
         style.apply_to_cue(&mut cue);
         cues.push(cue);
@@ -1621,6 +1622,12 @@ pub fn run_ai_translate_captions_async(
                 outline_enabled: src.outline_enabled,
                 plate_opacity: src.plate_opacity,
                 word_pop: src.word_pop,
+                entrance_anim: src.entrance_anim,
+                exit_anim: src.exit_anim,
+                entrance_ms: src.entrance_ms,
+                exit_ms: src.exit_ms,
+                anim_easing: src.anim_easing,
+                keyframes: src.keyframes,
             };
             style.apply_to_cue(&mut cue);
             out_cues.push(cue);

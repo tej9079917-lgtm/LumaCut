@@ -290,6 +290,7 @@ fun EditorScreen(
     var showThumbnailDesigner by remember { mutableStateOf(false) }
     var showChapterMarkersSheet by remember { mutableStateOf(false) }
     var showBrandKitSheet by remember { mutableStateOf(false) }
+    var brandKitInitialTab by remember { mutableStateOf(0) }
     var doodleBrush by remember { mutableStateOf(DoodleBrushState()) }
     val brandKitConfig by BrandKitManager.brandKit.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { BrandKitManager.load(context) }
@@ -548,6 +549,22 @@ fun EditorScreen(
         }
     }
 
+    val onApplyCaptionAnimationToAllWithUndo: (com.example.model.CaptionClip) -> Unit = { source ->
+        val updated = viewModel.applyCaptionAnimationToAll(source)
+        if (updated > 0) {
+            scope.launch {
+                val res = snackbarHostState.showSnackbar(
+                    message = "Applied ${source.entranceAnimation.displayName}/${source.exitAnimation.displayName} to $updated captions",
+                    actionLabel = "UNDO",
+                    duration = SnackbarDuration.Long
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    viewModel.undo()
+                }
+            }
+        }
+    }
+
     BackHandler {
         when {
             showRadialMenu -> showRadialMenu = false
@@ -705,6 +722,7 @@ fun EditorScreen(
                             onToggleOfflineMic = onToggleOfflineMic,
                             onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
                             onApplyCaptionSizeToAll = onApplyCaptionSizeToAllWithUndo,
+                            onApplyCaptionAnimationToAll = onApplyCaptionAnimationToAllWithUndo,
                             activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                             activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                             requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1324,6 +1342,7 @@ fun EditorScreen(
                                     onToggleOfflineMic = onToggleOfflineMic,
                                     onDeleteAllCaptions = onDeleteAllCaptionsWithUndo,
                                     onApplyCaptionSizeToAll = onApplyCaptionSizeToAllWithUndo,
+                                    onApplyCaptionAnimationToAll = onApplyCaptionAnimationToAllWithUndo,
                                     activeAiProviderBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.CAPTIONS),
                                     activeAssistantBadge = aiCredState.activeBadgeFor(com.example.ai.AiFeatureSlot.ASSISTANT),
                                     requiresGoogleSignInForCloud = requiresGoogleSignInForCloud,
@@ -1368,7 +1387,14 @@ fun EditorScreen(
                         onOpenSmartTools = { showSmartToolsSheet = true },
                         onOpenThumbnailDesigner = { showThumbnailDesigner = true },
                         onOpenChapters = { showChapterMarkersSheet = true },
-                        onOpenBrandKit = { showBrandKitSheet = true },
+                        onOpenBrandKit = {
+                            brandKitInitialTab = 0
+                            showBrandKitSheet = true
+                        },
+                        onOpenLogoStudio = {
+                            brandKitInitialTab = 1
+                            showBrandKitSheet = true
+                        },
                         onInsertFreezeFrame = { viewModel.insertFreezeFrameAtPlayhead() },
                         onToggleReverseMainClip = { id -> viewModel.toggleReverseClip(id) },
                         onSplit = { viewModel.splitSelectedAtPlayhead() },
@@ -1705,7 +1731,14 @@ fun EditorScreen(
     if (showBrandKitSheet) {
         BrandKitSheet(
             initialConfig = brandKitConfig,
+            availableFonts = fonts,
+            initialTab = brandKitInitialTab,
             onSaveBrandKit = { updated -> BrandKitManager.save(context, updated) },
+            onInsertStandaloneLogo = { cfg ->
+                BrandKitManager.save(context, cfg)
+                viewModel.insertStandaloneLogoOverlay(cfg)
+                showBrandKitSheet = false
+            },
             onInsertWatermark = { cfg ->
                 BrandKitManager.save(context, cfg)
                 viewModel.insertBrandKitWatermark(cfg)
@@ -1983,6 +2016,7 @@ private fun ActiveInspectorHost(
     onToggleOfflineMic: (String, CaptionOutputMode) -> Unit,
     onDeleteAllCaptions: () -> Unit = {},
     onApplyCaptionSizeToAll: (Float) -> Unit = {},
+    onApplyCaptionAnimationToAll: (com.example.model.CaptionClip) -> Unit = {},
     activeAiProviderBadge: String,
     activeAssistantBadge: String = "Built-in Gemini",
     requiresGoogleSignInForCloud: Boolean = false,
@@ -2261,6 +2295,8 @@ private fun ActiveInspectorHost(
                 },
                 onUpdateCaption = { viewModel.updateSelectedCaption(it) },
                 onApplyCaptionSizeToAll = onApplyCaptionSizeToAll,
+                onApplyCaptionAnimationToAll = onApplyCaptionAnimationToAll,
+                playheadMs = state.playheadMs,
                 onDeleteSelectedCaption = { viewModel.deleteSelected() },
                 onDeleteAllCaptions = onDeleteAllCaptions,
                 onImportSrt = onImportSrt,
@@ -2390,6 +2426,7 @@ private fun ContextualToolRail(
     onOpenThumbnailDesigner: () -> Unit = {},
     onOpenChapters: () -> Unit = {},
     onOpenBrandKit: () -> Unit = {},
+    onOpenLogoStudio: () -> Unit = {},
     onInsertFreezeFrame: () -> Unit,
     onToggleReverseMainClip: (String) -> Unit = {},
     onSplit: () -> Unit,
@@ -2692,10 +2729,17 @@ private fun ContextualToolRail(
                                 )
                                 ToolRailButton(
                                     icon = Icons.Default.Verified,
-                                    label = "Brand Kit",
+                                    label = "Outro/Kit",
                                     tint = TrackOverlayEmerald,
                                     onClick = onOpenBrandKit,
                                     testTag = "tool_brand_kit"
+                                )
+                                ToolRailButton(
+                                    icon = Icons.Default.Image,
+                                    label = "Logo",
+                                    tint = CinemaAmber,
+                                    onClick = onOpenLogoStudio,
+                                    testTag = "tool_logo_studio"
                                 )
                                 ToolRailButton(
                                     icon = Icons.Default.Extension,

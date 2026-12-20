@@ -1,4 +1,233 @@
-use crate::models::{new_id, SubtitleCue, SUBTITLE_FONT_SIZE_DEFAULT_PX};
+use crate::models::{
+    new_id, EasingCurve, SubtitleCue, SubtitleKeyframe, SubtitleTransitionKind,
+    SUBTITLE_FONT_SIZE_DEFAULT_PX,
+};
+
+/// Evaluated subtitle animation transform for a given playhead timestamp.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SubtitleAnimEval {
+    pub offset_x_px: f32,
+    pub offset_y_px: f32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub rotation_deg: f32,
+    pub alpha: f32,
+    pub reveal_fraction: f32,
+    pub glitch_shift_px: f32,
+    pub blur_radius: f32,
+}
+
+impl Default for SubtitleAnimEval {
+    fn default() -> Self {
+        Self {
+            offset_x_px: 0.0,
+            offset_y_px: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            rotation_deg: 0.0,
+            alpha: 1.0,
+            reveal_fraction: 1.0,
+            glitch_shift_px: 0.0,
+            blur_radius: 0.0,
+        }
+    }
+}
+
+/// Evaluates entrance preset, exit preset, easing, and custom keyframes for a subtitle cue.
+pub fn evaluate_subtitle_anim(
+    cue: &SubtitleCue,
+    playhead_ms: u64,
+    canvas_w: f32,
+    canvas_h: f32,
+) -> SubtitleAnimEval {
+    let dur = cue.end_ms.saturating_sub(cue.start_ms).max(1);
+    let local_ms = playhead_ms.saturating_sub(cue.start_ms).min(dur);
+    let mut out = SubtitleAnimEval::default();
+
+    // 1. Entrance transition
+    let in_dur = cue.entrance_ms.clamp(100, 1_500).min(dur / 2 + 1).max(1);
+    if cue.entrance_anim != SubtitleTransitionKind::None && local_ms < in_dur {
+        let raw_t = (local_ms as f32 / in_dur as f32).clamp(0.0, 1.0);
+        let t = cue.anim_easing.evaluate(raw_t);
+        apply_transition_eval(
+            cue.entrance_anim,
+            t,
+            raw_t,
+            true,
+            canvas_w,
+            canvas_h,
+            local_ms,
+            &mut out,
+        );
+    }
+
+    // 2. Exit transition
+    let out_dur = cue.exit_ms.clamp(100, 1_500).min(dur / 2 + 1).max(1);
+    let rem_ms = dur.saturating_sub(local_ms);
+    if cue.exit_anim != SubtitleTransitionKind::None && rem_ms < out_dur {
+        let raw_t = (rem_ms as f32 / out_dur as f32).clamp(0.0, 1.0);
+        let t = cue.anim_easing.evaluate(raw_t);
+        let mut exit_eval = SubtitleAnimEval::default();
+        apply_transition_eval(
+            cue.exit_anim,
+            t,
+            raw_t,
+            false,
+            canvas_w,
+            canvas_h,
+            local_ms,
+            &mut exit_eval,
+        );
+        out.offset_x_px += exit_eval.offset_x_px;
+        out.offset_y_px += exit_eval.offset_y_px;
+        out.scale_x *= exit_eval.scale_x;
+        out.scale_y *= exit_eval.scale_y;
+        out.rotation_deg += exit_eval.rotation_deg;
+        out.alpha = (out.alpha * exit_eval.alpha).clamp(0.0, 1.0);
+        out.reveal_fraction = out.reveal_fraction.min(exit_eval.reveal_fraction);
+        out.glitch_shift_px = out.glitch_shift_px.max(exit_eval.glitch_shift_px);
+        out.blur_radius = out.blur_radius.max(exit_eval.blur_radius);
+    }
+
+    // 3. Custom Keyframes interpolation
+    if !cue.keyframes.is_empty() {
+        let kf = eval_sub_keyframes(&cue.keyframes, local_ms);
+        out.offset_x_px += kf.offset_x * canvas_w * 0.5;
+        out.offset_y_px += kf.offset_y * canvas_h * 0.5;
+        out.scale_x *= kf.scale.clamp(0.1, 3.0);
+        out.scale_y *= kf.scale.clamp(0.1, 3.0);
+        out.rotation_deg += kf.rotation_deg;
+        out.alpha = (out.alpha * kf.opacity.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    }
+
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_transition_eval(
+    kind: SubtitleTransitionKind,
+    t: f32,
+    raw_t: f32,
+    is_entrance: bool,
+    canvas_w: f32,
+    canvas_h: f32,
+    local_ms: u64,
+    out: &mut SubtitleAnimEval,
+) {
+    let inv = 1.0 - t;
+    let dir = if is_entrance { 1.0 } else { -1.0 };
+    match kind {
+        SubtitleTransitionKind::None => {}
+        SubtitleTransitionKind::Fade => {
+            out.alpha *= t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::SlideUp => {
+            out.offset_y_px += inv * canvas_h * 0.14 * dir;
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::SlideDown => {
+            out.offset_y_px -= inv * canvas_h * 0.14 * dir;
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::SlideLeft => {
+            out.offset_x_px += inv * canvas_w * 0.22 * dir;
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::SlideRight => {
+            out.offset_x_px -= inv * canvas_w * 0.22 * dir;
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::Pop => {
+            let s = EasingCurve::Overshoot.evaluate(raw_t);
+            let sc = (0.35 + 0.65 * s).clamp(0.2, 1.35);
+            out.scale_x *= sc;
+            out.scale_y *= sc;
+            out.alpha *= (raw_t * 2.0).clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::ZoomIn => {
+            let sc = (0.5 + 0.5 * t).clamp(0.2, 1.5);
+            out.scale_x *= sc;
+            out.scale_y *= sc;
+            out.alpha *= t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::ZoomOut => {
+            let sc = (1.55 - 0.55 * t).clamp(0.5, 2.0);
+            out.scale_x *= sc;
+            out.scale_y *= sc;
+            out.alpha *= t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::Bounce => {
+            let b = EasingCurve::Bounce.evaluate(raw_t);
+            out.offset_y_px += (1.0 - b) * canvas_h * 0.18 * dir;
+            out.scale_x *= 0.85 + 0.15 * b;
+            out.scale_y *= 0.85 + 0.15 * b;
+            out.alpha *= (raw_t * 2.2).clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::Flip3D => {
+            out.scale_y *= t.clamp(0.05, 1.0);
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::RotateSpin => {
+            out.rotation_deg += inv * 90.0 * dir;
+            let sc = (0.55 + 0.45 * t).clamp(0.3, 1.2);
+            out.scale_x *= sc;
+            out.scale_y *= sc;
+            out.alpha *= raw_t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::Typewriter => {
+            out.reveal_fraction = raw_t.clamp(0.05, 1.0);
+        }
+        SubtitleTransitionKind::GlitchRgb => {
+            out.glitch_shift_px = inv * 6.5;
+            out.offset_x_px += (((local_ms / 35) % 5) as f32 - 2.0) * 2.5 * inv;
+            out.alpha *= (0.35 + 0.65 * raw_t).clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::WaveRise => {
+            let wave = (raw_t * std::f32::consts::PI * 2.5).sin() * 8.0 * inv;
+            out.offset_y_px += inv * canvas_h * 0.10 * dir + wave;
+            out.alpha *= t.clamp(0.0, 1.0);
+        }
+        SubtitleTransitionKind::BlurFocus => {
+            out.blur_radius = inv * 10.0;
+            let sc = 1.18 - 0.18 * t;
+            out.scale_x *= sc;
+            out.scale_y *= sc;
+            out.alpha *= t.clamp(0.0, 1.0);
+        }
+    }
+}
+
+fn eval_sub_keyframes(kfs: &[SubtitleKeyframe], local_ms: u64) -> SubtitleKeyframe {
+    let mut sorted = kfs.to_vec();
+    sorted.sort_by_key(|k| k.time_offset_ms);
+    if sorted.len() == 1 || local_ms <= sorted[0].time_offset_ms {
+        return sorted[0].clone();
+    }
+    if let Some(last) = sorted.last() {
+        if local_ms >= last.time_offset_ms {
+            return last.clone();
+        }
+    }
+    for pair in sorted.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        if local_ms >= a.time_offset_ms && local_ms <= b.time_offset_ms {
+            let span = b.time_offset_ms.saturating_sub(a.time_offset_ms).max(1) as f32;
+            let t = ((local_ms - a.time_offset_ms) as f32 / span).clamp(0.0, 1.0);
+            let e = EasingCurve::EaseInOut.evaluate(t);
+            return SubtitleKeyframe {
+                id: a.id.clone(),
+                time_offset_ms: local_ms,
+                offset_x: a.offset_x + (b.offset_x - a.offset_x) * e,
+                offset_y: a.offset_y + (b.offset_y - a.offset_y) * e,
+                scale: a.scale + (b.scale - a.scale) * e,
+                rotation_deg: a.rotation_deg + (b.rotation_deg - a.rotation_deg) * e,
+                opacity: a.opacity + (b.opacity - a.opacity) * e,
+            };
+        }
+    }
+    sorted[0].clone()
+}
 
 /// Parses standard SubRip (`.srt`) or WebVTT (`.vtt`) subtitle files into editable timeline cues.
 pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
@@ -54,6 +283,7 @@ pub fn parse_subtitles(raw: &str) -> Vec<SubtitleCue> {
                     outline_enabled: true,
                     plate_opacity: 0.72,
                     word_pop: false,
+                    ..Default::default()
                 });
             }
         } else {
@@ -205,6 +435,7 @@ fn try_parse_json_cues(text: &str) -> Option<Vec<SubtitleCue>> {
             outline_enabled: true,
             plate_opacity: 0.72,
             word_pop: false,
+            ..Default::default()
         });
     }
     cues.sort_by_key(|c| c.start_ms);
@@ -289,6 +520,7 @@ fn parse_bracketed_timestamp_lines(raw: &str) -> Vec<SubtitleCue> {
                     outline_enabled: true,
                     plate_opacity: 0.72,
                     word_pop: false,
+                    ..Default::default()
                 });
             }
         }
@@ -411,5 +643,25 @@ mod tests {
         assert_eq!(bcues.len(), 2);
         assert_eq!(bcues[0].start_ms, 1000);
         assert_eq!(bcues[1].start_ms, 5500);
+    }
+
+    #[test]
+    fn subtitle_animation_evaluates_all_16_presets_and_keyframes() {
+        for kind in SubtitleTransitionKind::ALL {
+            let cue = SubtitleCue {
+                start_ms: 1_000,
+                end_ms: 4_000,
+                text: "Animated Caption".to_string(),
+                entrance_anim: kind,
+                exit_anim: kind,
+                entrance_ms: 400,
+                exit_ms: 400,
+                ..Default::default()
+            };
+            let start = evaluate_subtitle_anim(&cue, 1_000, 1280.0, 720.0);
+            let mid = evaluate_subtitle_anim(&cue, 2_500, 1280.0, 720.0);
+            assert!(start.alpha.is_finite());
+            assert!((mid.alpha - 1.0).abs() < 0.01);
+        }
     }
 }

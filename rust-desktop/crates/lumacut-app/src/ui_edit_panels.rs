@@ -8,8 +8,10 @@ use crate::editor_state::{
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
     evaluate_clip_transform, format_hex_rgb, format_timecode, new_id, parse_hex_rgb, AspectRatio,
-    CompositeMode, EasingCurve, KeyframeProperty, MediaAsset, MediaKind, OutroBgStyle, OutroMotion,
-    OutroPlatform, SubtitleCue, TextAppearEffect, VideoClip, WatermarkPosition,
+    CompositeMode, EasingCurve, KeyframeProperty, LogoFrameShape, MediaAsset, MediaKind,
+    OutroBgStyle, OutroExitMotion, OutroFontStyle, OutroIconKind, OutroMotion, OutroPlatform,
+    SubtitleCue, SubtitleKeyframe, SubtitleTransitionKind, TextAppearEffect, VideoClip,
+    WatermarkPosition,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
@@ -18,7 +20,7 @@ use crate::theme::{
     TRACK_AUDIO_EMERALD, TRACK_AUDIO_FILL, TRACK_OVERLAY_CYAN, TRACK_SUBTITLE_TEAL,
     TRACK_TITLE_AMBER, TRACK_VFX_VIOLET, TRACK_VIDEO_BLUE, TRACK_VIDEO_FILL,
 };
-use crate::ui_outro_builder::render_outro_builder_panel;
+use crate::ui_outro_builder::{render_logo_studio_panel, render_outro_builder_panel};
 use crate::ui_panels::{pill_badge, render_center_preview_card, tab_chip};
 use crate::ui_timeline::render_bottom_timeline_card;
 use eframe::egui::{
@@ -709,13 +711,17 @@ fn render_edit_right_dock(
 
         match state.right_dock_mode {
             RightDockMode::Inspector => render_edit_inspector_body(ui, state, ffmpeg),
-            RightDockMode::Library => render_right_dock_library(ui, state),
+            RightDockMode::Library => render_right_dock_library(ui, state, ffmpeg),
         }
     });
 }
 
-/// Separate Right-Side Studio Library: Transitions (50) | Effects (60) | Titles | Outros (YT/IG).
-fn render_right_dock_library(ui: &mut egui::Ui, state: &mut LumaCutState) {
+/// Separate Right-Side Studio Library: Transitions (50) | Effects (60) | Titles | Outros (YT/IG) | Logo.
+fn render_right_dock_library(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
     ui.horizontal_wrapped(|ui| {
         if tab_chip(
             ui,
@@ -732,6 +738,9 @@ fn render_right_dock_library(ui: &mut egui::Ui, state: &mut LumaCutState) {
         }
         if tab_chip(ui, "Outros (YT/IG)", state.library_tab == LibraryTab::Outros) {
             state.library_tab = LibraryTab::Outros;
+        }
+        if tab_chip(ui, "Logo", state.library_tab == LibraryTab::Logo) {
+            state.library_tab = LibraryTab::Logo;
         }
     });
     ui.add_space(6.0);
@@ -982,7 +991,10 @@ fn render_right_dock_library(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 });
         }
         LibraryTab::Outros => {
-            render_outro_builder_panel(ui, state);
+            render_outro_builder_panel(ui, state, ffmpeg);
+        }
+        LibraryTab::Logo => {
+            render_logo_studio_panel(ui, state, ffmpeg);
         }
     }
 }
@@ -1605,6 +1617,27 @@ fn render_inspector_video_tab(
                             ui.label("CTA:");
                             ui.text_edit_singleline(&mut cfg.cta_text);
                         });
+                        egui::ComboBox::from_label("Exit Trans")
+                            .selected_text(cfg.exit_motion.label())
+                            .show_ui(ui, |ui| {
+                                for ex in OutroExitMotion::ALL {
+                                    ui.selectable_value(&mut cfg.exit_motion, ex, ex.label());
+                                }
+                            });
+                        egui::ComboBox::from_label("Font Style")
+                            .selected_text(cfg.font_style.label())
+                            .show_ui(ui, |ui| {
+                                for f in OutroFontStyle::ALL {
+                                    ui.selectable_value(&mut cfg.font_style, f, f.label());
+                                }
+                            });
+                        egui::ComboBox::from_label("Custom Icon")
+                            .selected_text(cfg.icon_kind.label())
+                            .show_ui(ui, |ui| {
+                                for ic in OutroIconKind::ALL {
+                                    ui.selectable_value(&mut cfg.icon_kind, ic, ic.label());
+                                }
+                            });
                         egui::ComboBox::from_label("Card Style")
                             .selected_text(cfg.bg_style.label())
                             .show_ui(ui, |ui| {
@@ -1612,11 +1645,36 @@ fn render_inspector_video_tab(
                                     ui.selectable_value(&mut cfg.bg_style, bg, bg.label());
                                 }
                             });
+                        egui::ComboBox::from_label("Logo Shape")
+                            .selected_text(cfg.logo_shape.label())
+                            .show_ui(ui, |ui| {
+                                for sh in LogoFrameShape::ALL {
+                                    ui.selectable_value(&mut cfg.logo_shape, sh, sh.label());
+                                }
+                            });
                         ui.horizontal(|ui| {
                             ui.label("Accent:");
                             ui.text_edit_singleline(&mut cfg.accent_hex);
                         });
+                        ui.horizontal(|ui| {
+                            ui.label("Text Col:");
+                            ui.text_edit_singleline(&mut cfg.text_color_hex);
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.small_button("Upload Channel Logo").clicked() {
+                                if let Some(file) = rfd::FileDialog::new()
+                                    .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
+                                    .pick_file()
+                                {
+                                    cfg.logo_path = Some(file.to_string_lossy().to_string());
+                                }
+                            }
+                            if cfg.logo_path.is_some() && ui.small_button("Clear Logo").clicked() {
+                                cfg.logo_path = None;
+                            }
+                        });
                         ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut cfg.uppercase, "UPPER");
                             ui.checkbox(&mut cfg.glow_halo, "Glow");
                             ui.checkbox(&mut cfg.accent_bar, "Accent Bar");
                             ui.checkbox(&mut cfg.sparkle_fx, "Sparkles");
@@ -1624,6 +1682,18 @@ fn render_inspector_video_tab(
                         });
                     }
                 });
+            }
+            // Prefetch any newly uploaded outro logo on this clip
+            let maybe_logo = state
+                .project
+                .active_seq()
+                .text_overlays
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.outro.as_ref())
+                .and_then(|c| c.logo_path.clone());
+            if let Some(lp) = maybe_logo {
+                let _ = state.thumbnails.get_or_request(ui.ctx(), ffmpeg, &lp);
             }
         }
         Selection::Audio(_) => {
@@ -2302,6 +2372,7 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 outline_enabled: true,
                 plate_opacity: 0.72,
                 word_pop: false,
+                ..Default::default()
             });
             state.status_banner = format!("Added subtitle cue on Sub{}", trk + 1);
         }
@@ -2397,6 +2468,14 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     ui.add_space(6.0);
     let mut delete_id: Option<String> = None;
     let mut apply_size_all_px: Option<f32> = None;
+    let mut apply_anim_all: Option<(
+        SubtitleTransitionKind,
+        SubtitleTransitionKind,
+        u64,
+        u64,
+        EasingCurve,
+    )> = None;
+    let current_ph_ms = state.playhead_ms;
     let active_sub_trk = state.active_subtitle_track;
     for cue in &mut state.project.active_seq_mut().subtitle_cues {
         if cue.track_index != active_sub_trk {
@@ -2468,6 +2547,121 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
             if cue.background_plate {
                 ui.add(egui::Slider::new(&mut cue.plate_opacity, 0.1..=1.0).text("Plate Opacity"));
             }
+
+            // Keyframe Animation & 16-Preset Entrance/Exit Transitions
+            egui::CollapsingHeader::new(
+                RichText::new(format!(
+                    "✦ Animation ({} / {} • {} KF)",
+                    cue.entrance_anim.label(),
+                    cue.exit_anim.label(),
+                    cue.keyframes.len()
+                ))
+                .color(TRACK_TITLE_AMBER)
+                .size(10.5),
+            )
+            .id_salt(format!("sub_anim_hdr_{}", cue.id))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt(format!("sub_in_{}", cue.id))
+                        .selected_text(format!("In: {}", cue.entrance_anim.label()))
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for kind in SubtitleTransitionKind::ALL {
+                                ui.selectable_value(&mut cue.entrance_anim, kind, kind.label());
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(format!("sub_out_{}", cue.id))
+                        .selected_text(format!("Out: {}", cue.exit_anim.label()))
+                        .width(120.0)
+                        .show_ui(ui, |ui| {
+                            for kind in SubtitleTransitionKind::ALL {
+                                ui.selectable_value(&mut cue.exit_anim, kind, kind.label());
+                            }
+                        });
+                });
+                let mut in_ms = cue.entrance_ms as f32;
+                if ui
+                    .add(egui::Slider::new(&mut in_ms, 100.0..=1500.0).text("In ms"))
+                    .changed()
+                {
+                    cue.entrance_ms = in_ms.round() as u64;
+                }
+                let mut out_ms = cue.exit_ms as f32;
+                if ui
+                    .add(egui::Slider::new(&mut out_ms, 100.0..=1500.0).text("Out ms"))
+                    .changed()
+                {
+                    cue.exit_ms = out_ms.round() as u64;
+                }
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt(format!("sub_ease_{}", cue.id))
+                        .selected_text(format!("Ease: {}", cue.anim_easing.label()))
+                        .width(130.0)
+                        .show_ui(ui, |ui| {
+                            for curve in EasingCurve::ALL {
+                                ui.selectable_value(&mut cue.anim_easing, curve, curve.label());
+                            }
+                        });
+                    if ui
+                        .small_button(RichText::new("Apply Anim All").color(ELECTRIC_LIME))
+                        .on_hover_text("Apply In/Out transitions, speed, and easing to all captions")
+                        .clicked()
+                    {
+                        apply_anim_all = Some((
+                            cue.entrance_anim,
+                            cue.exit_anim,
+                            cue.entrance_ms,
+                            cue.exit_ms,
+                            cue.anim_easing,
+                        ));
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button(RichText::new("+ Keyframe at Playhead").color(TRACK_OVERLAY_CYAN))
+                        .clicked()
+                    {
+                        let local = current_ph_ms
+                            .saturating_sub(cue.start_ms)
+                            .min(cue.end_ms.saturating_sub(cue.start_ms));
+                        cue.keyframes.push(SubtitleKeyframe {
+                            id: new_id(),
+                            time_offset_ms: local,
+                            offset_x: 0.0,
+                            offset_y: 0.0,
+                            scale: 1.0,
+                            rotation_deg: 0.0,
+                            opacity: 1.0,
+                        });
+                        cue.keyframes.sort_by_key(|k| k.time_offset_ms);
+                    }
+                    if !cue.keyframes.is_empty() && ui.small_button("Clear KF").clicked() {
+                        cue.keyframes.clear();
+                    }
+                });
+                let mut rm_kf_idx: Option<usize> = None;
+                for (kidx, kf) in cue.keyframes.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("◆ {:.2}s", kf.time_offset_ms as f32 / 1000.0))
+                                .monospace()
+                                .color(ELECTRIC_LIME)
+                                .size(9.5),
+                        );
+                        ui.add(egui::DragValue::new(&mut kf.offset_x).speed(0.01).range(-0.8..=0.8).prefix("X "));
+                        ui.add(egui::DragValue::new(&mut kf.offset_y).speed(0.01).range(-0.8..=0.8).prefix("Y "));
+                        ui.add(egui::DragValue::new(&mut kf.scale).speed(0.02).range(0.2..=2.5).prefix("S "));
+                        ui.add(egui::DragValue::new(&mut kf.opacity).speed(0.02).range(0.0..=1.0).prefix("α "));
+                        if ui.small_button("✕").clicked() {
+                            rm_kf_idx = Some(kidx);
+                        }
+                    });
+                }
+                if let Some(rm) = rm_kf_idx {
+                    cue.keyframes.remove(rm);
+                }
+            });
         });
         ui.add_space(3.0);
     }
@@ -2480,6 +2674,9 @@ fn render_inspector_subtitles_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     }
     if let Some(sz) = apply_size_all_px {
         state.apply_subtitle_size_to_all(sz, false);
+    }
+    if let Some((e_in, e_out, in_ms, out_ms, ease)) = apply_anim_all {
+        state.apply_subtitle_animation_to_all(e_in, e_out, in_ms, out_ms, ease, false);
     }
 }
 

@@ -11,9 +11,10 @@ use crate::models::{
     CustomOutroConfig, EasingCurve, EditTool, EncoderMode, ExportPreset, GalleryStill,
     KeyframeProperty, MediaAsset, MediaKind, OutroMotion, PerformanceMode, ProjectDocument,
     RecentProjectEntry, RenderJob, RenderJobStatus, RenderRangeMode, SubtitleCue,
-    TextAppearEffect, TextOverlay, TimelineSequence, TransformKeyframe, VfxNodeGraph, VfxNodeKind,
-    VideoClip, VideoCodec, WorkspaceSettings, CLAUDE_MODEL_PRESETS, DEEPSEEK_MODEL_PRESETS,
-    GEMINI_MODEL_PRESETS, OPENAI_CHAT_MODEL_PRESETS, OPENAI_STT_MODEL_PRESETS,
+    SubtitleTransitionKind, TextAppearEffect, TextOverlay, TimelineSequence, TransformKeyframe,
+    VfxNodeGraph, VfxNodeKind, VideoClip, VideoCodec, WorkspaceSettings, CLAUDE_MODEL_PRESETS,
+    DEEPSEEK_MODEL_PRESETS, GEMINI_MODEL_PRESETS, OPENAI_CHAT_MODEL_PRESETS,
+    OPENAI_STT_MODEL_PRESETS,
 };
 use crate::offline_models::{find_model_spec, resolve_models_dir, OfflineModelManager};
 use crate::thumbnails::ThumbnailCache;
@@ -30,6 +31,7 @@ pub enum LibraryTab {
     Transitions,
     Effects,
     Outros,
+    Logo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +90,8 @@ pub enum InspectorTab {
 pub enum ColorToolTab {
     PrimaryWheels,
     LogHdr,
+    HslSecondary,
+    SplitToningOptics,
     Curves,
     QualifierHsl,
     PowerWindows,
@@ -174,6 +178,7 @@ pub struct LumaCutState {
 
     // Color Workspace state
     pub selected_color_node_idx: usize,
+    pub selected_hsl_band_idx: usize,
     pub color_tool_tab: ColorToolTab,
     pub active_scope: ScopeKind,
     pub new_still_name: String,
@@ -318,6 +323,7 @@ impl LumaCutState {
             thumbnails: ThumbnailCache::new(),
             offline_models,
             selected_color_node_idx: 0,
+            selected_hsl_band_idx: 0,
             color_tool_tab: ColorToolTab::PrimaryWheels,
             active_scope: ScopeKind::RgbParade,
             new_still_name: "Look 01".to_string(),
@@ -850,6 +856,7 @@ impl LumaCutState {
                                 outline_enabled: true,
                                 plate_opacity: 0.72,
                                 word_pop: false,
+                                ..Default::default()
                             });
                         }
                     }
@@ -1246,6 +1253,46 @@ impl LumaCutState {
         let msg = format!(
             "Applied {:.0}px to {count} captions on {scope} (Ctrl+Z to undo)",
             clamped
+        );
+        self.ai_sub_status = msg.clone();
+        self.status_banner = msg;
+    }
+
+    /// Applies entrance/exit transition presets, timing, and easing across captions with atomic Undo.
+    pub fn apply_subtitle_animation_to_all(
+        &mut self,
+        entrance: SubtitleTransitionKind,
+        exit: SubtitleTransitionKind,
+        entrance_ms: u64,
+        exit_ms: u64,
+        easing: EasingCurve,
+        active_track_only: bool,
+    ) {
+        let active_trk = self.active_subtitle_track;
+        let count = self
+            .project
+            .active_seq()
+            .subtitle_cues
+            .iter()
+            .filter(|c| !active_track_only || c.track_index == active_trk)
+            .count();
+        if count == 0 {
+            return;
+        }
+        self.push_undo_snapshot();
+        for cue in &mut self.project.active_seq_mut().subtitle_cues {
+            if !active_track_only || cue.track_index == active_trk {
+                cue.entrance_anim = entrance;
+                cue.exit_anim = exit;
+                cue.entrance_ms = entrance_ms.clamp(100, 1_500);
+                cue.exit_ms = exit_ms.clamp(100, 1_500);
+                cue.anim_easing = easing;
+            }
+        }
+        let msg = format!(
+            "Applied {} / {} animation to {count} captions (Ctrl+Z to undo)",
+            entrance.label(),
+            exit.label()
         );
         self.ai_sub_status = msg.clone();
         self.status_banner = msg;

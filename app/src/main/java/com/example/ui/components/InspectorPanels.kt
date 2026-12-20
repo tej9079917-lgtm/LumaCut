@@ -684,7 +684,7 @@ fun AudioMixerInspector(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "3-Band Equalizer (Low / Mid / High)",
+                    text = "7-Band Fairlight Parametric EQ",
                     style = MaterialTheme.typography.labelSmall,
                     color = CinemaAmber
                 )
@@ -696,36 +696,87 @@ fun AudioMixerInspector(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
                             .background(ActiveRail)
-                            .clickable { onChange(settings.copy(eqLowDb = 0f, eqMidDb = 0f, eqHighDb = 0f)) }
+                            .clickable {
+                                onChange(
+                                    settings.copy(
+                                        eqLowDb = 0f, eqMidDb = 0f, eqHighDb = 0f,
+                                        eq60HzDb = 0f, eq160HzDb = 0f, eq400HzDb = 0f,
+                                        eq1kHzDb = 0f, eq2k8HzDb = 0f, eq6kHzDb = 0f, eq14kHzDb = 0f
+                                    )
+                                )
+                            }
                             .padding(horizontal = 7.dp, vertical = 2.dp)
                             .testTag("audio_eq_reset_button")
                     )
                 }
             }
-            StudioSliderRow(
-                label = "EQ Low",
-                valueText = String.format("%+.0fdB", settings.eqLowDb),
-                value = settings.eqLowDb,
-                range = -12f..12f,
-                onValueChange = { onChange(settings.copy(eqLowDb = it.roundToInt().toFloat())) },
-                testTag = "slider_eq_low"
-            )
-            StudioSliderRow(
-                label = "EQ Mid",
-                valueText = String.format("%+.0fdB", settings.eqMidDb),
-                value = settings.eqMidDb,
-                range = -12f..12f,
-                onValueChange = { onChange(settings.copy(eqMidDb = it.roundToInt().toFloat())) },
-                testTag = "slider_eq_mid"
-            )
-            StudioSliderRow(
-                label = "EQ High",
-                valueText = String.format("%+.0fdB", settings.eqHighDb),
-                value = settings.eqHighDb,
-                range = -12f..12f,
-                onValueChange = { onChange(settings.copy(eqHighDb = it.roundToInt().toFloat())) },
-                testTag = "slider_eq_high"
-            )
+            // 7 Instant Fairlight EQ Presets
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val eqPresets = listOf(
+                    "Flat" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f),
+                    "Broadcast" to floatArrayOf(-3f, 2f, -2f, 1f, 4f, 3f, 2f),
+                    "Podcast Warm" to floatArrayOf(2f, 4f, 1f, 0f, 3f, 1f, 2f),
+                    "Cinema Bass" to floatArrayOf(7f, 4f, 0f, -1f, 1f, 2f, 3f),
+                    "Crisp Voice" to floatArrayOf(-5f, -2f, 0f, 2f, 5f, 4f, 2f),
+                    "Phone Lo-Fi" to floatArrayOf(-12f, -9f, 2f, 6f, 4f, -8f, -12f),
+                    "Music Duck" to floatArrayOf(1f, 0f, -3f, -5f, -4f, 0f, 1f)
+                )
+                eqPresets.forEach { (label, g) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(ActiveRail)
+                            .border(1.dp, BorderHairline, RoundedCornerShape(7.dp))
+                            .clickable {
+                                onChange(
+                                    settings.copy(
+                                        eq60HzDb = g[0], eq160HzDb = g[1], eq400HzDb = g[2],
+                                        eq1kHzDb = g[3], eq2k8HzDb = g[4], eq6kHzDb = g[5], eq14kHzDb = g[6],
+                                        eqLowDb = ((g[0] + g[1]) * 0.5f),
+                                        eqMidDb = g[3],
+                                        eqHighDb = ((g[5] + g[6]) * 0.5f)
+                                    )
+                                )
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("eq_preset_${label.lowercase().replace(' ', '_')}")
+                    ) {
+                        Text(label, style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+                    }
+                }
+            }
+            StudioSliderRow("60 Hz", String.format("%+.0fdB", settings.eq60HzDb), settings.eq60HzDb, -12f..12f, {
+                val v = it.roundToInt().toFloat()
+                onChange(settings.copy(eq60HzDb = v, eqLowDb = ((v + settings.eq160HzDb) * 0.5f)))
+            }, "slider_eq_60hz")
+            StudioSliderRow("160 Hz", String.format("%+.0fdB", settings.eq160HzDb), settings.eq160HzDb, -12f..12f, {
+                val v = it.roundToInt().toFloat()
+                onChange(settings.copy(eq160HzDb = v, eqLowDb = ((settings.eq60HzDb + v) * 0.5f)))
+            }, "slider_eq_160hz")
+            StudioSliderRow("400 Hz", String.format("%+.0fdB", settings.eq400HzDb), settings.eq400HzDb, -12f..12f, {
+                onChange(settings.copy(eq400HzDb = it.roundToInt().toFloat()))
+            }, "slider_eq_400hz")
+            StudioSliderRow("1 kHz", String.format("%+.0fdB", settings.eq1kHzDb), settings.eq1kHzDb, -12f..12f, {
+                val v = it.roundToInt().toFloat()
+                onChange(settings.copy(eq1kHzDb = v, eqMidDb = v))
+            }, "slider_eq_mid")
+            StudioSliderRow("2.8 kHz", String.format("%+.0fdB", settings.eq2k8HzDb), settings.eq2k8HzDb, -12f..12f, {
+                onChange(settings.copy(eq2k8HzDb = it.roundToInt().toFloat()))
+            }, "slider_eq_2k8hz")
+            StudioSliderRow("6 kHz", String.format("%+.0fdB", settings.eq6kHzDb), settings.eq6kHzDb, -12f..12f, {
+                val v = it.roundToInt().toFloat()
+                onChange(settings.copy(eq6kHzDb = v, eqHighDb = ((v + settings.eq14kHzDb) * 0.5f)))
+            }, "slider_eq_high")
+            StudioSliderRow("14 kHz", String.format("%+.0fdB", settings.eq14kHzDb), settings.eq14kHzDb, -12f..12f, {
+                val v = it.roundToInt().toFloat()
+                onChange(settings.copy(eq14kHzDb = v, eqHighDb = ((settings.eq6kHzDb + v) * 0.5f)))
+            }, "slider_eq_14khz")
 
             Spacer(modifier = Modifier.height(6.dp))
 
@@ -1013,10 +1064,86 @@ fun AudioMixerInspector(
                 onValueChange = { onChange(settings.copy(stereoWidth = it)) },
                 testTag = "slider_audio_stereo_width"
             )
+            StudioSliderRow(
+                label = "Stereo Pan",
+                valueText = when {
+                    settings.stereoPan < -0.05f -> "L${(-settings.stereoPan * 100).roundToInt()}"
+                    settings.stereoPan > 0.05f -> "R${(settings.stereoPan * 100).roundToInt()}"
+                    else -> "Center"
+                },
+                value = settings.stereoPan,
+                range = -1f..1f,
+                onValueChange = { onChange(settings.copy(stereoPan = it)) },
+                testTag = "slider_audio_pan"
+            )
+            StudioSliderRow(
+                label = "HPF Cut",
+                valueText = if (settings.highPassHz <= 24f) "Off" else "${settings.highPassHz.roundToInt()}Hz",
+                value = settings.highPassHz,
+                range = 20f..250f,
+                onValueChange = { onChange(settings.copy(highPassHz = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_hpf"
+            )
+            StudioSliderRow(
+                label = "LPF Silk",
+                valueText = if (settings.lowPassHz >= 19_500f) "Off" else "${(settings.lowPassHz / 1000f).roundToInt()}kHz",
+                value = settings.lowPassHz,
+                range = 2000f..20000f,
+                onValueChange = { onChange(settings.copy(lowPassHz = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_lpf"
+            )
+            StudioSliderRow(
+                label = "De-Esser",
+                valueText = if (settings.deEsserAmount <= 0.02f) "Off" else "${(settings.deEsserAmount * 100).roundToInt()}%",
+                value = settings.deEsserAmount,
+                range = 0f..1f,
+                onValueChange = { onChange(settings.copy(deEsserAmount = it)) },
+                testTag = "slider_audio_deesser"
+            )
+            StudioSliderRow(
+                label = "Comp Atk",
+                valueText = "${settings.compAttackMs.roundToInt()}ms",
+                value = settings.compAttackMs,
+                range = 1f..100f,
+                onValueChange = { onChange(settings.copy(compAttackMs = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_comp_attack"
+            )
+            StudioSliderRow(
+                label = "Comp Rel",
+                valueText = "${settings.compReleaseMs.roundToInt()}ms",
+                value = settings.compReleaseMs,
+                range = 30f..600f,
+                onValueChange = { onChange(settings.copy(compReleaseMs = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_comp_release"
+            )
+            StudioSliderRow(
+                label = "Makeup",
+                valueText = "+${settings.compMakeupDb.roundToInt()}dB",
+                value = settings.compMakeupDb,
+                range = 0f..12f,
+                onValueChange = { onChange(settings.copy(compMakeupDb = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_comp_makeup"
+            )
+            StudioSliderRow(
+                label = "Echo Delay",
+                valueText = if (settings.echoDelayMs < 15f) "Off" else "${settings.echoDelayMs.roundToInt()}ms",
+                value = settings.echoDelayMs,
+                range = 0f..600f,
+                onValueChange = { onChange(settings.copy(echoDelayMs = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_echo_delay"
+            )
+            StudioSliderRow(
+                label = "Duck Depth",
+                valueText = "${settings.autoDuckDepthDb.roundToInt()}dB",
+                value = settings.autoDuckDepthDb,
+                range = -24f..-3f,
+                onValueChange = { onChange(settings.copy(autoDuckDepthDb = it.roundToInt().toFloat())) },
+                testTag = "slider_audio_duck_depth"
+            )
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // Loudness Normalization (-14 LUFS) + Vocal/Music Stem Separation + Volume Keyframe Curve
+            // Brickwall Limiter + Loudness Targets (-14 / -16 / -23 / -9 LUFS) + Vocal/Music Stem Separation + Volume Keyframe Curve
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1027,15 +1154,32 @@ fun AudioMixerInspector(
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // -14 LUFS Broadcast/YouTube Normalization
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Normalize Loudness (-14 LUFS)", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
-                        Text("YouTube, Instagram & Reels broadcast target", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Text("Brickwall Limiter (${String.format("%.1f", settings.limiterCeilingDb)} dB)", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
+                        Text("Prevents clipping peaks during mastering", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    }
+                    Switch(
+                        checked = settings.limiterEnabled,
+                        onCheckedChange = { onChange(settings.copy(limiterEnabled = it)) },
+                        colors = SwitchDefaults.colors(checkedThumbColor = OnAmber, checkedTrackColor = CinemaAmber),
+                        modifier = Modifier.testTag("audio_limiter_switch")
+                    )
+                }
+
+                // Multi-Platform LUFS Broadcast Normalization
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Normalize Loudness (${settings.targetLufs.roundToInt()} LUFS)", style = MaterialTheme.typography.labelMedium, color = ChalkWhite)
+                        Text("Select platform loudness standard below", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
                     }
                     Switch(
                         checked = settings.normalizeLoudnessLufs,
@@ -1043,6 +1187,23 @@ fun AudioMixerInspector(
                         colors = SwitchDefaults.colors(checkedThumbColor = OnAmber, checkedTrackColor = CinemaAmber),
                         modifier = Modifier.testTag("audio_lufs_normalize_switch")
                     )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(-14f to "-14 YT", -16f to "-16 Pod", -23f to "-23 TV", -9f to "-9 Club").forEach { (lufs, label) ->
+                        val picked = kotlin.math.abs(settings.targetLufs - lufs) < 0.5f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (picked) AmberContainer else ActiveRail)
+                                .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(7.dp))
+                                .clickable { onChange(settings.copy(targetLufs = lufs, normalizeLoudnessLufs = true)) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                        }
+                    }
                 }
 
                 // Vocal / Instrumental Stem Separation

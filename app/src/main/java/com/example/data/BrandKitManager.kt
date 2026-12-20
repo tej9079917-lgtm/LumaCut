@@ -18,6 +18,75 @@ enum class WatermarkCorner(val label: String, val offsetX: Float, val offsetY: F
     CENTER("Center", 0f, 0f)
 }
 
+enum class OutroMotionPreset(val label: String) {
+    SLIDE_UP_GLIDE("Slide Up"),
+    ELASTIC_POP("Elastic Pop"),
+    CINEMA_ZOOM("Cinema Zoom"),
+    BLUR_REVEAL("Blur Reveal"),
+    SPLIT_CURTAIN("Split Curtain"),
+    SPIN_DROP("Spin Drop"),
+    SWING_3D("3D Swing"),
+    GLITCH_ENTER("Glitch In"),
+    NEON_PULSE("Neon Pulse"),
+    WAVE_FLOAT("Wave Float"),
+    WHIP_PAN("Whip Pan"),
+    FADE_DISSOLVE("Soft Fade")
+}
+
+enum class OutroExitTransition(val label: String) {
+    FADE_OUT("Fade Out"),
+    SLIDE_DOWN("Slide Down"),
+    ZOOM_OUT("Zoom Out"),
+    WIPE_OUT("Wipe Out"),
+    BLUR_OUT("Blur Out")
+}
+
+enum class OutroTextEffect(val label: String) {
+    CLEAN("Clean"),
+    NEON_GLOW("Neon Glow"),
+    OUTLINE_BOLD("Bold Outline"),
+    CINEMA_SHADOW("Cinema Shadow"),
+    TYPEWRITER("Typewriter"),
+    GLITCH_DECODE("Glitch Decode"),
+    GRADIENT_POP("Gradient Pop"),
+    KINETIC_PULSE("Kinetic Pulse"),
+    SPLIT_REVEAL("Split Reveal"),
+    BOUNCE_CASCADE("Bounce Cascade")
+}
+
+enum class OutroBgStyle(val label: String) {
+    SOLID_DARK("Obsidian Dark"),
+    NEON_GRADIENT("Neon Gradient"),
+    GLASS_CARD("Glass Card"),
+    CYBER_GRID("Cyber Grid"),
+    SUNSET_AURORA("Sunset Aurora"),
+    CINEMA_BARS("Cinema Bars"),
+    FROSTED_PILL("Frosted Pill"),
+    VIGNETTE_GLOW("Vignette Glow")
+}
+
+enum class OutroIconKind(val label: String, val symbol: String) {
+    NONE("None", ""),
+    PLAY("Play", "▶"),
+    BELL("Bell", "🔔"),
+    HEART("Heart", "♥"),
+    STAR("Star", "★"),
+    CAMERA("Camera", "🎬"),
+    CROWN("Crown", "👑"),
+    BOLT("Bolt", "⚡"),
+    MUSIC("Music", "♪"),
+    FIRE("Fire", "🔥"),
+    SPARKLE("Sparkle", "✦"),
+    VERIFIED("Verified", "✓")
+}
+
+enum class LogoFrameShape(val label: String, val cornerDp: Float) {
+    ORIGINAL("Original", 0f),
+    ROUNDED("Rounded", 16f),
+    CIRCLE("Circle", 999f),
+    BADGE("Badge Pill", 28f)
+}
+
 data class BrandKitConfig(
     val channelName: String = "My Studio",
     val editorName: String = "Edited by Creator",
@@ -37,7 +106,23 @@ data class BrandKitConfig(
     val introHeadline: String = "WELCOME BACK",
     val outroHeadline: String = "SUBSCRIBE & WATCH NEXT",
     val outroTemplate: SharedOutroTemplate = SharedOutroTemplate.YOUTUBE_SUBSCRIBE,
-    val outroDurationMs: Long = 4_000L
+    val outroDurationMs: Long = 4_000L,
+    // Upgraded Outro & Standalone Logo Studio fields
+    val outroMotion: OutroMotionPreset = OutroMotionPreset.SLIDE_UP_GLIDE,
+    val outroExitTransition: OutroExitTransition = OutroExitTransition.FADE_OUT,
+    val outroTextEffect: OutroTextEffect = OutroTextEffect.NEON_GLOW,
+    val outroBgStyle: OutroBgStyle = OutroBgStyle.GLASS_CARD,
+    val outroIcon: OutroIconKind = OutroIconKind.BELL,
+    val outroBold: Boolean = true,
+    val outroItalic: Boolean = false,
+    val outroUppercase: Boolean = false,
+    val outroTextColorArgb: Long = 0xFFFFFFFF,
+    val outroBgColorArgb: Long = 0xDD0A0C10,
+    val logoShape: LogoFrameShape = LogoFrameShape.ROUNDED,
+    val logoGlowEnabled: Boolean = true,
+    val logoBorderEnabled: Boolean = true,
+    val logoOverlayScale: Float = 0.24f,     // 0.05..0.55 standalone logo size
+    val logoFadeMs: Long = 400L              // 0..1500ms logo fade in/out
 ) {
     val formattedWatermarkBadge: String
         get() {
@@ -54,8 +139,7 @@ data class BrandKitConfig(
 }
 
 /**
- * Local persistent Creator Brand Kit store enabling custom Instagram/YouTube/Channel/Page
- * watermark text, logo image placement, brand palette, and 5 Branded Outro templates.
+ * Local persistent Creator Brand Kit, Outro Studio & Standalone Logo store.
  */
 object BrandKitManager {
     private const val PREFS_NAME = "lumacut_brand_kit_prefs"
@@ -78,6 +162,21 @@ object BrandKitManager {
     private const val KEY_OUTRO = "outro_headline"
     private const val KEY_OUTRO_TEMPLATE = "outro_template"
     private const val KEY_OUTRO_DUR = "outro_duration_ms"
+    private const val KEY_OUTRO_MOTION = "outro_motion"
+    private const val KEY_OUTRO_EXIT = "outro_exit"
+    private const val KEY_OUTRO_TEXT_FX = "outro_text_fx"
+    private const val KEY_OUTRO_BG_STYLE = "outro_bg_style"
+    private const val KEY_OUTRO_ICON = "outro_icon"
+    private const val KEY_OUTRO_BOLD = "outro_bold"
+    private const val KEY_OUTRO_ITALIC = "outro_italic"
+    private const val KEY_OUTRO_CAPS = "outro_caps"
+    private const val KEY_OUTRO_TEXT_COLOR = "outro_text_color"
+    private const val KEY_OUTRO_BG_COLOR = "outro_bg_color"
+    private const val KEY_LOGO_SHAPE = "logo_shape"
+    private const val KEY_LOGO_GLOW = "logo_glow"
+    private const val KEY_LOGO_BORDER = "logo_border"
+    private const val KEY_LOGO_SCALE = "logo_overlay_scale"
+    private const val KEY_LOGO_FADE = "logo_fade_ms"
 
     private val _brandKit = MutableStateFlow(BrandKitConfig())
     val brandKit: StateFlow<BrandKitConfig> = _brandKit.asStateFlow()
@@ -105,12 +204,33 @@ object BrandKitManager {
             defaultFontId = prefs.getString(KEY_FONT, "bundled_bebas_neue") ?: "bundled_bebas_neue",
             watermarkCorner = WatermarkCorner.entries.firstOrNull { it.name == cornerName }
                 ?: WatermarkCorner.BOTTOM_RIGHT,
-            watermarkOpacity = prefs.getFloat(KEY_OPACITY, 0.78f).coerceIn(0.15f, 1f),
+            watermarkOpacity = prefs.getFloat(KEY_OPACITY, 0.78f).coerceIn(0.10f, 1f),
             introHeadline = prefs.getString(KEY_INTRO, "WELCOME BACK") ?: "WELCOME BACK",
             outroHeadline = prefs.getString(KEY_OUTRO, "SUBSCRIBE & WATCH NEXT") ?: "SUBSCRIBE & WATCH NEXT",
             outroTemplate = SharedOutroTemplate.entries.firstOrNull { it.name == tplName }
                 ?: SharedOutroTemplate.YOUTUBE_SUBSCRIBE,
-            outroDurationMs = prefs.getLong(KEY_OUTRO_DUR, 4_000L).coerceIn(2_000L, 10_000L)
+            outroDurationMs = prefs.getLong(KEY_OUTRO_DUR, 4_000L).coerceIn(2_000L, 10_000L),
+            outroMotion = OutroMotionPreset.entries.firstOrNull { it.name == prefs.getString(KEY_OUTRO_MOTION, null) }
+                ?: OutroMotionPreset.SLIDE_UP_GLIDE,
+            outroExitTransition = OutroExitTransition.entries.firstOrNull { it.name == prefs.getString(KEY_OUTRO_EXIT, null) }
+                ?: OutroExitTransition.FADE_OUT,
+            outroTextEffect = OutroTextEffect.entries.firstOrNull { it.name == prefs.getString(KEY_OUTRO_TEXT_FX, null) }
+                ?: OutroTextEffect.NEON_GLOW,
+            outroBgStyle = OutroBgStyle.entries.firstOrNull { it.name == prefs.getString(KEY_OUTRO_BG_STYLE, null) }
+                ?: OutroBgStyle.GLASS_CARD,
+            outroIcon = OutroIconKind.entries.firstOrNull { it.name == prefs.getString(KEY_OUTRO_ICON, null) }
+                ?: OutroIconKind.BELL,
+            outroBold = prefs.getBoolean(KEY_OUTRO_BOLD, true),
+            outroItalic = prefs.getBoolean(KEY_OUTRO_ITALIC, false),
+            outroUppercase = prefs.getBoolean(KEY_OUTRO_CAPS, false),
+            outroTextColorArgb = prefs.getLong(KEY_OUTRO_TEXT_COLOR, 0xFFFFFFFF),
+            outroBgColorArgb = prefs.getLong(KEY_OUTRO_BG_COLOR, 0xDD0A0C10),
+            logoShape = LogoFrameShape.entries.firstOrNull { it.name == prefs.getString(KEY_LOGO_SHAPE, null) }
+                ?: LogoFrameShape.ROUNDED,
+            logoGlowEnabled = prefs.getBoolean(KEY_LOGO_GLOW, true),
+            logoBorderEnabled = prefs.getBoolean(KEY_LOGO_BORDER, true),
+            logoOverlayScale = prefs.getFloat(KEY_LOGO_SCALE, 0.24f).coerceIn(0.05f, 0.55f),
+            logoFadeMs = prefs.getLong(KEY_LOGO_FADE, 400L).coerceIn(0L, 1500L)
         )
         _brandKit.value = loaded
         return loaded
@@ -119,9 +239,11 @@ object BrandKitManager {
     fun save(context: Context, config: BrandKitConfig) {
         val sanitized = config.copy(
             channelName = config.channelName.trim().ifBlank { "My Studio" },
-            watermarkOpacity = config.watermarkOpacity.coerceIn(0.15f, 1f),
+            watermarkOpacity = config.watermarkOpacity.coerceIn(0.10f, 1f),
             watermarkScale = config.watermarkScale.coerceIn(0.5f, 1.8f),
-            outroDurationMs = config.outroDurationMs.coerceIn(2_000L, 10_000L)
+            outroDurationMs = config.outroDurationMs.coerceIn(2_000L, 10_000L),
+            logoOverlayScale = config.logoOverlayScale.coerceIn(0.05f, 0.55f),
+            logoFadeMs = config.logoFadeMs.coerceIn(0L, 1500L)
         )
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString(KEY_CHANNEL, sanitized.channelName)
@@ -143,6 +265,21 @@ object BrandKitManager {
             .putString(KEY_OUTRO, sanitized.outroHeadline)
             .putString(KEY_OUTRO_TEMPLATE, sanitized.outroTemplate.name)
             .putLong(KEY_OUTRO_DUR, sanitized.outroDurationMs)
+            .putString(KEY_OUTRO_MOTION, sanitized.outroMotion.name)
+            .putString(KEY_OUTRO_EXIT, sanitized.outroExitTransition.name)
+            .putString(KEY_OUTRO_TEXT_FX, sanitized.outroTextEffect.name)
+            .putString(KEY_OUTRO_BG_STYLE, sanitized.outroBgStyle.name)
+            .putString(KEY_OUTRO_ICON, sanitized.outroIcon.name)
+            .putBoolean(KEY_OUTRO_BOLD, sanitized.outroBold)
+            .putBoolean(KEY_OUTRO_ITALIC, sanitized.outroItalic)
+            .putBoolean(KEY_OUTRO_CAPS, sanitized.outroUppercase)
+            .putLong(KEY_OUTRO_TEXT_COLOR, sanitized.outroTextColorArgb)
+            .putLong(KEY_OUTRO_BG_COLOR, sanitized.outroBgColorArgb)
+            .putString(KEY_LOGO_SHAPE, sanitized.logoShape.name)
+            .putBoolean(KEY_LOGO_GLOW, sanitized.logoGlowEnabled)
+            .putBoolean(KEY_LOGO_BORDER, sanitized.logoBorderEnabled)
+            .putFloat(KEY_LOGO_SCALE, sanitized.logoOverlayScale)
+            .putLong(KEY_LOGO_FADE, sanitized.logoFadeMs)
             .apply()
         _brandKit.value = sanitized
     }

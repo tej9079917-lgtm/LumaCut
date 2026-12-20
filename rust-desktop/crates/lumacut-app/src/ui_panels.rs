@@ -1,7 +1,7 @@
 use crate::ai_assistant::{
     resolve_effective_captions_engine, AiCaptionStylePreset, AI_CAPTION_LANGUAGES,
 };
-use crate::editor_state::{AiStudioTab, LumaCutState, RightDockMode, SettingsTab};
+use crate::editor_state::{AiStudioTab, LibraryTab, LumaCutState, RightDockMode, SettingsTab};
 use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
     evaluate_clip_transform, format_timecode, ActiveWorkspace, AiCaptionsEngine, AiProviderKind,
@@ -11,14 +11,16 @@ use crate::offline_models::{
     detect_whisper_cli_binary, find_model_spec, format_bytes_human, OfflineModelCategory,
     OfflineModelStatus, OFFLINE_MODEL_CATALOG,
 };
-use crate::subtitles::{format_srt, parse_subtitles};
+use crate::subtitles::{evaluate_subtitle_anim, format_srt, parse_subtitles};
 use crate::theme::{
     inset_panel_frame, parse_hex_color, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE,
     ELECTRIC_LIME, ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE,
     PRO_CRIMSON, SILVER_MUTED, SLATE_DIM, TRACK_AUDIO_EMERALD, TRACK_OVERLAY_CYAN,
     TRACK_SUBTITLE_TEAL, TRACK_TITLE_AMBER, TRACK_VFX_VIOLET,
 };
-use crate::ui_outro_builder::render_animated_overlay_on_canvas;
+use crate::ui_outro_builder::{
+    render_animated_overlay_on_canvas, render_standalone_logo_on_canvas,
+};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
 };
@@ -83,14 +85,33 @@ pub fn render_top_header(
                     if tab_chip(ui, "Media Pool", state.show_media_pool) {
                         state.show_media_pool = !state.show_media_pool;
                     }
-                    let lib_active =
-                        state.show_inspector && state.right_dock_mode == RightDockMode::Library;
+                    let lib_active = state.show_inspector
+                        && state.right_dock_mode == RightDockMode::Library
+                        && state.library_tab != LibraryTab::Logo;
                     if tab_chip(ui, "FX & Outros", lib_active) {
                         if lib_active {
                             state.right_dock_mode = RightDockMode::Inspector;
                         } else {
                             state.show_inspector = true;
                             state.right_dock_mode = RightDockMode::Library;
+                            if state.library_tab == LibraryTab::Logo {
+                                state.library_tab = LibraryTab::Outros;
+                            }
+                            if narrow_screen {
+                                state.show_ai_drawer = false;
+                            }
+                        }
+                    }
+                    let logo_active = state.show_inspector
+                        && state.right_dock_mode == RightDockMode::Library
+                        && state.library_tab == LibraryTab::Logo;
+                    if tab_chip(ui, "Logo", logo_active) {
+                        if logo_active {
+                            state.right_dock_mode = RightDockMode::Inspector;
+                        } else {
+                            state.show_inspector = true;
+                            state.right_dock_mode = RightDockMode::Library;
+                            state.library_tab = LibraryTab::Logo;
                             if narrow_screen {
                                 state.show_ai_drawer = false;
                             }
@@ -454,30 +475,57 @@ pub fn render_center_preview_card(
             );
         }
 
-        // Live Animated Title & Custom Channel Outro Overlays across T1..Tn
+        // Pre-resolve cached GPU logo textures for active Outro overlays & Standalone Logo
         let ph = state.playhead_ms;
+        let overlay_logo_paths: Vec<Option<String>> = state
+            .project
+            .active_seq()
+            .text_overlays
+            .iter()
+            .map(|ov| ov.outro.as_ref().and_then(|c| c.logo_path.clone()))
+            .collect();
+        let overlay_logo_texes: Vec<Option<egui::TextureId>> = overlay_logo_paths
+            .iter()
+            .map(|p| {
+                p.as_deref()
+                    .and_then(|path| state.thumbnails.get_cached_by_source(ui.ctx(), path))
+            })
+            .collect();
+        let standalone_logo_tex = state
+            .project
+            .logo_overlay
+            .logo_path
+            .clone()
+            .and_then(|path| state.thumbnails.get_cached_by_source(ui.ctx(), &path));
+
+        // Live Animated Title & Custom Channel Outro Overlays across T1..Tn
         let seq_snap = state.project.active_seq();
-        for ov in &seq_snap.text_overlays {
+        for (oi, ov) in seq_snap.text_overlays.iter().enumerate() {
             if seq_snap.hidden_title_tracks.contains(&ov.track_index) {
                 continue;
             }
             if ph >= ov.start_time_ms && ph <= ov.start_time_ms + ov.duration_ms {
-                render_animated_overlay_on_canvas(ui.painter(), canvas_rect, ov, ph);
+                let ltex = overlay_logo_texes.get(oi).copied().flatten();
+                render_animated_overlay_on_canvas(ui.painter(), canvas_rect, ov, ph, ltex);
             }
         }
 
-        // Live Multi-Layer Subtitles (Sub1..Subn) with position, plate opacity, outline & word-pop
+        // Live Multi-Layer Subtitles (Sub1..Subn) with 16-preset Keyframe Animations, position, plate opacity & outline
         for cue in &seq_snap.subtitle_cues {
             if seq_snap.hidden_subtitle_tracks.contains(&cue.track_index) {
                 continue;
             }
             if ph >= cue.start_ms && ph <= cue.end_ms {
+                let anim = evaluate_subtitle_anim(cue, ph, canvas_rect.width(), canvas_h);
+                if anim.alpha <= 0.02 {
+                    continue;
+                }
                 let raw_line = if cue.speaker.trim().is_empty() {
                     cue.text.clone()
                 } else {
                     format!("{}: {}", cue.speaker.trim(), cue.text)
                 };
-                let line = if cue.word_pop {
+                let mut line = if cue.word_pop {
                     let span = cue.end_ms.saturating_sub(cue.start_ms).max(1) as f32;
                     let frac = (ph.saturating_sub(cue.start_ms) as f32 / span).clamp(0.0, 1.0);
                     let words: Vec<&str> = raw_line.split_whitespace().collect();
@@ -488,24 +536,39 @@ pub fn render_center_preview_card(
                 } else {
                     raw_line
                 };
-                let sub_col = parse_hex_color(&cue.color_hex, CHALK_WHITE);
-                let sz = (cue.font_size_px.clamp(6.0, 120.0) * (canvas_h / 720.0)).clamp(4.0, 120.0);
+                if anim.reveal_fraction < 0.999 {
+                    let chars: Vec<char> = line.chars().collect();
+                    let take = ((chars.len() as f32) * anim.reveal_fraction).ceil().max(1.0) as usize;
+                    line = chars.into_iter().take(take).collect();
+                }
+                let base_col = parse_hex_color(&cue.color_hex, CHALK_WHITE);
+                let sub_col = Color32::from_rgba_unmultiplied(
+                    base_col.r(),
+                    base_col.g(),
+                    base_col.b(),
+                    (base_col.a() as f32 * anim.alpha).round() as u8,
+                );
+                let anim_scale = ((anim.scale_x + anim.scale_y) * 0.5).clamp(0.25, 2.5);
+                let sz = (cue.font_size_px.clamp(6.0, 120.0) * (canvas_h / 720.0) * anim_scale)
+                    .clamp(4.0, 130.0);
                 let galley = ui
                     .painter()
                     .layout_no_wrap(line.clone(), FontId::proportional(sz), sub_col);
                 // Stack secondary subtitle layers gently above Sub1 if multiple cues overlap
                 let layer_lift = (cue.track_index as f32) * (sz + (sz * 0.45).clamp(6.0, 20.0));
                 let base_y = (canvas_rect.top() + canvas_h * cue.pos_y_norm.clamp(0.12, 0.95))
-                    - layer_lift;
+                    - layer_lift
+                    + anim.offset_y_px;
                 let pos = Pos2::new(
-                    canvas_rect.center().x,
+                    (canvas_rect.center().x + anim.offset_x_px)
+                        .clamp(canvas_rect.left() + 16.0, canvas_rect.right() - 16.0),
                     base_y.clamp(canvas_rect.top() + 12.0, canvas_rect.bottom() - 10.0),
                 );
                 if cue.background_plate {
                     let pad_x = (sz * 0.55).clamp(4.0, 26.0);
                     let pad_y = (sz * 0.25).clamp(2.0, 14.0);
                     let r = Rect::from_center_size(pos, galley.size() + Vec2::new(pad_x, pad_y));
-                    let a = (cue.plate_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    let a = (cue.plate_opacity.clamp(0.0, 1.0) * anim.alpha * 255.0).round() as u8;
                     ui.painter().rect_filled(
                         r,
                         CornerRadius::same((sz * 0.18).clamp(2.0, 10.0).round() as u8),
@@ -516,12 +579,34 @@ pub fn render_center_preview_card(
                     pos.x - galley.size().x * 0.5,
                     pos.y - galley.size().y * 0.5,
                 );
+                if anim.glitch_shift_px > 0.3 {
+                    let g_cyan = ui.painter().layout_no_wrap(
+                        line.clone(),
+                        FontId::proportional(sz),
+                        Color32::from_rgba_unmultiplied(0, 229, 255, (150.0 * anim.alpha).round() as u8),
+                    );
+                    let g_mag = ui.painter().layout_no_wrap(
+                        line.clone(),
+                        FontId::proportional(sz),
+                        Color32::from_rgba_unmultiplied(255, 0, 110, (150.0 * anim.alpha).round() as u8),
+                    );
+                    ui.painter().galley(
+                        Pos2::new(origin.x - anim.glitch_shift_px, origin.y),
+                        g_cyan,
+                        Color32::WHITE,
+                    );
+                    ui.painter().galley(
+                        Pos2::new(origin.x + anim.glitch_shift_px, origin.y),
+                        g_mag,
+                        Color32::WHITE,
+                    );
+                }
                 if cue.outline_enabled {
                     let shadow_off = (sz * 0.06).clamp(0.6, 3.0);
                     let shadow = ui.painter().layout_no_wrap(
                         line,
                         FontId::proportional(sz),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 220),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, (220.0 * anim.alpha).round() as u8),
                     );
                     ui.painter().galley(
                         Pos2::new(origin.x + shadow_off, origin.y + shadow_off),
@@ -562,6 +647,16 @@ pub fn render_center_preview_card(
                 wm.text.trim(),
                 FontId::proportional((wm.font_size * 0.72).clamp(10.0, 26.0)),
                 Color32::from_rgba_unmultiplied(244, 245, 247, alpha),
+            );
+        }
+
+        // Standalone Persistent Channel Logo Overlay Preview
+        if state.project.logo_overlay.enabled {
+            render_standalone_logo_on_canvas(
+                ui.painter(),
+                canvas_rect,
+                &state.project.logo_overlay,
+                standalone_logo_tex,
             );
         }
 

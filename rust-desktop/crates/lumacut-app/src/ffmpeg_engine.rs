@@ -976,6 +976,37 @@ pub fn build_render_ffmpeg_args(
         current_v = wm_lbl;
     }
 
+    // Standalone Persistent Channel Logo Overlay Composite
+    if doc.logo_overlay.enabled {
+        if let Some(ref lp) = doc.logo_overlay.logo_path {
+            if std::path::Path::new(lp).exists() {
+                let logo_in = input_idx;
+                input_idx += 1;
+                args.push("-i".to_string());
+                args.push(lp.clone());
+                let side = ((out_h as f32) * doc.logo_overlay.scale.clamp(0.05, 0.50))
+                    .round()
+                    .clamp(24.0, (out_h as f32) * 0.52) as u32;
+                let side = (side / 2 * 2).max(24);
+                let alpha = doc.logo_overlay.opacity.clamp(0.10, 1.0);
+                let (lx, ly) = match doc.logo_overlay.position {
+                    WatermarkPosition::TopLeft => ("28", "28"),
+                    WatermarkPosition::TopRight => ("W-w-28", "28"),
+                    WatermarkPosition::BottomLeft => ("28", "H-h-28"),
+                    WatermarkPosition::BottomRight => ("W-w-28", "H-h-28"),
+                    WatermarkPosition::Center => ("(W-w)/2", "(H-h)/2"),
+                };
+                filter_parts.push(format!(
+                    "[{logo_in}:v]scale={side}:{side}:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa={alpha:.2}[vlogo_src]"
+                ));
+                filter_parts.push(format!(
+                    "[{current_v}][vlogo_src]overlay=x={lx}:y={ly}[vlogo_out]"
+                ));
+                current_v = "vlogo_out".to_string();
+            }
+        }
+    }
+
     // Titles & Custom YouTube/Instagram Outros Burn-In (T1..Tn)
     for (ti, ov) in seq.text_overlays.iter().take(48).enumerate() {
         if seq.hidden_title_tracks.contains(&ov.track_index) {
@@ -1045,8 +1076,42 @@ pub fn build_render_ffmpeg_args(
             String::new()
         };
         let y_norm = cue.pos_y_norm.clamp(0.1, 0.95);
+        let in_sec = (cue.entrance_ms.clamp(100, 1_500) as f64) / 1000.0;
+        let out_sec = (cue.exit_ms.clamp(100, 1_500) as f64) / 1000.0;
+        let alpha_expr = if cue.entrance_anim != crate::models::SubtitleTransitionKind::None
+            || cue.exit_anim != crate::models::SubtitleTransitionKind::None
+        {
+            format!(
+                ":alpha='if(lt(t,{:.3}),(t-{:.3})/{:.3},if(gt(t,{:.3}),({:.3}-t)/{:.3},1))'",
+                st + in_sec,
+                st,
+                in_sec.max(0.05),
+                (en - out_sec).max(st),
+                en,
+                out_sec.max(0.05)
+            )
+        } else {
+            String::new()
+        };
+        let y_expr = match cue.entrance_anim {
+            crate::models::SubtitleTransitionKind::SlideUp
+            | crate::models::SubtitleTransitionKind::Bounce
+            | crate::models::SubtitleTransitionKind::WaveRise => format!(
+                "(h*{y_norm:.3}-th/2)+if(lt(t,{:.3}),(1-(t-{:.3})/{:.3})*h*0.08,0)",
+                st + in_sec,
+                st,
+                in_sec.max(0.05)
+            ),
+            crate::models::SubtitleTransitionKind::SlideDown => format!(
+                "(h*{y_norm:.3}-th/2)-if(lt(t,{:.3}),(1-(t-{:.3})/{:.3})*h*0.08,0)",
+                st + in_sec,
+                st,
+                in_sec.max(0.05)
+            ),
+            _ => format!("(h*{y_norm:.3}-th/2)"),
+        };
         filter_parts.push(format!(
-            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}:shadowcolor=black@0.75:shadowx={shadow_px}:shadowy={shadow_px}:x=(w-text_w)/2:y=(h*{y_norm:.3}-th/2):enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
+            "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}{alpha_expr}:shadowcolor=black@0.75:shadowx={shadow_px}:shadowy={shadow_px}:x=(w-text_w)/2:y='{y_expr}':enable='between(t,{st:.3},{en:.3})'[{sub_lbl}]"
         ));
         current_v = sub_lbl;
     }

@@ -89,8 +89,10 @@ import kotlin.math.roundToInt
 private enum class ColorPageTab(val label: String) {
     WHEELS("Wheels"),
     PRIMARIES("Primaries"),
+    HSL("HSL"),
+    SPLIT_OPTICS("Optics"),
     CURVES("Curves"),
-    LUTS("3D LUT")
+    LUTS("Looks/LUT")
 }
 
 /**
@@ -179,10 +181,11 @@ fun ColorAdjustInspector(
                 }
             )
 
-            // DaVinci Sub-Page Tabs
+            // DaVinci Sub-Page Tabs (Scrollable 6 Pro Tabs)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -192,14 +195,16 @@ fun ColorAdjustInspector(
                         ColorPageTab.WHEELS -> !adjustments.lift.isNeutral || !adjustments.gamma.isNeutral || !adjustments.gain.isNeutral
                         ColorPageTab.PRIMARIES -> abs(adjustments.brightness) > 0.005f || abs(adjustments.contrast - 1f) > 0.005f ||
                             abs(adjustments.saturation - 1f) > 0.005f || abs(adjustments.temperature) > 0.005f ||
-                            abs(adjustments.tint) > 0.005f || abs(adjustments.highlights) > 0.005f || abs(adjustments.shadows) > 0.005f ||
-                            adjustments.filmGrain > 0.005f || adjustments.halation > 0.005f
+                            abs(adjustments.tint) > 0.005f || abs(adjustments.highlights) > 0.005f || abs(adjustments.shadows) > 0.005f
+                        ColorPageTab.HSL -> adjustments.normalizedHslBands.any { !it.isNeutral }
+                        ColorPageTab.SPLIT_OPTICS -> adjustments.splitShadowAmount > 0.005f || adjustments.splitHighlightAmount > 0.005f ||
+                            abs(adjustments.vibrance) > 0.005f || abs(adjustments.clarity) > 0.005f || abs(adjustments.dehaze) > 0.005f ||
+                            adjustments.vignetteStrength > 0.005f || adjustments.filmGrain > 0.005f || adjustments.halation > 0.005f
                         ColorPageTab.CURVES -> adjustments.hasNonLinearCurve
                         ColorPageTab.LUTS -> !adjustments.cubeLutPath.isNullOrBlank()
                     }
                     Row(
                         modifier = Modifier
-                            .weight(1f)
                             .clip(RoundedCornerShape(8.dp))
                             .background(if (selected) AmberContainer else ActiveRail)
                             .border(
@@ -208,7 +213,7 @@ fun ColorAdjustInspector(
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .clickable { activeTab = tab }
-                            .padding(vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("color_tab_${tab.name.lowercase()}"),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
@@ -239,6 +244,14 @@ fun ColorAdjustInspector(
                     onChange = onChange
                 )
                 ColorPageTab.PRIMARIES -> PrimariesPage(
+                    adjustments = adjustments,
+                    onChange = onChange
+                )
+                ColorPageTab.HSL -> HslSecondaryPage(
+                    adjustments = adjustments,
+                    onChange = onChange
+                )
+                ColorPageTab.SPLIT_OPTICS -> SplitToningAndOpticsPage(
                     adjustments = adjustments,
                     onChange = onChange
                 )
@@ -807,6 +820,289 @@ private fun CubeLutPage(
                 testTag = "slider_cube_lut_intensity"
             )
         }
+
+        // 12 One-Tap Cinematic Color Looks
+        Text("12 One-Tap Cinematic Looks", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+        val cinemaLooks: List<Pair<String, (ColorAdjustments) -> ColorAdjustments>> = remember {
+            listOf(
+                "Teal & Orange" to { c -> c.copy(contrast = 1.18f, saturation = 1.12f, splitShadowHue = 195f, splitShadowAmount = 0.45f, splitHighlightHue = 34f, splitHighlightAmount = 0.40f) },
+                "Kodak 2383" to { c -> c.copy(contrast = 1.24f, saturation = 1.08f, temperature = 0.16f, filmGrain = 0.28f, halation = 0.30f, shadows = -0.10f) },
+                "Fuji Eterna" to { c -> c.copy(contrast = 0.94f, saturation = 0.92f, tint = -0.12f, shadows = 0.18f, filmGrain = 0.22f) },
+                "Cyberpunk Neon" to { c -> c.copy(contrast = 1.28f, vibrance = 0.55f, splitShadowHue = 285f, splitShadowAmount = 0.55f, splitHighlightHue = 185f, splitHighlightAmount = 0.45f) },
+                "Noir B&W" to { c -> c.copy(saturation = 0f, contrast = 1.38f, clarity = 0.42f, vignetteStrength = 0.45f, filmGrain = 0.35f) },
+                "Golden Hour" to { c -> c.copy(temperature = 0.48f, vibrance = 0.32f, halation = 0.42f, highlights = 0.12f, splitHighlightHue = 42f, splitHighlightAmount = 0.35f) },
+                "Bleach Bypass" to { c -> c.copy(saturation = 0.55f, contrast = 1.42f, clarity = 0.50f, dehaze = 0.25f) },
+                "Pastel Dream" to { c -> c.copy(contrast = 0.86f, brightness = 0.08f, shadows = 0.30f, splitShadowHue = 310f, splitShadowAmount = 0.25f, halation = 0.22f) },
+                "Nordic Cold" to { c -> c.copy(temperature = -0.46f, contrast = 1.10f, saturation = 0.82f, dehaze = 0.20f, splitShadowHue = 212f, splitShadowAmount = 0.35f) },
+                "Desert Amber" to { c -> c.copy(temperature = 0.52f, contrast = 1.20f, dehaze = 0.32f, vignetteStrength = 0.30f) },
+                "Vintage 16mm" to { c -> c.copy(contrast = 0.92f, temperature = 0.24f, filmGrain = 0.55f, halation = 0.38f, vignetteStrength = 0.35f) },
+                "Broadcast Clean" to { c -> c.copy(contrast = 1.08f, vibrance = 0.22f, clarity = 0.18f, dehaze = 0.12f) }
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            cinemaLooks.forEach { (name, transform) ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, BorderHairline, RoundedCornerShape(8.dp))
+                        .clickable { onChange(transform(ColorAdjustments(cubeLutPath = adjustments.cubeLutPath, cubeLutName = adjustments.cubeLutName))) }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("cinema_look_${name.lowercase().replace(' ', '_')}")
+                ) {
+                    Text(name, style = MaterialTheme.typography.labelSmall, color = ChalkWhite)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HslSecondaryPage(
+    adjustments: ColorAdjustments,
+    onChange: (ColorAdjustments) -> Unit
+) {
+    var selectedBand by remember { mutableIntStateOf(0) }
+    val bands = adjustments.normalizedHslBands
+    val band = bands[selectedBand]
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "HSL Secondary • ${ColorAdjustments.HSL_BAND_LABELS[selectedBand]}",
+                style = MaterialTheme.typography.labelSmall,
+                color = CinemaAmber
+            )
+            if (!band.isNeutral) {
+                Text(
+                    text = "Reset Band",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SilverMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(ActiveRail)
+                        .clickable {
+                            val updated = bands.toMutableList()
+                            updated[selectedBand] = com.example.model.HslBandAdjustment()
+                            onChange(adjustments.copy(hslBands = updated))
+                        }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        // 8 Color Band Swatches (Red -> Magenta)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ColorAdjustments.HSL_BAND_LABELS.forEachIndexed { idx, label ->
+                val swatchColor = Color(ColorAdjustments.HSL_BAND_COLORS[idx])
+                val picked = idx == selectedBand
+                val modified = !bands[idx].isNeutral
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (picked) swatchColor.copy(alpha = 0.25f) else ActiveRail)
+                        .border(if (picked) 1.5.dp else 1.dp, if (picked) swatchColor else BorderHairline, RoundedCornerShape(8.dp))
+                        .clickable { selectedBand = idx }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("hsl_band_${label.lowercase()}"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(swatchColor))
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = if (picked) ChalkWhite else SilverMuted)
+                    if (modified) {
+                        Box(modifier = Modifier.size(4.dp).clip(CircleShape).background(CinemaAmber))
+                    }
+                }
+            }
+        }
+
+        val updateBand: ((com.example.model.HslBandAdjustment) -> com.example.model.HslBandAdjustment) -> Unit = { fn ->
+            val updated = bands.toMutableList()
+            updated[selectedBand] = fn(updated[selectedBand])
+            onChange(adjustments.copy(hslBands = updated))
+        }
+
+        ColorGradingSliderRow(
+            icon = Icons.Default.Palette,
+            label = "Hue",
+            valueText = String.format("%+d°", (band.hueShift * 30).roundToInt()),
+            value = band.hueShift,
+            range = -1f..1f,
+            isModified = abs(band.hueShift) > 0.005f,
+            trackAccent = Color(ColorAdjustments.HSL_BAND_COLORS[selectedBand]),
+            onValueChange = { v -> updateBand { it.copy(hueShift = v) } },
+            onResetSingle = { updateBand { it.copy(hueShift = 0f) } },
+            testTag = "slider_hsl_hue"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.InvertColors,
+            label = "Sat",
+            valueText = String.format("%+d%%", (band.saturation * 100).roundToInt()),
+            value = band.saturation,
+            range = -1f..1f,
+            isModified = abs(band.saturation) > 0.005f,
+            trackAccent = Color(ColorAdjustments.HSL_BAND_COLORS[selectedBand]),
+            onValueChange = { v -> updateBand { it.copy(saturation = v) } },
+            onResetSingle = { updateBand { it.copy(saturation = 0f) } },
+            testTag = "slider_hsl_sat"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Brightness6,
+            label = "Luma",
+            valueText = String.format("%+d%%", (band.luminance * 100).roundToInt()),
+            value = band.luminance,
+            range = -1f..1f,
+            isModified = abs(band.luminance) > 0.005f,
+            trackAccent = Color(ColorAdjustments.HSL_BAND_COLORS[selectedBand]),
+            onValueChange = { v -> updateBand { it.copy(luminance = v) } },
+            onResetSingle = { updateBand { it.copy(luminance = 0f) } },
+            testTag = "slider_hsl_luma"
+        )
+    }
+}
+
+@Composable
+private fun SplitToningAndOpticsPage(
+    adjustments: ColorAdjustments,
+    onChange: (ColorAdjustments) -> Unit
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = "Pro Optics & Finishing",
+            style = MaterialTheme.typography.labelSmall,
+            color = CinemaAmber,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.InvertColors,
+            label = "Vibrance",
+            valueText = String.format("%+d", (adjustments.vibrance * 100).roundToInt()),
+            value = adjustments.vibrance,
+            range = -1f..1f,
+            isModified = abs(adjustments.vibrance) > 0.005f,
+            onValueChange = { onChange(adjustments.copy(vibrance = it)) },
+            onResetSingle = { onChange(adjustments.copy(vibrance = 0f)) },
+            testTag = "slider_vibrance"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Contrast,
+            label = "Clarity",
+            valueText = String.format("%+d", (adjustments.clarity * 100).roundToInt()),
+            value = adjustments.clarity,
+            range = -1f..1f,
+            isModified = abs(adjustments.clarity) > 0.005f,
+            onValueChange = { onChange(adjustments.copy(clarity = it)) },
+            onResetSingle = { onChange(adjustments.copy(clarity = 0f)) },
+            testTag = "slider_clarity"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.WbSunny,
+            label = "Dehaze",
+            valueText = String.format("%+d", (adjustments.dehaze * 100).roundToInt()),
+            value = adjustments.dehaze,
+            range = -1f..1f,
+            isModified = abs(adjustments.dehaze) > 0.005f,
+            onValueChange = { onChange(adjustments.copy(dehaze = it)) },
+            onResetSingle = { onChange(adjustments.copy(dehaze = 0f)) },
+            testTag = "slider_dehaze"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Tonality,
+            label = "Vignette",
+            valueText = "${(adjustments.vignetteStrength * 100).roundToInt()}%",
+            value = adjustments.vignetteStrength,
+            range = 0f..1f,
+            isModified = adjustments.vignetteStrength > 0.005f,
+            onValueChange = { onChange(adjustments.copy(vignetteStrength = it)) },
+            onResetSingle = { onChange(adjustments.copy(vignetteStrength = 0f)) },
+            testTag = "slider_vignette"
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Split Toning (Shadows / Highlights)",
+            style = MaterialTheme.typography.labelSmall,
+            color = CinemaAmber,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp)
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Palette,
+            label = "Shdw Hue",
+            valueText = "${adjustments.splitShadowHue.roundToInt()}°",
+            value = adjustments.splitShadowHue,
+            range = 0f..360f,
+            isModified = adjustments.splitShadowAmount > 0.005f,
+            trackAccent = Color(0xFF38BDF8),
+            onValueChange = { onChange(adjustments.copy(splitShadowHue = it)) },
+            onResetSingle = { onChange(adjustments.copy(splitShadowHue = 210f)) },
+            testTag = "slider_split_shadow_hue"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Tonality,
+            label = "Shdw Amt",
+            valueText = "${(adjustments.splitShadowAmount * 100).roundToInt()}%",
+            value = adjustments.splitShadowAmount,
+            range = 0f..1f,
+            isModified = adjustments.splitShadowAmount > 0.005f,
+            trackAccent = Color(0xFF38BDF8),
+            onValueChange = { onChange(adjustments.copy(splitShadowAmount = it)) },
+            onResetSingle = { onChange(adjustments.copy(splitShadowAmount = 0f)) },
+            testTag = "slider_split_shadow_amt"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Palette,
+            label = "High Hue",
+            valueText = "${adjustments.splitHighlightHue.roundToInt()}°",
+            value = adjustments.splitHighlightHue,
+            range = 0f..360f,
+            isModified = adjustments.splitHighlightAmount > 0.005f,
+            trackAccent = CinemaAmber,
+            onValueChange = { onChange(adjustments.copy(splitHighlightHue = it)) },
+            onResetSingle = { onChange(adjustments.copy(splitHighlightHue = 38f)) },
+            testTag = "slider_split_highlight_hue"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.WbSunny,
+            label = "High Amt",
+            valueText = "${(adjustments.splitHighlightAmount * 100).roundToInt()}%",
+            value = adjustments.splitHighlightAmount,
+            range = 0f..1f,
+            isModified = adjustments.splitHighlightAmount > 0.005f,
+            trackAccent = CinemaAmber,
+            onValueChange = { onChange(adjustments.copy(splitHighlightAmount = it)) },
+            onResetSingle = { onChange(adjustments.copy(splitHighlightAmount = 0f)) },
+            testTag = "slider_split_highlight_amt"
+        )
+        ColorGradingSliderRow(
+            icon = Icons.Default.Contrast,
+            label = "Balance",
+            valueText = String.format("%+d", (adjustments.splitBalance * 100).roundToInt()),
+            value = adjustments.splitBalance,
+            range = -1f..1f,
+            isModified = abs(adjustments.splitBalance) > 0.005f,
+            onValueChange = { onChange(adjustments.copy(splitBalance = it)) },
+            onResetSingle = { onChange(adjustments.copy(splitBalance = 0f)) },
+            testTag = "slider_split_balance"
+        )
     }
 }
 

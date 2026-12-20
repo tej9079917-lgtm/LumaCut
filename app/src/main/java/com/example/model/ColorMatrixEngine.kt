@@ -216,8 +216,10 @@ object ColorMatrixEngine {
             id[i] + (targetPreset[i] - id[i]) * clampedIntensity
         }
 
-        // Saturation matrix
-        val s = adjustments.saturation.coerceIn(0f, 2f)
+        // Saturation + Vibrance + HSL average saturation response
+        val hslAvgSat = adjustments.normalizedHslBands.map { it.saturation }.average().toFloat()
+        val hslAvgLum = adjustments.normalizedHslBands.map { it.luminance }.average().toFloat()
+        val s = (adjustments.saturation + adjustments.vibrance * 0.45f + hslAvgSat * 0.45f).coerceIn(0f, 2.4f)
         val invSat = 1f - s
         val rLum = 0.213f * invSat
         val gLum = 0.715f * invSat
@@ -229,15 +231,23 @@ object ColorMatrixEngine {
             0f, 0f, 0f, 1f, 0f
         )
 
-        // Temperature (Cool Blue .. Warm Amber) + Tint (Green .. Magenta)
+        // Temperature (Cool Blue .. Warm Amber) + Tint (Green .. Magenta) + Split Toning RGB bias
         val temp = adjustments.temperature.coerceIn(-1f, 1f)
         val tint = adjustments.tint.coerceIn(-1f, 1f)
-        val rGain = (1f + temp * 0.18f + tint * 0.08f).coerceIn(0.65f, 1.35f)
-        val gGain = (1f + temp * 0.03f - tint * 0.16f).coerceIn(0.65f, 1.35f)
-        val bGain = (1f - temp * 0.20f + tint * 0.09f).coerceIn(0.65f, 1.35f)
-        val rOffset = (temp * 10f + tint * 4f)
-        val gOffset = -tint * 10f
-        val bOffset = (-temp * 12f + tint * 5f)
+        val shRad = Math.toRadians(adjustments.splitShadowHue.toDouble())
+        val hiRad = Math.toRadians(adjustments.splitHighlightHue.toDouble())
+        val shAmt = adjustments.splitShadowAmount.coerceIn(0f, 1f) * 0.22f
+        val hiAmt = adjustments.splitHighlightAmount.coerceIn(0f, 1f) * 0.22f
+        val splitR = (kotlin.math.cos(hiRad).toFloat() * hiAmt + kotlin.math.cos(shRad).toFloat() * shAmt)
+        val splitG = (kotlin.math.cos(hiRad - 2.094).toFloat() * hiAmt + kotlin.math.cos(shRad - 2.094).toFloat() * shAmt)
+        val splitB = (kotlin.math.cos(hiRad + 2.094).toFloat() * hiAmt + kotlin.math.cos(shRad + 2.094).toFloat() * shAmt)
+
+        val rGain = (1f + temp * 0.18f + tint * 0.08f + splitR).coerceIn(0.60f, 1.45f)
+        val gGain = (1f + temp * 0.03f - tint * 0.16f + splitG).coerceIn(0.60f, 1.45f)
+        val bGain = (1f - temp * 0.20f + tint * 0.09f + splitB).coerceIn(0.60f, 1.45f)
+        val rOffset = (temp * 10f + tint * 4f + splitR * 28f)
+        val gOffset = (-tint * 10f + splitG * 28f)
+        val bOffset = (-temp * 12f + tint * 5f + splitB * 28f)
         val tempTintMatrix = floatArrayOf(
             rGain, 0f, 0f, 0f, rOffset,
             0f, gGain, 0f, 0f, gOffset,
@@ -272,9 +282,9 @@ object ColorMatrixEngine {
             0f, 0f, 0f, 1f, 0f
         )
 
-        // Contrast & Exposure/Brightness matrix
-        val c = adjustments.contrast.coerceIn(0.5f, 1.8f)
-        val bOffsetBright = adjustments.brightness.coerceIn(-0.5f, 0.5f) * 255f
+        // Contrast + Clarity + Dehaze & Exposure/Brightness matrix
+        val c = (adjustments.contrast + adjustments.clarity * 0.22f + adjustments.dehaze * 0.26f).coerceIn(0.45f, 2.1f)
+        val bOffsetBright = (adjustments.brightness - adjustments.dehaze * 0.08f + hslAvgLum * 0.14f).coerceIn(-0.6f, 0.6f) * 255f
         val cOffset = 128f * (1f - c) + bOffsetBright
         val cbMatrix = floatArrayOf(
             c, 0f, 0f, 0f, cOffset,

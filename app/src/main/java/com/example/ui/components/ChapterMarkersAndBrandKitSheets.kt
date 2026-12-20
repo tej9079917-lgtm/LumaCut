@@ -285,7 +285,10 @@ fun ChapterMarkersSheet(
 @Composable
 fun BrandKitSheet(
     initialConfig: BrandKitConfig,
+    availableFonts: List<com.example.model.StudioFont> = emptyList(),
+    initialTab: Int = 0, // 0 = Outro Studio, 1 = Standalone Logo, 2 = Watermark
     onSaveBrandKit: (BrandKitConfig) -> Unit,
+    onInsertStandaloneLogo: (BrandKitConfig) -> Unit = {},
     onInsertWatermark: (BrandKitConfig) -> Unit,
     onInsertIntroCard: (BrandKitConfig) -> Unit,
     onInsertOutroCard: (BrandKitConfig) -> Unit,
@@ -293,6 +296,7 @@ fun BrandKitSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var config by remember(initialConfig) { mutableStateOf(initialConfig) }
+    var activeTab by remember(initialTab) { mutableStateOf(initialTab) }
     var savedFeedback by remember { mutableStateOf<String?>(null) }
 
     val logoPicker = rememberLauncherForActivityResult(
@@ -300,11 +304,28 @@ fun BrandKitSheet(
     ) { uri ->
         if (uri != null) {
             config = config.copy(logoUri = uri.toString(), includeLogoInWatermark = true)
+            savedFeedback = "Channel logo uploaded!"
         }
     }
 
     val colorPalette = remember {
-        listOf(0xFFFF0033L, 0xFFE1306CL, 0xFFF59E0BL, 0xFF38BDF8L, 0xFF10B981L, 0xFFA855F7L, 0xFFFFFFFFL)
+        listOf(
+            0xFFFF0033L, 0xFFE1306CL, 0xFFF59E0BL, 0xFF38BDF8L,
+            0xFF10B981L, 0xFFA855F7L, 0xFFFFFFFFL, 0xFFFDE047L
+        )
+    }
+    val bgPalette = remember {
+        listOf(
+            0xDD0A0C10L, 0xDD111827L, 0xDD1E1B4BL, 0xDD3B0764L,
+            0xDD064E3BL, 0xDD450A0AL, 0xCC000000L
+        )
+    }
+    val previewFont = remember(config.defaultFontId, availableFonts) {
+        if (availableFonts.isNotEmpty()) {
+            com.example.media.FontResolver.resolveComposeFont(config.defaultFontId, availableFonts)
+        } else {
+            androidx.compose.ui.text.font.FontFamily.SansSerif
+        }
     }
 
     ModalBottomSheet(
@@ -328,10 +349,54 @@ fun BrandKitSheet(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Brand Watermark, Logo & Outros", style = MaterialTheme.typography.titleMedium, color = ChalkWhite, fontWeight = FontWeight.Bold)
-                    Text("Custom Instagram/YouTube/Page watermarks, logos & editor outro cards", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Text(
+                        text = "Outro Studio, Logo & Brand Kit",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ChalkWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Custom outro FX, fonts, icons, channel logo upload & standalone logo overlay",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
+                    )
                 }
                 FeatureHelpButton(topic = FeatureHelpTopic.BRAND_KIT)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // 3-Mode Studio Tabs: Outro Studio | Standalone Logo | Watermark
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    0 to "Outro Studio",
+                    1 to "Logo Overlay",
+                    2 to "Watermark"
+                ).forEach { (idx, label) ->
+                    val picked = activeTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (picked) AmberContainer else ActiveRail)
+                            .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(10.dp))
+                            .clickable { activeTab = idx }
+                            .padding(vertical = 10.dp)
+                            .testTag("brand_studio_tab_$idx"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (picked) CinemaAmber else ChalkWhite,
+                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
             if (savedFeedback != null) {
@@ -350,18 +415,28 @@ fun BrandKitSheet(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // 1. Logo + Channel & Editor Identity
+            // Shared Channel Logo Upload Bar (visible on every tab)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val logoShapeClip = when (config.logoShape) {
+                    com.example.data.LogoFrameShape.CIRCLE -> CircleShape
+                    com.example.data.LogoFrameShape.ROUNDED -> RoundedCornerShape(14.dp)
+                    com.example.data.LogoFrameShape.BADGE -> RoundedCornerShape(22.dp)
+                    com.example.data.LogoFrameShape.ORIGINAL -> RoundedCornerShape(4.dp)
+                }
                 Box(
                     modifier = Modifier
-                        .size(66.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(68.dp)
+                        .clip(logoShapeClip)
                         .background(ObsidianBg)
-                        .border(1.5.dp, Color(config.primaryColorArgb), RoundedCornerShape(14.dp))
+                        .border(
+                            width = if (config.logoBorderEnabled) 2.dp else 1.dp,
+                            color = Color(config.primaryColorArgb),
+                            shape = logoShapeClip
+                        )
                         .clickable {
                             logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
@@ -372,12 +447,12 @@ fun BrandKitSheet(
                         AsyncImage(
                             model = config.logoUri,
                             contentDescription = "Channel logo",
-                            modifier = Modifier.size(66.dp)
+                            modifier = Modifier.size(68.dp).clip(logoShapeClip)
                         )
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Image, contentDescription = "Pick logo", tint = CinemaAmber, modifier = Modifier.size(22.dp))
-                            Text("Logo", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                            Icon(Icons.Default.Image, contentDescription = "Upload channel logo", tint = CinemaAmber, modifier = Modifier.size(22.dp))
+                            Text("Upload", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
                         }
                     }
                 }
@@ -390,301 +465,641 @@ fun BrandKitSheet(
                         colors = brandFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            },
+                            modifier = Modifier.weight(1f).height(40.dp).testTag("btn_upload_channel_logo")
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (config.logoUri.isNullOrBlank()) "Upload Logo" else "Change Logo", color = ChalkWhite, style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (!config.logoUri.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { config = config.copy(logoUri = null) },
+                                modifier = Modifier.height(40.dp)
+                            ) {
+                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove logo", tint = ErrorCrimson, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            when (activeTab) {
+                // =========================================================================
+                // TAB 0: OUTRO STUDIO (Effects, Transitions, Fonts, Styles, Colors, Icons)
+                // =========================================================================
+                0 -> {
+                    // Live Outro Card Preview
+                    val previewTitle = if (config.outroUppercase) config.channelName.uppercase() else config.channelName
+                    val previewCta = if (config.outroUppercase) config.outroHeadline.uppercase() else config.outroHeadline
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(config.outroBgColorArgb))
+                            .border(1.5.dp, Color(config.primaryColorArgb), RoundedCornerShape(14.dp))
+                            .padding(14.dp)
+                            .testTag("outro_live_preview_card"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "IN: ${config.outroMotion.label} · FX: ${config.outroTextEffect.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(config.accentColorArgb)
+                            )
+                            Text(
+                                text = "OUT: ${config.outroExitTransition.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SilverMuted
+                            )
+                        }
+                        if (!config.logoUri.isNullOrBlank()) {
+                            val shape = when (config.logoShape) {
+                                com.example.data.LogoFrameShape.CIRCLE -> CircleShape
+                                com.example.data.LogoFrameShape.ROUNDED -> RoundedCornerShape(12.dp)
+                                com.example.data.LogoFrameShape.BADGE -> RoundedCornerShape(20.dp)
+                                com.example.data.LogoFrameShape.ORIGINAL -> RoundedCornerShape(4.dp)
+                            }
+                            AsyncImage(
+                                model = config.logoUri,
+                                contentDescription = "Outro preview logo",
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(shape)
+                                    .border(if (config.logoBorderEnabled) 2.dp else 0.dp, Color(config.primaryColorArgb), shape)
+                            )
+                        }
+                        Text(
+                            text = "${if (config.outroIcon.symbol.isNotEmpty()) "${config.outroIcon.symbol}  " else ""}$previewTitle",
+                            fontFamily = previewFont,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (config.outroBold) FontWeight.ExtraBold else FontWeight.Medium,
+                            fontStyle = if (config.outroItalic) androidx.compose.ui.text.font.FontStyle.Italic else androidx.compose.ui.text.font.FontStyle.Normal,
+                            color = Color(config.outroTextColorArgb)
+                        )
+                        Text(
+                            text = previewCta,
+                            fontFamily = previewFont,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(config.primaryColorArgb),
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${config.outroBgStyle.label} · ${config.outroDurationMs / 1000L}s",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Outro Templates
+                    Text("Outro Template", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.lumacut.shared.SharedOutroTemplate.entries.forEach { tpl ->
+                            val picked = config.outroTemplate == tpl
+                            val accent = Color(tpl.defaultAccentHex.removePrefix("#").toLongOrNull(16)?.or(0xFF000000L) ?: 0xFFFF0033L)
+                            Column(
+                                modifier = Modifier
+                                    .width(138.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (picked) accent.copy(alpha = 0.18f) else ObsidianBg)
+                                    .border(1.dp, if (picked) accent else BorderHairline, RoundedCornerShape(10.dp))
+                                    .clickable { config = config.copy(outroTemplate = tpl, outroHeadline = tpl.defaultCta) }
+                                    .padding(9.dp)
+                            ) {
+                                Text(tpl.label, style = MaterialTheme.typography.labelSmall, color = if (picked) accent else ChalkWhite, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(tpl.subtitle, style = MaterialTheme.typography.labelSmall, color = SilverMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // 12 Entrance Motions
+                    Text("Entrance Motion (12)", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.OutroMotionPreset.entries.forEach { motion ->
+                            val picked = config.outroMotion == motion
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(outroMotion = motion) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("outro_motion_${motion.name.lowercase()}")
+                            ) {
+                                Text(motion.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 5 Exit Transitions
+                    Text("Exit Transition", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.OutroExitTransition.entries.forEach { exit ->
+                            val picked = config.outroExitTransition == exit
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) TrackOverlayEmerald.copy(alpha = 0.2f) else ActiveRail)
+                                    .border(1.dp, if (picked) TrackOverlayEmerald else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(outroExitTransition = exit) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Text(exit.label, style = MaterialTheme.typography.labelSmall, color = if (picked) TrackOverlayEmerald else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 10 Text Effects
+                    Text("Text Effect (10)", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.OutroTextEffect.entries.forEach { fx ->
+                            val picked = config.outroTextEffect == fx
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(outroTextEffect = fx) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Text(fx.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 8 Background Styles
+                    Text("Background Style (8)", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.OutroBgStyle.entries.forEach { bg ->
+                            val picked = config.outroBgStyle == bg
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(outroBgStyle = bg) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Text(bg.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // 12 Custom Icons
+                    Text("Custom Icon Badge (12)", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.OutroIconKind.entries.forEach { icon ->
+                            val picked = config.outroIcon == icon
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(outroIcon = icon) }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("outro_icon_${icon.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = if (icon.symbol.isNotEmpty()) "${icon.symbol} ${icon.label}" else icon.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (picked) CinemaAmber else ChalkWhite
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    // Fonts & Text Styles (Bold / Italic / UPPERCASE)
+                    if (availableFonts.isNotEmpty()) {
+                        Text("Outro Font", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Spacer(modifier = Modifier.height(5.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            availableFonts.forEach { font ->
+                                val picked = config.defaultFontId == font.id
+                                val fam = remember(font.id, availableFonts) {
+                                    com.example.media.FontResolver.resolveComposeFont(font.id, availableFonts)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (picked) AmberContainer else ActiveRail)
+                                        .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                        .clickable { config = config.copy(defaultFontId = font.id) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Text(font.displayName, fontFamily = fam, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(
+                            Triple("Bold", config.outroBold) { config = config.copy(outroBold = !config.outroBold) },
+                            Triple("Italic", config.outroItalic) { config = config.copy(outroItalic = !config.outroItalic) },
+                            Triple("UPPERCASE", config.outroUppercase) { config = config.copy(outroUppercase = !config.outroUppercase) }
+                        ).forEach { (label, active, onToggle) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (active) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (active) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { onToggle() }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, color = if (active) CinemaAmber else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("Accent & Text Color", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        colorPalette.forEach { argb ->
+                            val picked = config.primaryColorArgb == argb
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (picked) 2.5.dp else 1.dp, if (picked) ChalkWhite else BorderHairline, CircleShape)
+                                    .clickable { config = config.copy(primaryColorArgb = argb) }
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text("Card Background Color", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        bgPalette.forEach { argb ->
+                            val picked = config.outroBgColorArgb == argb
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(if (picked) 2.5.dp else 1.dp, if (picked) CinemaAmber else BorderHairline, CircleShape)
+                                    .clickable { config = config.copy(outroBgColorArgb = argb) }
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Outro Duration", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Text("${(config.outroDurationMs / 1000f).roundToInt()}s", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                    }
+                    Slider(
+                        value = config.outroDurationMs.toFloat(),
+                        onValueChange = { config = config.copy(outroDurationMs = (it / 500f).roundToInt() * 500L) },
+                        valueRange = 2000f..10000f,
+                        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
+
                     OutlinedTextField(
                         value = config.editorName,
                         onValueChange = { config = config.copy(editorName = it) },
-                        label = { Text("Editor Name / Credit") },
+                        label = { Text("Editor Credit") },
                         singleLine = true,
                         colors = brandFieldColors(),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = config.instagramHandle,
+                            onValueChange = { config = config.copy(instagramHandle = it) },
+                            label = { Text("Instagram") },
+                            singleLine = true,
+                            colors = brandFieldColors(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = config.youtubeHandle,
+                            onValueChange = { config = config.copy(youtubeHandle = it) },
+                            label = { Text("YouTube") },
+                            singleLine = true,
+                            colors = brandFieldColors(),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = config.outroHeadline,
+                        onValueChange = { config = config.copy(outroHeadline = it) },
+                        label = { Text("Outro Call-to-Action") },
+                        singleLine = true,
+                        colors = brandFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = config.introHeadline,
+                        onValueChange = { config = config.copy(introHeadline = it) },
+                        label = { Text("Intro Headline") },
+                        singleLine = true,
+                        colors = brandFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveBrandKit(config)
+                                onInsertIntroCard(config)
+                                savedFeedback = "Intro card inserted at 00:00"
+                            },
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("brand_kit_insert_intro_button")
+                        ) {
+                            Icon(Icons.Default.MovieFilter, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("+ Intro", color = ChalkWhite)
+                        }
+                        Button(
+                            onClick = {
+                                onSaveBrandKit(config)
+                                onInsertOutroCard(config)
+                                savedFeedback = "${config.outroTemplate.label} outro inserted!"
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
+                            modifier = Modifier.weight(1.3f).height(48.dp).testTag("brand_kit_insert_outro_button")
+                        ) {
+                            Text("+ Add Outro to Timeline")
+                        }
+                    }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+                // =========================================================================
+                // TAB 1: STANDALONE CHANNEL LOGO OVERLAY
+                // =========================================================================
+                1 -> {
+                    Text("Logo Frame Shape", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        com.example.data.LogoFrameShape.entries.forEach { shape ->
+                            val picked = config.logoShape == shape
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(logoShape = shape) }
+                                    .padding(vertical = 8.dp)
+                                    .testTag("logo_shape_${shape.name.lowercase()}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(shape.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite, maxLines = 1)
+                            }
+                        }
+                    }
 
-            // 2. Custom Watermark Section (Instagram / YouTube / Channel / Page / Custom)
-            Text("Custom Watermark Platform", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                com.lumacut.shared.SharedWatermarkPlatform.entries.forEach { platform ->
-                    val picked = config.watermarkPlatform == platform
-                    val accentLong = platform.defaultAccentHex.removePrefix("#").toLongOrNull(16)?.or(0xFF000000L) ?: 0xFFFF0033L
-                    val chipColor = Color(accentLong)
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (picked) chipColor.copy(alpha = 0.22f) else ActiveRail)
-                            .border(1.dp, if (picked) chipColor else BorderHairline, RoundedCornerShape(8.dp))
-                            .clickable {
-                                config = config.copy(
-                                    watermarkPlatform = platform,
-                                    primaryColorArgb = accentLong,
-                                    watermarkText = if (config.watermarkText.isBlank()) platform.placeholderText else config.watermarkText
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text("Corner Placement", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        WatermarkCorner.entries.forEach { corner ->
+                            val picked = config.watermarkCorner == corner
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) AmberContainer else ActiveRail)
+                                    .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable { config = config.copy(watermarkCorner = corner) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Text(corner.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite)
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (config.logoGlowEnabled) AmberContainer else ActiveRail)
+                                .border(1.dp, if (config.logoGlowEnabled) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { config = config.copy(logoGlowEnabled = !config.logoGlowEnabled) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (config.logoGlowEnabled) "Drop Glow: ON" else "Drop Glow: OFF", style = MaterialTheme.typography.labelSmall, color = if (config.logoGlowEnabled) CinemaAmber else ChalkWhite)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (config.logoBorderEnabled) AmberContainer else ActiveRail)
+                                .border(1.dp, if (config.logoBorderEnabled) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { config = config.copy(logoBorderEnabled = !config.logoBorderEnabled) }
+                                .padding(vertical = 9.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (config.logoBorderEnabled) "Brand Rim: ON" else "Brand Rim: OFF", style = MaterialTheme.typography.labelSmall, color = if (config.logoBorderEnabled) CinemaAmber else ChalkWhite)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Logo Size", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Text("${(config.logoOverlayScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                    }
+                    Slider(
+                        value = config.logoOverlayScale,
+                        onValueChange = { config = config.copy(logoOverlayScale = it) },
+                        valueRange = 0.05f..0.55f,
+                        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Logo Opacity", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                        Text("${(config.watermarkOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                    }
+                    Slider(
+                        value = config.watermarkOpacity,
+                        onValueChange = { config = config.copy(watermarkOpacity = it) },
+                        valueRange = 0.10f..1f,
+                        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            if (config.logoUri.isNullOrBlank()) {
+                                logoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            } else {
+                                onSaveBrandKit(config)
+                                onInsertStandaloneLogo(config)
+                                savedFeedback = "Channel logo overlay added to timeline!"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("btn_add_standalone_logo_timeline")
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (config.logoUri.isNullOrBlank()) "Upload Channel Logo First" else "Add Logo Overlay to Timeline")
+                    }
+                }
+
+                // =========================================================================
+                // TAB 2: TEXT + LOGO BRAND WATERMARK
+                // =========================================================================
+                else -> {
+                    Text("Custom Watermark Platform", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.lumacut.shared.SharedWatermarkPlatform.entries.forEach { platform ->
+                            val picked = config.watermarkPlatform == platform
+                            val accentLong = platform.defaultAccentHex.removePrefix("#").toLongOrNull(16)?.or(0xFF000000L) ?: 0xFFFF0033L
+                            val chipColor = Color(accentLong)
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (picked) chipColor.copy(alpha = 0.22f) else ActiveRail)
+                                    .border(1.dp, if (picked) chipColor else BorderHairline, RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        config = config.copy(
+                                            watermarkPlatform = platform,
+                                            primaryColorArgb = accentLong,
+                                            watermarkText = if (config.watermarkText.isBlank()) platform.placeholderText else config.watermarkText
+                                        )
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "${platform.badgePrefix} · ${platform.label}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (picked) chipColor else ChalkWhite,
+                                    fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal
                                 )
                             }
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = config.watermarkText,
+                        onValueChange = { config = config.copy(watermarkText = it) },
+                        label = { Text("Watermark Handle (@insta / YouTube / Page)") },
+                        placeholder = { Text(config.watermarkPlatform.placeholderText) },
+                        singleLine = true,
+                        colors = brandFieldColors(),
+                        modifier = Modifier.fillMaxWidth().testTag("brand_watermark_text_input")
+                    )
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "${platform.badgePrefix} · ${platform.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (picked) chipColor else ChalkWhite,
-                            fontWeight = if (picked) FontWeight.Bold else FontWeight.Normal
-                        )
+                        Text("Opacity: ${(config.watermarkOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
+                        Text("Scale: ${(config.watermarkScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
                     }
-                }
-            }
+                    Slider(
+                        value = config.watermarkOpacity,
+                        onValueChange = { config = config.copy(watermarkOpacity = it) },
+                        valueRange = 0.15f..1f,
+                        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
+                    Slider(
+                        value = config.watermarkScale,
+                        onValueChange = { config = config.copy(watermarkScale = it) },
+                        valueRange = 0.6f..1.6f,
+                        colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
+                    )
 
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = config.watermarkText,
-                onValueChange = { config = config.copy(watermarkText = it) },
-                label = { Text("Custom Watermark Text (@insta / YouTube / Page)") },
-                placeholder = { Text(config.watermarkPlatform.placeholderText) },
-                singleLine = true,
-                colors = brandFieldColors(),
-                modifier = Modifier.fillMaxWidth().testTag("brand_watermark_text_input")
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-            // Live Watermark Badge Preview
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ObsidianBg)
-                    .border(1.dp, BorderHairline, RoundedCornerShape(10.dp))
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text("Live Badge:", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (config.showWatermarkPill) Color(0xAA0A0C10) else Color.Transparent)
-                        .border(1.dp, Color(config.primaryColorArgb).copy(alpha = config.watermarkOpacity), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (config.includeLogoInWatermark && !config.logoUri.isNullOrBlank()) {
-                        AsyncImage(
-                            model = config.logoUri,
-                            contentDescription = "Watermark Logo",
-                            modifier = Modifier.size(18.dp).clip(CircleShape)
-                        )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            onSaveBrandKit(config)
+                            onInsertWatermark(config)
+                            savedFeedback = "Watermark & logo inserted across timeline"
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("brand_kit_apply_watermark_button")
+                    ) {
+                        Icon(Icons.Default.Verified, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Apply Watermark + Logo to Timeline")
                     }
-                    Text(
-                        text = config.formattedWatermarkBadge.ifBlank { "@MyStudio" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(config.primaryColorArgb).copy(alpha = config.watermarkOpacity),
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Text("Brand Color", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                colorPalette.forEach { argb ->
-                    val picked = config.primaryColorArgb == argb
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(if (picked) 2.5.dp else 1.dp, if (picked) ChalkWhite else BorderHairline, CircleShape)
-                            .clickable { config = config.copy(primaryColorArgb = argb) }
-                    )
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Text("Watermark & Logo Placement", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                WatermarkCorner.entries.forEach { corner ->
-                    val picked = config.watermarkCorner == corner
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (picked) AmberContainer else ActiveRail)
-                            .border(1.dp, if (picked) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
-                            .clickable { config = config.copy(watermarkCorner = corner) }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(corner.label, style = MaterialTheme.typography.labelSmall, color = if (picked) CinemaAmber else ChalkWhite, maxLines = 1)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Opacity: ${(config.watermarkOpacity * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
-                Text("Scale: ${(config.watermarkScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, color = CinemaAmber)
-            }
-            Slider(
-                value = config.watermarkOpacity,
-                onValueChange = { config = config.copy(watermarkOpacity = it) },
-                valueRange = 0.2f..1f,
-                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
-            )
-            Slider(
-                value = config.watermarkScale,
-                onValueChange = { config = config.copy(watermarkScale = it) },
-                valueRange = 0.6f..1.6f,
-                colors = SliderDefaults.colors(thumbColor = CinemaAmber, activeTrackColor = CinemaAmber, inactiveTrackColor = ActiveRail)
-            )
-
-            Spacer(modifier = Modifier.height(10.dp))
-            // 3. Branded Outro Templates (Logo + Channel Name + Editor Name + Handles)
-            Text("Branded Outro Templates (Logo + Channel & Editor Credit)", style = MaterialTheme.typography.labelMedium, color = ChalkWhite, fontWeight = FontWeight.Bold)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                com.lumacut.shared.SharedOutroTemplate.entries.forEach { tpl ->
-                    val picked = config.outroTemplate == tpl
-                    val accent = Color(tpl.defaultAccentHex.removePrefix("#").toLongOrNull(16)?.or(0xFF000000L) ?: 0xFFFF0033L)
-                    Column(
-                        modifier = Modifier
-                            .width(148.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (picked) accent.copy(alpha = 0.18f) else ObsidianBg)
-                            .border(1.dp, if (picked) accent else BorderHairline, RoundedCornerShape(10.dp))
-                            .clickable {
-                                config = config.copy(
-                                    outroTemplate = tpl,
-                                    outroHeadline = tpl.defaultCta
-                                )
-                            }
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(tpl.label, style = MaterialTheme.typography.labelSmall, color = if (picked) accent else ChalkWhite, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(tpl.subtitle, style = MaterialTheme.typography.labelSmall, color = SilverMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = config.instagramHandle,
-                    onValueChange = { config = config.copy(instagramHandle = it) },
-                    label = { Text("Instagram Handle") },
-                    singleLine = true,
-                    colors = brandFieldColors(),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = config.youtubeHandle,
-                    onValueChange = { config = config.copy(youtubeHandle = it) },
-                    label = { Text("YouTube Channel") },
-                    singleLine = true,
-                    colors = brandFieldColors(),
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = config.outroHeadline,
-                onValueChange = { config = config.copy(outroHeadline = it) },
-                label = { Text("Outro Call-to-Action Text") },
-                singleLine = true,
-                colors = brandFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = config.introHeadline,
-                onValueChange = { config = config.copy(introHeadline = it) },
-                label = { Text("Intro Card Text") },
-                singleLine = true,
-                colors = brandFieldColors(),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(12.dp))
-            Button(
+            OutlinedButton(
                 onClick = {
                     onSaveBrandKit(config)
-                    savedFeedback = "Brand Kit saved for '${config.channelName}'"
+                    savedFeedback = "Brand Kit & Outro saved for '${config.channelName}'"
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = CinemaAmber, contentColor = OnAmber),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("brand_kit_save_button")
+                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("brand_kit_save_button")
             ) {
-                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Default.Save, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Save Brand Kit")
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            Text("1-Tap Timeline Actions", style = MaterialTheme.typography.labelMedium, color = SilverMuted)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = {
-                        onSaveBrandKit(config)
-                        onInsertWatermark(config)
-                        savedFeedback = "Watermark & logo inserted across timeline"
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("brand_kit_apply_watermark_button")
-                ) {
-                    Icon(Icons.Default.Verified, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Watermark", color = ChalkWhite, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = {
-                        onSaveBrandKit(config)
-                        onInsertIntroCard(config)
-                        savedFeedback = "Intro card inserted at 00:00"
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("brand_kit_insert_intro_button")
-                ) {
-                    Icon(Icons.Default.MovieFilter, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("+ Intro", color = ChalkWhite, maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = {
-                        onSaveBrandKit(config)
-                        onInsertOutroCard(config)
-                        savedFeedback = "${config.outroTemplate.label} outro inserted at end"
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("brand_kit_insert_outro_button")
-                ) {
-                    Text("+ Outro", color = ChalkWhite, maxLines = 1)
-                }
+                Text("Save Defaults", color = ChalkWhite)
             }
         }
     }

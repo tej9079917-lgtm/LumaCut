@@ -1138,6 +1138,7 @@ private fun FxTrackRow(
                             FxType.MAGNIFIER -> Icons.Default.Search
                             FxType.MOSAIC -> Icons.Default.GridOn
                             FxType.BLUR -> Icons.Default.BlurOn
+                            else -> Icons.Default.AutoAwesome
                         },
                         contentDescription = null,
                         tint = TrackFxViolet,

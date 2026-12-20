@@ -12,6 +12,7 @@ import com.example.model.ClipTransform
 import com.example.model.ColorAdjustments
 import com.example.model.FilterPreset
 import com.example.model.FxLayer
+import com.example.model.KeyframeEasing
 import com.example.model.MainClip
 import com.example.model.MainMediaType
 import com.example.model.MaskSettings
@@ -19,6 +20,8 @@ import com.example.model.OverlayLayer
 import com.example.model.OverlayType
 import com.example.model.PanZoomSpec
 import com.example.model.SafeZoneOverlay
+import com.example.model.SubtitleKeyframe
+import com.example.model.SubtitleTransitionType
 import com.example.model.TimelineDocument
 import com.example.model.TransformKeyframe
 import com.example.model.TransitionSpec
@@ -1138,6 +1141,60 @@ data class ApplyCaptionSizeToAllCommand(
                 captions = state.timeline.captions.map { cap ->
                     val prev = previousSizesById[cap.id]
                     if (prev != null) cap.copy(fontSizeSp = prev) else cap
+                }
+            )
+        )
+}
+
+data class CaptionAnimationSnapshot(
+    val entranceAnimation: SubtitleTransitionType,
+    val exitAnimation: SubtitleTransitionType,
+    val entranceDurationMs: Long,
+    val exitDurationMs: Long,
+    val animationEasing: KeyframeEasing,
+    val keyframes: List<SubtitleKeyframe>
+)
+
+data class ApplyCaptionAnimationToAllCommand(
+    val target: CaptionAnimationSnapshot,
+    val previousById: Map<String, CaptionAnimationSnapshot>,
+    override val label: String = "Apply Animation to All Captions",
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val category: CommandCategory = CommandCategory.CAPTIONS
+    override val mergeKey: String? = null
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                captions = state.timeline.captions.map { cap ->
+                    cap.copy(
+                        entranceAnimation = target.entranceAnimation,
+                        exitAnimation = target.exitAnimation,
+                        entranceDurationMs = target.entranceDurationMs,
+                        exitDurationMs = target.exitDurationMs,
+                        animationEasing = target.animationEasing,
+                        keyframes = target.keyframes
+                    )
+                }
+            )
+        )
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                captions = state.timeline.captions.map { cap ->
+                    val prev = previousById[cap.id]
+                    if (prev != null) {
+                        cap.copy(
+                            entranceAnimation = prev.entranceAnimation,
+                            exitAnimation = prev.exitAnimation,
+                            entranceDurationMs = prev.entranceDurationMs,
+                            exitDurationMs = prev.exitDurationMs,
+                            animationEasing = prev.animationEasing,
+                            keyframes = prev.keyframes
+                        )
+                    } else cap
                 }
             )
         )

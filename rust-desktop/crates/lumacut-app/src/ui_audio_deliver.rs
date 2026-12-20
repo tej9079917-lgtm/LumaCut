@@ -547,18 +547,55 @@ fn render_fairlight_mixer_and_dsp(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     );
                     ui.add_space(4.0);
 
-                    // 5-Band Parametric EQ
+                    // 7-Band Parametric EQ + 7 Pro Presets + HPF/LPF
                     inset_panel_frame().show(ui, |ui| {
-                        ui.checkbox(&mut ch.eq_enabled, "5-Band Parametric EQ");
+                        ui.checkbox(&mut ch.eq_enabled, "7-Band Parametric EQ (60Hz – 14kHz)");
                         if ch.eq_enabled {
-                            let labels = ["80Hz", "250Hz", "1kHz", "4kHz", "12kHz"];
+                            ui.horizontal_wrapped(|ui| {
+                                let presets: [(&str, f32, [f32; 5], f32); 7] = [
+                                    ("Flat", 0.0, [0.0, 0.0, 0.0, 0.0, 0.0], 0.0),
+                                    ("Broadcast", -3.0, [1.5, -1.5, 1.0, 3.0, 2.5], 2.0),
+                                    ("Podcast Warm", 2.0, [2.5, -1.0, 0.5, 2.5, 1.5], 1.0),
+                                    ("Cinema Bass", 5.5, [3.0, -1.0, 0.0, 1.5, 2.0], 2.5),
+                                    ("Crisp Voice", -4.0, [-1.0, -1.5, 1.5, 4.0, 3.5], 3.0),
+                                    ("Phone Lo-Fi", -12.0, [-6.0, 3.5, 5.0, 2.0, -8.0], -12.0),
+                                    ("Music Duck", -2.0, [-1.5, -3.5, -4.5, -2.5, 0.5], 1.0),
+                                ];
+                                for (name, sub, mid5, air) in presets {
+                                    if ui
+                                        .small_button(RichText::new(name).size(9.0).color(CHALK_WHITE))
+                                        .clicked()
+                                    {
+                                        ch.eq_sub_60_db = sub;
+                                        ch.eq_bands_db = mid5;
+                                        ch.eq_air_14k_db = air;
+                                    }
+                                }
+                            });
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Slider::new(&mut ch.eq_sub_60_db, -12.0..=12.0).text("60Hz Sub"),
+                            );
+                            let labels = ["160Hz Low", "400Hz Mud", "1kHz Mid", "3kHz Pres", "8kHz Bril"];
                             for (idx, lbl) in labels.iter().enumerate() {
                                 ui.add(
                                     egui::Slider::new(&mut ch.eq_bands_db[idx], -12.0..=12.0)
                                         .text(*lbl),
                                 );
                             }
+                            ui.add(
+                                egui::Slider::new(&mut ch.eq_air_14k_db, -12.0..=12.0).text("14kHz Air"),
+                            );
                         }
+                        ui.add_space(3.0);
+                        ui.add(
+                            egui::Slider::new(&mut ch.high_pass_hz, 0.0..=300.0)
+                                .text("HPF Cut Hz"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut ch.low_pass_hz, 2000.0..=20000.0)
+                                .text("LPF Cut Hz"),
+                        );
                     });
                     ui.add_space(4.0);
 
@@ -575,6 +612,18 @@ fn render_fairlight_mixer_and_dsp(ui: &mut egui::Ui, state: &mut LumaCutState) {
                                 egui::Slider::new(&mut ch.compressor_ratio, 1.2..=12.0)
                                     .text("Ratio :1"),
                             );
+                            ui.add(
+                                egui::Slider::new(&mut ch.comp_attack_ms, 1.0..=150.0)
+                                    .text("Attack ms"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut ch.comp_release_ms, 20.0..=800.0)
+                                    .text("Release ms"),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut ch.comp_makeup_db, 0.0..=18.0)
+                                    .text("Makeup dB"),
+                            );
                         }
                         ui.checkbox(&mut ch.limiter_enabled, "Brickwall Limiter");
                         if ch.limiter_enabled {
@@ -584,19 +633,49 @@ fn render_fairlight_mixer_and_dsp(ui: &mut egui::Ui, state: &mut LumaCutState) {
                             );
                         }
                         ui.checkbox(&mut ch.noise_gate_enabled, "Noise Gate");
+                        if ch.noise_gate_enabled {
+                            ui.add(
+                                egui::Slider::new(&mut ch.gate_threshold_db, -70.0..=-10.0)
+                                    .text("Gate Thresh dB"),
+                            );
+                        }
                     });
                     ui.add_space(4.0);
 
-                    // Cleanup & Creative FX
+                    // Cleanup, Space FX & Broadcast LUFS Targets
                     inset_panel_frame().show(ui, |ui| {
-                        ui.label(RichText::new("Cleanup & Space FX").strong().color(TRACK_VFX_VIOLET).size(10.5));
+                        ui.label(RichText::new("Cleanup, Space FX & LUFS").strong().color(TRACK_VFX_VIOLET).size(10.5));
                         ui.horizontal_wrapped(|ui| {
                             ui.checkbox(&mut ch.noise_reduction_enabled, "AI Denoise");
                             ui.checkbox(&mut ch.deesser_enabled, "De-Esser");
-                            ui.checkbox(&mut ch.loudnorm_enabled, "Loudnorm -14 LUFS");
+                            ui.checkbox(&mut ch.loudnorm_enabled, "Loudnorm");
                         });
-                        ui.add(egui::Slider::new(&mut ch.reverb_wet, 0.0..=1.0).text("Room Reverb"));
-                        ui.add(egui::Slider::new(&mut ch.delay_ms, 0.0..=500.0).text("Echo Delay ms"));
+                        if ch.deesser_enabled {
+                            ui.add(
+                                egui::Slider::new(&mut ch.deesser_amount, 0.0..=1.0)
+                                    .text("De-Esser Amt"),
+                            );
+                        }
+                        if ch.loudnorm_enabled {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Target:").color(SILVER_MUTED).size(9.5));
+                                for (lbl, lufs) in [
+                                    ("-14 YT", -14.0_f32),
+                                    ("-16 Pod", -16.0_f32),
+                                    ("-23 TV", -23.0_f32),
+                                    ("-9 Club", -9.0_f32),
+                                ] {
+                                    if tab_chip(ui, lbl, (ch.target_lufs - lufs).abs() < 0.5) {
+                                        ch.target_lufs = lufs;
+                                    }
+                                }
+                            });
+                        }
+                        ui.add(egui::Slider::new(&mut ch.reverb_wet, 0.0..=1.0).text("Reverb Wet"));
+                        ui.add(egui::Slider::new(&mut ch.reverb_room_size, 0.1..=1.0).text("Room Size"));
+                        ui.add(egui::Slider::new(&mut ch.delay_ms, 0.0..=600.0).text("Echo Delay ms"));
+                        ui.add(egui::Slider::new(&mut ch.echo_feedback, 0.05..=0.85).text("Echo Feedback"));
+                        ui.add(egui::Slider::new(&mut ch.auto_duck_db, -24.0..=0.0).text("Auto-Duck dB"));
                     });
                     ui.add_space(4.0);
 

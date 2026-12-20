@@ -3727,6 +3727,15 @@ class EditorViewModel(
                 FxType.MAGNIFIER -> 0.55f
                 FxType.MOSAIC -> 0.50f
                 FxType.BLUR -> 0.55f
+                FxType.GLOW_BLOOM -> 0.62f
+                FxType.CHROMATIC_ABERRATION -> 0.45f
+                FxType.GLITCH_VHS -> 0.60f
+                FxType.LIGHT_LEAK -> 0.58f
+                FxType.VIGNETTE_FOCUS -> 0.65f
+                FxType.LENS_DISTORTION -> 0.45f
+                FxType.CAMERA_SHAKE -> 0.48f
+                FxType.KALEIDOSCOPE -> 0.50f
+                FxType.DUOTONE_HALFTONE -> 0.60f
             },
             magnification = 2.0f,
             feather = 0.14f,
@@ -4172,6 +4181,47 @@ class EditorViewModel(
         _uiState.update {
             it.copy(
                 autoCaptionStatus = "Applied ${clamped.toInt()}sp to ${existing.size} captions (tap Undo to revert)",
+                autoCaptionError = null
+            )
+        }
+        return existing.size
+    }
+
+    /**
+     * Applies the selected caption's In/Out transitions, durations, easing, and custom keyframes
+     * to every caption on the timeline in a single atomic undoable command.
+     */
+    fun applyCaptionAnimationToAll(source: CaptionClip): Int {
+        val existing = _uiState.value.timeline.captions
+        if (existing.isEmpty()) return 0
+        val target = com.example.history.CaptionAnimationSnapshot(
+            entranceAnimation = source.entranceAnimation,
+            exitAnimation = source.exitAnimation,
+            entranceDurationMs = source.entranceDurationMs,
+            exitDurationMs = source.exitDurationMs,
+            animationEasing = source.animationEasing,
+            keyframes = source.keyframes
+        )
+        val previousMap = existing.associate { cap ->
+            cap.id to com.example.history.CaptionAnimationSnapshot(
+                entranceAnimation = cap.entranceAnimation,
+                exitAnimation = cap.exitAnimation,
+                entranceDurationMs = cap.entranceDurationMs,
+                exitDurationMs = cap.exitDurationMs,
+                animationEasing = cap.animationEasing,
+                keyframes = cap.keyframes
+            )
+        }
+        dispatchCommand(
+            command = com.example.history.ApplyCaptionAnimationToAllCommand(
+                target = target,
+                previousById = previousMap,
+                label = "Apply ${source.entranceAnimation.displayName}/${source.exitAnimation.displayName} to All"
+            )
+        )
+        _uiState.update {
+            it.copy(
+                autoCaptionStatus = "Applied ${source.entranceAnimation.displayName} → ${source.exitAnimation.displayName} to ${existing.size} captions",
                 autoCaptionError = null
             )
         }
@@ -5153,18 +5203,55 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * Inserts a standalone Channel Logo overlay onto the timeline spanning the full sequence
+     * (or 6s minimum) with the user's chosen corner, scale, opacity, and frame shape.
+     */
+    fun insertStandaloneLogoOverlay(config: BrandKitConfig) {
+        val uri = config.logoUri
+        if (uri.isNullOrBlank()) {
+            _feedback.tryEmit("Upload a channel logo image first")
+            return
+        }
+        val state = _uiState.value
+        val dur = state.timeline.totalDurationMs.coerceAtLeast(6000L)
+        val baseZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+        val normalizedScale = (config.logoOverlayScale * 2.2f).coerceIn(0.12f, 1.4f)
+        val logoLayer = OverlayLayer(
+            type = OverlayType.IMAGE,
+            displayName = "${config.channelName} Logo",
+            imageUri = uri,
+            startTimeMs = 0L,
+            durationMs = dur,
+            offsetX = config.watermarkCorner.offsetX,
+            offsetY = config.watermarkCorner.offsetY,
+            scale = normalizedScale,
+            opacity = config.watermarkOpacity.coerceIn(0.10f, 1f),
+            cornerRadiusDp = config.logoShape.cornerDp,
+            hasDropShadow = config.logoGlowEnabled,
+            zIndex = baseZ
+        )
+        historyManager.breakCoalescing()
+        dispatchCommand(
+            AddOverlayCommand(logoLayer, "Add Channel Logo Overlay"),
+            newSelection = SelectedItem.OverlayItem(logoLayer.id)
+        )
+        _feedback.tryEmit("Added standalone ${config.channelName} logo (${config.watermarkCorner.label})")
+    }
+
     fun insertBrandKitCard(config: BrandKitConfig, isIntro: Boolean) {
         val state = _uiState.value
-        val cardDur = if (isIntro) 3500L else config.outroDurationMs.coerceIn(2500L, 10_000L)
+        val cardDur = if (isIntro) 3500L else config.outroDurationMs.coerceIn(2000L, 10_000L)
         val totalDur = state.timeline.totalDurationMs.coerceAtLeast(cardDur)
         val start = if (isIntro) 0L else (totalDur - cardDur).coerceAtLeast(0L)
         val baseZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
 
-        val composedText = if (isIntro) {
+        val iconPrefix = if (!isIntro && config.outroIcon.symbol.isNotEmpty()) "${config.outroIcon.symbol}  " else ""
+        val rawComposed = if (isIntro) {
             "${config.introHeadline}\n${config.channelName}"
         } else {
             buildString {
-                append(config.channelName)
+                append("$iconPrefix${config.channelName}")
                 if (config.editorName.isNotBlank()) append("\n${config.editorName}")
                 append("\n${config.outroHeadline.ifBlank { config.outroTemplate.defaultCta }}")
                 val socials = listOfNotNull(
@@ -5174,6 +5261,26 @@ class EditorViewModel(
                 if (socials.isNotEmpty()) append("\n${socials.joinToString("  •  ")}")
             }
         }
+        val composedText = if (!isIntro && config.outroUppercase) rawComposed.uppercase() else rawComposed
+
+        val motionPreset = if (isIntro) {
+            TextMotionPreset.POP_SPRING
+        } else {
+            when (config.outroMotion) {
+                com.example.data.OutroMotionPreset.SLIDE_UP_GLIDE -> TextMotionPreset.SLIDE_UP
+                com.example.data.OutroMotionPreset.ELASTIC_POP,
+                com.example.data.OutroMotionPreset.CINEMA_ZOOM -> TextMotionPreset.POP_SPRING
+                com.example.data.OutroMotionPreset.WHIP_PAN -> TextMotionPreset.SLIDE_LEFT
+                com.example.data.OutroMotionPreset.NEON_PULSE,
+                com.example.data.OutroMotionPreset.GLITCH_ENTER -> TextMotionPreset.KINETIC_PULSE
+                com.example.data.OutroMotionPreset.SPLIT_CURTAIN -> TextMotionPreset.TRACKING_EXPAND
+                else -> if (config.outroTextEffect == com.example.data.OutroTextEffect.TYPEWRITER) {
+                    TextMotionPreset.TYPEWRITER
+                } else {
+                    TextMotionPreset.FADE_IN
+                }
+            }
+        }
 
         val card = OverlayLayer(
             type = OverlayType.TEXT,
@@ -5181,10 +5288,15 @@ class EditorViewModel(
             text = composedText,
             fontId = config.defaultFontId,
             fontSizeSp = if (isIntro) 34f else 26f,
-            textColorArgb = config.primaryColorArgb,
+            textColorArgb = if (isIntro) config.primaryColorArgb else config.outroTextColorArgb,
+            strokeColorArgb = config.primaryColorArgb,
+            hasStroke = config.outroTextEffect == com.example.data.OutroTextEffect.OUTLINE_BOLD ||
+                config.outroTextEffect == com.example.data.OutroTextEffect.NEON_GLOW,
+            hasDropShadow = config.outroTextEffect == com.example.data.OutroTextEffect.CINEMA_SHADOW ||
+                config.outroTextEffect == com.example.data.OutroTextEffect.NEON_GLOW,
             hasBackground = true,
-            backgroundColorArgb = 0xDD0A0C10,
-            textMotionPreset = if (isIntro) TextMotionPreset.POP_SPRING else TextMotionPreset.SLIDE_UP,
+            backgroundColorArgb = config.outroBgColorArgb,
+            textMotionPreset = motionPreset,
             startTimeMs = start,
             durationMs = cardDur,
             offsetX = 0f,
@@ -5206,8 +5318,10 @@ class EditorViewModel(
                 durationMs = cardDur,
                 offsetX = 0f,
                 offsetY = -0.22f,
-                scale = 0.44f,
+                scale = (config.logoOverlayScale * 1.85f).coerceIn(0.24f, 0.72f),
                 opacity = 1f,
+                cornerRadiusDp = config.logoShape.cornerDp,
+                hasDropShadow = config.logoGlowEnabled,
                 zIndex = baseZ + 1
             )
             dispatchCommand(
@@ -5219,7 +5333,7 @@ class EditorViewModel(
         seekTo(start)
         _feedback.tryEmit(
             if (isIntro) "Inserted Brand Intro card at 00:00"
-            else "Inserted ${config.outroTemplate.label} outro (${cardDur / 1000L}s)"
+            else "Inserted ${config.outroTemplate.label} outro (${config.outroMotion.label} · ${cardDur / 1000L}s)"
         )
     }
 

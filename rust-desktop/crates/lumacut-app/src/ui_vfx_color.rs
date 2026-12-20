@@ -1,5 +1,7 @@
 use crate::editor_state::{ColorToolTab, LumaCutState, ScopeKind, Selection};
-use crate::models::{ColorNode, ColorSpace, PowerWindowShape, VfxNodeKind};
+use crate::models::{
+    ColorNode, ColorSpace, CompositeMode, PowerWindowShape, VfxNodeKind, HSL_BAND_LABELS,
+};
 use crate::theme::{
     inset_panel_frame, studio_card_frame, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
     ELEVATED_CTRL, ERROR_CRIMSON, GRAPHITE_CANVAS, ON_LIME, PANEL_SURFACE, PRO_CRIMSON,
@@ -265,6 +267,38 @@ fn render_vfx_inspector_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                                 egui::Slider::new(&mut node.secondary, 0.0..=1.0)
                                     .text("Softness / Blend"),
                             );
+                            egui::ComboBox::from_id_salt("vfx_blend_mode_combo")
+                                .selected_text(format!("Blend: {}", node.blend_mode.label()))
+                                .show_ui(ui, |ui| {
+                                    for bm in CompositeMode::ALL {
+                                        ui.selectable_value(&mut node.blend_mode, bm, bm.label());
+                                    }
+                                });
+                            ui.checkbox(&mut node.invert_mask, "Invert Mask / Matte");
+                            if matches!(
+                                node.kind,
+                                VfxNodeKind::CameraShake
+                                    | VfxNodeKind::GlitchVhs
+                                    | VfxNodeKind::LightLeak
+                                    | VfxNodeKind::Kaleidoscope
+                                    | VfxNodeKind::MotionBlur
+                            ) {
+                                ui.add(
+                                    egui::Slider::new(&mut node.anim_speed, 0.1..=4.0)
+                                        .text("Anim Speed"),
+                                );
+                            }
+                            if matches!(
+                                node.kind,
+                                VfxNodeKind::Glow
+                                    | VfxNodeKind::LightLeak
+                                    | VfxNodeKind::DuotoneHalftone
+                            ) {
+                                ui.horizontal(|ui| {
+                                    ui.label("Accent Hex:");
+                                    ui.text_edit_singleline(&mut node.accent_hex);
+                                });
+                            }
                             if matches!(node.kind, VfxNodeKind::ChromaKey | VfxNodeKind::Text3D) {
                                 ui.horizontal(|ui| {
                                     ui.label(if node.kind == VfxNodeKind::ChromaKey {
@@ -342,6 +376,17 @@ fn render_vfx_inspector_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 clip.vfx_graph
                     .insert_node_before_output(VfxNodeKind::ChromaticAberration);
                 clip.vfx_graph.insert_node_before_output(VfxNodeKind::ShapeMask);
+            }
+            if ui.button("✦ Cyberpunk Glitch (VHS + Chromatic + Vignette)").clicked() {
+                clip.vfx_graph.insert_node_before_output(VfxNodeKind::GlitchVhs);
+                clip.vfx_graph
+                    .insert_node_before_output(VfxNodeKind::ChromaticAberration);
+                clip.vfx_graph.insert_node_before_output(VfxNodeKind::Vignette);
+            }
+            if ui.button("✦ Action Handheld (Shake + Light Leak + Motion Blur)").clicked() {
+                clip.vfx_graph.insert_node_before_output(VfxNodeKind::CameraShake);
+                clip.vfx_graph.insert_node_before_output(VfxNodeKind::LightLeak);
+                clip.vfx_graph.insert_node_before_output(VfxNodeKind::MotionBlur);
             }
             if ui.button("↺ Reset Node Graph").clicked() {
                 clip.vfx_graph = crate::models::VfxNodeGraph::default();
@@ -525,6 +570,133 @@ fn render_color_gallery_and_luts(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     }
                 }
             });
+
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("One-Tap Cinematic Looks (12)")
+                .strong()
+                .color(TRACK_TITLE_AMBER)
+                .size(11.0),
+        );
+        ui.add_space(3.0);
+        let look_node_idx = state.selected_color_node_idx;
+        let looks: [(&str, fn(&mut ColorNode)); 12] = [
+            ("Teal & Orange", |n| {
+                n.contrast = 1.18;
+                n.saturation = 1.15;
+                n.vibrance = 0.20;
+                n.split_shadow_hue = 200.0;
+                n.split_shadow_amt = 0.45;
+                n.split_highlight_hue = 36.0;
+                n.split_highlight_amt = 0.40;
+            }),
+            ("Kodak 2383", |n| {
+                n.contrast = 1.24;
+                n.saturation = 1.08;
+                n.temperature = 0.14;
+                n.split_shadow_hue = 215.0;
+                n.split_shadow_amt = 0.28;
+                n.split_highlight_hue = 44.0;
+                n.split_highlight_amt = 0.26;
+                n.vignette_strength = 0.22;
+            }),
+            ("Fuji Eterna", |n| {
+                n.contrast = 0.96;
+                n.saturation = 0.90;
+                n.tint = -0.10;
+                n.shadows = 0.14;
+                n.split_shadow_hue = 165.0;
+                n.split_shadow_amt = 0.24;
+            }),
+            ("Noir B&W", |n| {
+                n.saturation = 0.0;
+                n.contrast = 1.42;
+                n.clarity = 0.35;
+                n.vignette_strength = 0.38;
+            }),
+            ("Cyber Neon", |n| {
+                n.contrast = 1.28;
+                n.saturation = 1.35;
+                n.vibrance = 0.35;
+                n.split_shadow_hue = 275.0;
+                n.split_shadow_amt = 0.50;
+                n.split_highlight_hue = 185.0;
+                n.split_highlight_amt = 0.42;
+            }),
+            ("Golden Hour", |n| {
+                n.temperature = 0.38;
+                n.exposure = 0.12;
+                n.saturation = 1.16;
+                n.split_highlight_hue = 40.0;
+                n.split_highlight_amt = 0.45;
+            }),
+            ("Arctic Blue", |n| {
+                n.temperature = -0.36;
+                n.contrast = 1.12;
+                n.dehaze = 0.24;
+                n.split_shadow_hue = 210.0;
+                n.split_shadow_amt = 0.40;
+            }),
+            ("Vintage 70s", |n| {
+                n.contrast = 0.92;
+                n.saturation = 0.86;
+                n.temperature = 0.24;
+                n.shadows = 0.20;
+                n.vignette_strength = 0.30;
+            }),
+            ("Bleach Bypass", |n| {
+                n.saturation = 0.48;
+                n.contrast = 1.46;
+                n.clarity = 0.45;
+                n.dehaze = 0.22;
+            }),
+            ("Emerald Cinema", |n| {
+                n.contrast = 1.16;
+                n.tint = -0.18;
+                n.split_shadow_hue = 155.0;
+                n.split_shadow_amt = 0.38;
+                n.split_highlight_hue = 48.0;
+                n.split_highlight_amt = 0.20;
+            }),
+            ("Warm Portrait", |n| {
+                n.temperature = 0.18;
+                n.vibrance = 0.22;
+                n.clarity = -0.12;
+                n.highlights = -0.10;
+            }),
+            ("Moody Matte", |n| {
+                n.contrast = 0.94;
+                n.exposure = -0.14;
+                n.saturation = 0.78;
+                n.shadows = 0.18;
+                n.vignette_strength = 0.32;
+            }),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (name, apply_fn) in looks {
+                if ui
+                    .small_button(RichText::new(name).color(CHALK_WHITE).size(9.5))
+                    .clicked()
+                {
+                    state.push_undo_snapshot();
+                    if let Some(c) = state.selected_video_clip_mut() {
+                        if c.color_graph.nodes.is_empty() {
+                            c.color_graph
+                                .nodes
+                                .push(ColorNode::new_corrector(0, "01 Primary"));
+                        }
+                        let idx = look_node_idx.min(c.color_graph.nodes.len() - 1);
+                        let label = c.color_graph.nodes[idx].label.clone();
+                        let mut fresh = ColorNode::new_corrector(idx, label);
+                        apply_fn(&mut fresh);
+                        c.color_graph.nodes[idx] = fresh;
+                        state.status_banner = format!("Applied '{name}' cinematic look");
+                    }
+                }
+            }
+        });
 
         ui.add_space(6.0);
         ui.separator();
@@ -812,7 +984,9 @@ fn render_color_bottom_deck(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         (ColorToolTab::PrimaryWheels, "Primary Wheels"),
                         (ColorToolTab::LogHdr, "Log / HDR"),
                         (ColorToolTab::Curves, "Curves"),
-                        (ColorToolTab::QualifierHsl, "Qualifier - HSL"),
+                        (ColorToolTab::QualifierHsl, "Qualifier"),
+                        (ColorToolTab::HslSecondary, "8-Band HSL"),
+                        (ColorToolTab::SplitToningOptics, "Split Tone & Optics"),
                         (ColorToolTab::PowerWindows, "Power Windows"),
                     ];
                     for (t, lbl) in tabs {
@@ -825,6 +999,7 @@ fn render_color_bottom_deck(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
                 let node_idx = state.selected_color_node_idx;
                 let tool_tab = state.color_tool_tab;
+                let mut sel_hsl_band = state.selected_hsl_band_idx.min(7);
                 let Some(clip) = state.selected_video_clip_mut() else {
                     ui.label(RichText::new("Select a video clip above to start grading.").color(SLATE_DIM));
                     return;
@@ -883,6 +1058,82 @@ fn render_color_bottom_deck(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         ColorToolTab::QualifierHsl => {
                             render_hsl_qualifier_panel(ui, node);
                         }
+                        ColorToolTab::HslSecondary => {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("8-Band Secondary HSL Mixer")
+                                        .strong()
+                                        .color(ELECTRIC_LIME)
+                                        .size(11.5),
+                                );
+                                if ui.small_button("Reset Band").clicked() {
+                                    node.hsl_bands[sel_hsl_band] = [0.0, 0.0, 0.0];
+                                }
+                                if ui.small_button("Reset All 8 Bands").clicked() {
+                                    node.hsl_bands = [[0.0; 3]; 8];
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                for (idx, name) in HSL_BAND_LABELS.iter().enumerate() {
+                                    if tab_chip(ui, name, sel_hsl_band == idx) {
+                                        sel_hsl_band = idx;
+                                    }
+                                }
+                            });
+                            ui.add_space(6.0);
+                            let band_name = HSL_BAND_LABELS[sel_hsl_band];
+                            let band = &mut node.hsl_bands[sel_hsl_band];
+                            ui.add(
+                                egui::Slider::new(&mut band[0], -30.0..=30.0)
+                                    .text(format!("{band_name} Hue (°)")),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut band[1], -1.0..=1.0)
+                                    .text(format!("{band_name} Saturation")),
+                            );
+                            ui.add(
+                                egui::Slider::new(&mut band[2], -1.0..=1.0)
+                                    .text(format!("{band_name} Luminance")),
+                            );
+                        }
+                        ColorToolTab::SplitToningOptics => {
+                            ui.label(
+                                RichText::new("Pro Optics & Dual Split Toning")
+                                    .strong()
+                                    .color(ELECTRIC_LIME)
+                                    .size(11.5),
+                            );
+                            ui.add_space(4.0);
+                            egui::Grid::new("optics_split_grid")
+                                .num_columns(2)
+                                .spacing([14.0, 4.0])
+                                .show(ui, |ui| {
+                                    ui.add(egui::Slider::new(&mut node.vibrance, -1.0..=1.0).text("Vibrance"));
+                                    ui.add(egui::Slider::new(&mut node.clarity, -1.0..=1.0).text("Clarity"));
+                                    ui.end_row();
+                                    ui.add(egui::Slider::new(&mut node.dehaze, -1.0..=1.0).text("Dehaze"));
+                                    ui.add(egui::Slider::new(&mut node.vignette_strength, 0.0..=1.0).text("Vignette"));
+                                    ui.end_row();
+                                    ui.add(egui::Slider::new(&mut node.split_shadow_hue, 0.0..=360.0).text("Shadow Hue °"));
+                                    ui.add(egui::Slider::new(&mut node.split_shadow_amt, 0.0..=1.0).text("Shadow Tint Amt"));
+                                    ui.end_row();
+                                    ui.add(egui::Slider::new(&mut node.split_highlight_hue, 0.0..=360.0).text("Highlight Hue °"));
+                                    ui.add(egui::Slider::new(&mut node.split_highlight_amt, 0.0..=1.0).text("Highlight Amt"));
+                                    ui.end_row();
+                                    ui.add(egui::Slider::new(&mut node.split_balance, -1.0..=1.0).text("Split Balance"));
+                                    if ui.small_button("Reset Optics & Split").clicked() {
+                                        node.vibrance = 0.0;
+                                        node.clarity = 0.0;
+                                        node.dehaze = 0.0;
+                                        node.vignette_strength = 0.0;
+                                        node.split_shadow_amt = 0.0;
+                                        node.split_highlight_amt = 0.0;
+                                        node.split_balance = 0.0;
+                                    }
+                                    ui.end_row();
+                                });
+                        }
                         ColorToolTab::PowerWindows => {
                             ui.label(
                                 RichText::new("Power Windows & Mask Vignette")
@@ -902,6 +1153,7 @@ fn render_color_bottom_deck(ui: &mut egui::Ui, state: &mut LumaCutState) {
                             ui.checkbox(&mut node.window_invert, "Invert Power Window Mask");
                         }
                     });
+                state.selected_hsl_band_idx = sel_hsl_band;
             });
         });
 

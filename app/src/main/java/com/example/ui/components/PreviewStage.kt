@@ -1373,6 +1373,131 @@ private fun FullFrameFxOverlay(fx: FxLayer) {
                 )
             }
         }
+        FxType.GLOW_BLOOM -> {
+            val tint = Color(fx.accentColorArgb)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                tint.copy(alpha = (0.28f * fx.intensity * fx.opacity).coerceIn(0f, 0.55f)),
+                                Color.White.copy(alpha = (0.12f * fx.intensity * fx.opacity).coerceIn(0f, 0.25f)),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .testTag("full_fx_glow_${fx.id}")
+            )
+        }
+        FxType.CHROMATIC_ABERRATION -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_chromatic_${fx.id}")) {
+                val edgeW = (size.width * 0.045f * fx.intensity).coerceAtLeast(4f)
+                val alpha = (0.34f * fx.intensity * fx.opacity).coerceIn(0.05f, 0.5f)
+                drawRect(Color(0xFFFF1744).copy(alpha = alpha), Offset.Zero, Size(edgeW, size.height))
+                drawRect(Color(0xFF00E5FF).copy(alpha = alpha), Offset(size.width - edgeW, 0f), Size(edgeW, size.height))
+            }
+        }
+        FxType.GLITCH_VHS -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_glitch_${fx.id}")) {
+                val alpha = (0.18f + fx.intensity * 0.28f) * fx.opacity
+                val step = (size.height / 18f).coerceAtLeast(6f)
+                var y = 0f
+                var row = 0
+                while (y < size.height) {
+                    if (row % 3 == 0) {
+                        drawRect(Color(0xFF00E5FF).copy(alpha = alpha * 0.45f), Offset(0f, y), Size(size.width, 2f))
+                    } else if (row % 5 == 0) {
+                        drawRect(Color(0xFFFF006E).copy(alpha = alpha * 0.55f), Offset(size.width * 0.08f, y), Size(size.width * 0.72f, 4f))
+                    }
+                    y += step
+                    row++
+                }
+            }
+        }
+        FxType.LIGHT_LEAK -> {
+            val tint = Color(fx.accentColorArgb)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                tint.copy(alpha = (0.48f * fx.intensity * fx.opacity).coerceIn(0f, 0.65f)),
+                                Color(0xFFFF5722).copy(alpha = (0.20f * fx.intensity * fx.opacity).coerceIn(0f, 0.35f)),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .testTag("full_fx_light_leak_${fx.id}")
+            )
+        }
+        FxType.VIGNETTE_FOCUS -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = (0.68f * fx.intensity * fx.opacity).coerceIn(0.1f, 0.85f))
+                            )
+                        )
+                    )
+                    .testTag("full_fx_vignette_${fx.id}")
+            )
+        }
+        FxType.LENS_DISTORTION -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_lens_warp_${fx.id}")) {
+                val stroke = (2.dp.toPx() * (1f + fx.intensity))
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.24f * fx.opacity),
+                    radius = size.minDimension * (0.48f - fx.intensity * 0.08f),
+                    style = Stroke(width = stroke)
+                )
+            }
+        }
+        FxType.CAMERA_SHAKE -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(2.dp, CinemaAmber.copy(alpha = 0.38f * fx.opacity), RoundedCornerShape(6.dp))
+                    .testTag("full_fx_shake_${fx.id}")
+            )
+        }
+        FxType.KALEIDOSCOPE -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_kaleidoscope_${fx.id}")) {
+                val facets = (4 + (fx.intensity * 8).roundToInt()).coerceIn(4, 12)
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val r = size.maxDimension * 0.7f
+                for (i in 0 until facets) {
+                    val rad = (i * (360.0 / facets)) * kotlin.math.PI / 180.0
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.25f * fx.opacity),
+                        start = Offset(cx, cy),
+                        end = Offset(cx + (kotlin.math.cos(rad) * r).toFloat(), cy + (kotlin.math.sin(rad) * r).toFloat()),
+                        strokeWidth = 1.5f
+                    )
+                }
+            }
+        }
+        FxType.DUOTONE_HALFTONE -> {
+            val tint = Color(fx.accentColorArgb)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                tint.copy(alpha = (0.34f * fx.intensity * fx.opacity).coerceIn(0f, 0.55f)),
+                                Color(0xFF1E1B4B).copy(alpha = (0.38f * fx.intensity * fx.opacity).coerceIn(0f, 0.6f))
+                            )
+                        )
+                    )
+                    .testTag("full_fx_duotone_${fx.id}")
+            )
+        }
     }
 }
 
@@ -1418,6 +1543,7 @@ private fun InteractiveFxStageNode(
                         FxType.MAGNIFIER -> Modifier.background(Color.Black.copy(alpha = 0.35f))
                         FxType.MOSAIC -> Modifier.background(Color(0xFF1E1B4B).copy(alpha = 0.25f * fx.opacity))
                         FxType.BLUR -> Modifier.background(Color(0xFF0F172A).copy(alpha = (0.30f + fx.intensity * 0.28f) * fx.opacity))
+                        else -> Modifier.background(Color(fx.accentColorArgb).copy(alpha = 0.18f * fx.opacity))
                     }
                 )
                 .border(
@@ -1542,6 +1668,18 @@ private fun InteractiveFxStageNode(
                             .clip(RoundedCornerShape(4.dp))
                             .background(ObsidianBg.copy(alpha = 0.65f))
                             .padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+                else -> {
+                    FullFrameFxOverlay(fx = fx)
+                    Text(
+                        text = "${fx.type.badge} ${(fx.intensity * 100).roundToInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ChalkWhite,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(ObsidianBg.copy(alpha = 0.72f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -1971,27 +2109,30 @@ private fun KaraokeCaptionStageNode(
     val localMs = (playheadMs - caption.startTimeMs).coerceIn(0L, caption.durationMs)
     val progress = (localMs.toFloat() / caption.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
 
-    val words = remember(caption.text) {
-        caption.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val anim = remember(caption, playheadMs, stageWidthPx, stageHeightPx) {
+        com.example.media.SubtitleAnimationEngine.evaluate(
+            caption = caption,
+            playheadMs = playheadMs,
+            stageWidthPx = stageWidthPx,
+            stageHeightPx = stageHeightPx
+        )
+    }
+
+    val displayedText = remember(caption.text, anim.visibleCharFraction) {
+        if (anim.visibleCharFraction >= 0.995f || caption.text.isEmpty()) {
+            caption.text
+        } else {
+            val count = (caption.text.length * anim.visibleCharFraction).roundToInt().coerceIn(1, caption.text.length)
+            caption.text.take(count)
+        }
+    }
+
+    val words = remember(displayedText) {
+        displayedText.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     }
     val activeWordIdx = if (words.isNotEmpty()) {
         (progress * words.size).toInt().coerceIn(0, words.lastIndex)
     } else -1
-
-    val animScale = when (caption.animationPreset) {
-        CaptionAnimationPreset.POP_IN -> {
-            val t = (localMs / 240f).coerceIn(0f, 1f)
-            0.72f + 0.28f * t
-        }
-        else -> 1f
-    }
-    val animTranslateY = when (caption.animationPreset) {
-        CaptionAnimationPreset.SLIDE_UP -> {
-            val t = (localMs / 260f).coerceIn(0f, 1f)
-            (1f - t) * 28f
-        }
-        else -> 0f
-    }
 
     val pxX = (caption.offsetX * stageWidthPx).roundToInt()
     val pxY = (caption.offsetY * stageHeightPx).roundToInt()
@@ -2012,7 +2153,7 @@ private fun KaraokeCaptionStageNode(
             }
         } else {
             withStyle(SpanStyle(color = Color(caption.textColorArgb), fontWeight = FontWeight.Bold)) {
-                append(caption.text)
+                append(displayedText)
             }
         }
     }
@@ -2036,9 +2177,14 @@ private fun KaraokeCaptionStageNode(
         modifier = Modifier
             .offset { IntOffset(pxX, pxY) }
             .graphicsLayer {
-                scaleX = animScale
-                scaleY = animScale
-                translationY = animTranslateY
+                translationX = anim.translateXPx
+                translationY = anim.translateYPx
+                scaleX = anim.scaleX
+                scaleY = anim.scaleY
+                rotationZ = anim.rotationDeg
+                rotationX = anim.rotationXDeg
+                alpha = anim.alpha
+                cameraDistance = 12f * density.density
             }
             .clip(RoundedCornerShape(pillCornerDp))
             .then(
@@ -2057,20 +2203,48 @@ private fun KaraokeCaptionStageNode(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = annotated,
-                style = TextStyle(
-                    fontFamily = fontFamily,
-                    fontSize = renderedFontSp.sp,
-                    lineHeight = (renderedFontSp * 1.18f).sp,
-                    textAlign = TextAlign.Center,
-                    shadow = Shadow(
-                        color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
-                        offset = Offset(0f, (renderedFontSp * 0.08f).coerceIn(0.8f, 3f)),
-                        blurRadius = (renderedFontSp * 0.22f).coerceIn(2f, 8f)
+            Box(contentAlignment = Alignment.Center) {
+                if (kotlin.math.abs(anim.glitchOffsetPx) > 0.6f) {
+                    Text(
+                        text = displayedText,
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = renderedFontSp.sp,
+                            lineHeight = (renderedFontSp * 1.18f).sp,
+                            color = Color(0xAA00F0FF),
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        ),
+                        modifier = Modifier.graphicsLayer { translationX = -anim.glitchOffsetPx }
+                    )
+                    Text(
+                        text = displayedText,
+                        style = TextStyle(
+                            fontFamily = fontFamily,
+                            fontSize = renderedFontSp.sp,
+                            lineHeight = (renderedFontSp * 1.18f).sp,
+                            color = Color(0xAAFF2E93),
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        ),
+                        modifier = Modifier.graphicsLayer { translationX = anim.glitchOffsetPx }
+                    )
+                }
+                Text(
+                    text = annotated,
+                    style = TextStyle(
+                        fontFamily = fontFamily,
+                        fontSize = renderedFontSp.sp,
+                        lineHeight = (renderedFontSp * 1.18f).sp,
+                        textAlign = TextAlign.Center,
+                        shadow = Shadow(
+                            color = Color(caption.strokeColorArgb).copy(alpha = 0.9f),
+                            offset = Offset(0f, (renderedFontSp * 0.08f).coerceIn(0.8f, 3f)),
+                            blurRadius = ((renderedFontSp * 0.22f) + anim.blurRadiusDp * 1.8f).coerceIn(2f, 28f)
+                        )
                     )
                 )
-            )
+            }
             if (caption.showDualLanguage && caption.secondaryText.isNotBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
@@ -2374,6 +2548,9 @@ private fun InteractiveOverlayNode(
                     OverlayBlendMode.SCREEN -> BlendMode.Screen
                     OverlayBlendMode.MULTIPLY -> BlendMode.Multiply
                     OverlayBlendMode.OVERLAY -> BlendMode.Overlay
+                    OverlayBlendMode.ADD -> BlendMode.Plus
+                    OverlayBlendMode.SOFT_LIGHT -> BlendMode.Softlight
+                    OverlayBlendMode.DIFFERENCE -> BlendMode.Difference
                 }
                 val imgModifier = Modifier
                     .size(132.dp)

@@ -282,6 +282,37 @@ enum class CaptionAnimationPreset(val displayName: String, val subtitle: String)
     SLIDE_UP("Slide Up", "Smooth rise")
 }
 
+enum class SubtitleTransitionType(val displayName: String, val badge: String) {
+    NONE("None", "Instant"),
+    FADE("Fade", "Alpha dissolve"),
+    SLIDE_UP("Slide Up", "Rise in"),
+    SLIDE_DOWN("Slide Down", "Drop in"),
+    SLIDE_LEFT("Slide Left", "Push left"),
+    SLIDE_RIGHT("Slide Right", "Push right"),
+    POP("Pop", "Elastic snap"),
+    ZOOM_IN("Zoom In", "Scale punch"),
+    ZOOM_OUT("Zoom Out", "Pull back"),
+    BOUNCE("Bounce", "Spring hop"),
+    FLIP_3D("3D Flip", "Vertical tilt"),
+    ROTATE_SPIN("Spin", "Twist entry"),
+    TYPEWRITER("Typewriter", "Char reveal"),
+    GLITCH_RGB("Glitch RGB", "Chroma jitter"),
+    WAVE_RISE("Wave Rise", "Float swell"),
+    BLUR_FOCUS("Blur Focus", "Rack focus")
+}
+
+@JsonClass(generateAdapter = true)
+data class SubtitleKeyframe(
+    val id: String = UUID.randomUUID().toString(),
+    val normalizedTime: Float = 0.5f,  // 0f..1f across caption duration
+    val offsetX: Float = 0f,           // -0.5..0.5 delta from base offsetX
+    val offsetY: Float = 0f,           // -0.5..0.5 delta from base offsetY
+    val scale: Float = 1f,             // 0.25..3.0 multiplier
+    val rotationDegrees: Float = 0f,   // -180..180
+    val opacity: Float = 1f,           // 0..1
+    val easing: KeyframeEasing = KeyframeEasing.EASE_IN_OUT
+)
+
 const val CAPTION_FONT_SIZE_MIN_SP = 6f
 const val CAPTION_FONT_SIZE_MAX_SP = 120f
 const val CAPTION_FONT_SIZE_DEFAULT_SP = 14f
@@ -305,7 +336,13 @@ data class CaptionClip(
     val animationPreset: CaptionAnimationPreset = CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT,
     val motionTrack: MotionTrackData = MotionTrackData(),
     val secondaryText: String = "",
-    val showDualLanguage: Boolean = false
+    val showDualLanguage: Boolean = false,
+    val entranceAnimation: SubtitleTransitionType = SubtitleTransitionType.FADE,
+    val exitAnimation: SubtitleTransitionType = SubtitleTransitionType.FADE,
+    val entranceDurationMs: Long = 320L,
+    val exitDurationMs: Long = 260L,
+    val animationEasing: KeyframeEasing = KeyframeEasing.EASE_OUT,
+    val keyframes: List<SubtitleKeyframe> = emptyList()
 ) {
     val durationMs: Long
         get() = (endTimeMs - startTimeMs).coerceAtLeast(250L)
@@ -339,7 +376,10 @@ enum class OverlayBlendMode(val displayName: String) {
     NORMAL("Normal"),
     SCREEN("Screen"),
     MULTIPLY("Multiply"),
-    OVERLAY("Overlay")
+    OVERLAY("Overlay"),
+    ADD("Add"),
+    SOFT_LIGHT("Soft Light"),
+    DIFFERENCE("Difference")
 }
 
 @JsonClass(generateAdapter = true)
@@ -393,6 +433,16 @@ data class ColorWheelOffset(
 }
 
 @JsonClass(generateAdapter = true)
+data class HslBandAdjustment(
+    val hueShift: Float = 0f,      // -1f..1f
+    val saturation: Float = 0f,    // -1f..1f
+    val luminance: Float = 0f      // -1f..1f
+) {
+    val isNeutral: Boolean
+        get() = abs(hueShift) < 0.005f && abs(saturation) < 0.005f && abs(luminance) < 0.005f
+}
+
+@JsonClass(generateAdapter = true)
 data class ColorAdjustments(
     val brightness: Float = 0f,   // -0.5f .. 0.5f (Exposure / Brightness)
     val contrast: Float = 1f,     // 0.5f .. 1.8f
@@ -409,15 +459,41 @@ data class ColorAdjustments(
     val cubeLutName: String? = null,
     val cubeLutIntensity: Float = 1f,
     val filmGrain: Float = 0f,    // 0f .. 1f procedural analog grain
-    val halation: Float = 0f      // 0f .. 1f warm film highlight bloom
+    val halation: Float = 0f,     // 0f .. 1f warm film highlight bloom
+    // Pro Color Expansion: HSL Secondary (8 bands: Red, Orange, Yellow, Green, Cyan, Blue, Purple, Magenta)
+    val hslBands: List<HslBandAdjustment> = DEFAULT_HSL_BANDS,
+    // Split Toning
+    val splitShadowHue: Float = 210f,      // 0..360 deg (default cinema teal)
+    val splitShadowAmount: Float = 0f,     // 0..1
+    val splitHighlightHue: Float = 38f,    // 0..360 deg (default warm gold)
+    val splitHighlightAmount: Float = 0f,  // 0..1
+    val splitBalance: Float = 0f,          // -1..1
+    // Pro Optics
+    val vibrance: Float = 0f,              // -1..1
+    val clarity: Float = 0f,               // -1..1
+    val dehaze: Float = 0f,                // -1..1
+    val vignetteStrength: Float = 0f,      // 0..1
+    val vignetteFeather: Float = 0.5f      // 0.1..1
 ) {
     val normalizedCurvePoints: List<Float>
         get() = if (curvePoints.size == 5) curvePoints.map { it.coerceIn(0f, 1f) } else DEFAULT_CURVE_POINTS
+
+    val normalizedHslBands: List<HslBandAdjustment>
+        get() = if (hslBands.size == 8) hslBands else DEFAULT_HSL_BANDS
 
     val hasNonLinearCurve: Boolean
         get() = normalizedCurvePoints.indices.any { i ->
             abs(normalizedCurvePoints[i] - DEFAULT_CURVE_POINTS[i]) > 0.01f
         }
+
+    val hasProExpansionGrade: Boolean
+        get() = normalizedHslBands.any { !it.isNeutral } ||
+            splitShadowAmount > 0.005f ||
+            splitHighlightAmount > 0.005f ||
+            abs(vibrance) > 0.005f ||
+            abs(clarity) > 0.005f ||
+            abs(dehaze) > 0.005f ||
+            vignetteStrength > 0.005f
 
     val hasAdvancedGrade: Boolean
         get() = !lift.isNeutral ||
@@ -429,7 +505,8 @@ data class ColorAdjustments(
             hasNonLinearCurve ||
             !cubeLutPath.isNullOrBlank() ||
             filmGrain > 0.005f ||
-            halation > 0.005f
+            halation > 0.005f ||
+            hasProExpansionGrade
 
     val isDefault: Boolean
         get() = abs(brightness) < 0.005f &&
@@ -440,6 +517,12 @@ data class ColorAdjustments(
 
     companion object {
         val DEFAULT_CURVE_POINTS: List<Float> = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+        val DEFAULT_HSL_BANDS: List<HslBandAdjustment> = List(8) { HslBandAdjustment() }
+        val HSL_BAND_LABELS: List<String> = listOf("Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta")
+        val HSL_BAND_COLORS: List<Long> = listOf(
+            0xFFEF4444L, 0xFFF97316L, 0xFFEAB308L, 0xFF22C55EL,
+            0xFF06B6D4L, 0xFF3B82F6L, 0xFFA855F7L, 0xFFEC4899L
+        )
     }
 }
 
@@ -467,7 +550,16 @@ enum class VoiceEffectPreset(
 enum class FxType(val displayName: String, val badge: String) {
     MAGNIFIER("Magnifier", "Zoom Lens"),
     MOSAIC("Mosaic", "Pixelate"),
-    BLUR("Blur", "Gaussian")
+    BLUR("Blur", "Gaussian"),
+    GLOW_BLOOM("Glow Bloom", "Dream Halo"),
+    CHROMATIC_ABERRATION("RGB Split", "Chroma Fringe"),
+    GLITCH_VHS("Glitch VHS", "Scan & Tear"),
+    LIGHT_LEAK("Light Leak", "Warm Flare"),
+    VIGNETTE_FOCUS("Vignette", "Focus Rim"),
+    LENS_DISTORTION("Fisheye", "Optic Warp"),
+    CAMERA_SHAKE("Cam Shake", "Handheld"),
+    KALEIDOSCOPE("Kaleido", "Mirror Prism"),
+    DUOTONE_HALFTONE("Duotone", "Ink Print")
 }
 
 enum class FxShape(val displayName: String) {
@@ -491,7 +583,11 @@ data class FxLayer(
     val magnification: Float = 2.0f,    // 1.2..4.0 (used by MAGNIFIER)
     val feather: Float = 0.06f,         // 0.0..0.30 soft edge blend
     val opacity: Float = 1f,            // 0.1..1.0
-    val showBorderRing: Boolean = true  // Crisp lens rim on MAGNIFIER
+    val showBorderRing: Boolean = true, // Crisp lens rim on MAGNIFIER
+    val blendMode: OverlayBlendMode = OverlayBlendMode.NORMAL,
+    val invertMask: Boolean = false,
+    val accentColorArgb: Long = 0xFFF59E0B,
+    val animationSpeed: Float = 1.0f    // 0.25..3.0 for animated FX like Glitch / Shake / Light Leak
 ) {
     val endTimeMs: Long
         get() = startTimeMs + durationMs.coerceAtLeast(300L)
@@ -603,10 +699,35 @@ data class AudioSettings(
     val volumeKeyframes: List<AudioVolumeKeyframe> = emptyList(),
     val normalizeLoudnessLufs: Boolean = false,
     val targetLufs: Float = -14f,         // Broadcast/YouTube/Reels -14 LUFS target
-    val stemMode: StemIsolationMode = StemIsolationMode.FULL_MIX
+    val stemMode: StemIsolationMode = StemIsolationMode.FULL_MIX,
+    // Fairlight Pro Expansion: 7-Band Parametric EQ + Dynamics + Spatial FX
+    val eq60HzDb: Float = 0f,             // Sub Bass (-12..12)
+    val eq160HzDb: Float = 0f,            // Warmth (-12..12)
+    val eq400HzDb: Float = 0f,            // Low Mid (-12..12)
+    val eq1kHzDb: Float = 0f,             // Mid (-12..12)
+    val eq2k8HzDb: Float = 0f,            // Presence (-12..12)
+    val eq6kHzDb: Float = 0f,             // Brilliance (-12..12)
+    val eq14kHzDb: Float = 0f,            // Air (-12..12)
+    val highPassHz: Float = 20f,          // 20..250 Hz rumble filter
+    val lowPassHz: Float = 20_000f,       // 2000..20000 Hz silk / lo-fi cutoff
+    val deEsserAmount: Float = 0f,        // 0..1 sibilance tamer
+    val compAttackMs: Float = 15f,        // 1..100 ms
+    val compReleaseMs: Float = 140f,      // 30..600 ms
+    val compMakeupDb: Float = 0f,         // 0..12 dB
+    val limiterEnabled: Boolean = false,
+    val limiterCeilingDb: Float = -1f,    // -6..-0.1 dB
+    val stereoPan: Float = 0f,            // -1 (L) .. 0 (C) .. 1 (R)
+    val reverbRoomSize: Float = 0.45f,    // 0.1..1.0
+    val echoDelayMs: Float = 0f,          // 0..600 ms
+    val echoFeedback: Float = 0.25f,      // 0..0.75
+    val autoDuckDepthDb: Float = -10f     // -24..-3 dB
 ) {
+    val hasActive7BandEq: Boolean
+        get() = abs(eq60HzDb) > 0.1f || abs(eq160HzDb) > 0.1f || abs(eq400HzDb) > 0.1f ||
+            abs(eq1kHzDb) > 0.1f || abs(eq2k8HzDb) > 0.1f || abs(eq6kHzDb) > 0.1f || abs(eq14kHzDb) > 0.1f
+
     val hasActiveEq: Boolean
-        get() = abs(eqLowDb) > 0.1f || abs(eqMidDb) > 0.1f || abs(eqHighDb) > 0.1f
+        get() = abs(eqLowDb) > 0.1f || abs(eqMidDb) > 0.1f || abs(eqHighDb) > 0.1f || hasActive7BandEq
 
     val hasActiveAudioExtension: Boolean
         get() = audioExtension != AudioExtensionPreset.NONE ||
@@ -616,7 +737,13 @@ data class AudioSettings(
             abs(stereoWidth - 1f) > 0.03f ||
             volumeKeyframes.isNotEmpty() ||
             normalizeLoudnessLufs ||
-            stemMode != StemIsolationMode.FULL_MIX
+            stemMode != StemIsolationMode.FULL_MIX ||
+            highPassHz > 25f ||
+            lowPassHz < 19_500f ||
+            deEsserAmount > 0.02f ||
+            limiterEnabled ||
+            abs(stereoPan) > 0.02f ||
+            echoDelayMs > 10f
 
     val hasActiveDsp: Boolean
         get() = hasActiveEq ||

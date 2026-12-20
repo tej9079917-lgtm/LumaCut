@@ -1,41 +1,58 @@
 use crate::editor_state::LumaCutState;
+use crate::ffmpeg_engine::FfmpegService;
 use crate::models::{
-    CustomOutroConfig, EasingCurve, OutroBgStyle, OutroMotion, OutroPlatform, TextAppearEffect,
-    TextOverlay,
+    CustomOutroConfig, EasingCurve, LogoFrameShape, OutroBgStyle, OutroExitMotion, OutroFontStyle,
+    OutroIconKind, OutroMotion, OutroPlatform, StandaloneLogoConfig, TextAppearEffect, TextOverlay,
+    WatermarkPosition,
 };
 use crate::theme::{
     inset_panel_frame, parse_hex_color, BORDER_HAIRLINE, CHALK_WHITE, ELECTRIC_LIME,
-    ELEVATED_CTRL, ON_LIME, SILVER_MUTED, SLATE_DIM, TRACK_OVERLAY_CYAN, TRACK_TITLE_AMBER,
+    ELEVATED_CTRL, ERROR_CRIMSON, ON_LIME, SILVER_MUTED, SLATE_DIM, TRACK_OVERLAY_CYAN,
+    TRACK_TITLE_AMBER, TRACK_VFX_VIOLET,
 };
 use crate::ui_panels::tab_chip;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind, Vec2,
+    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, StrokeKind,
+    TextureId, Vec2,
 };
 
 /// Interactive YouTube & Instagram Custom Channel Outro Builder (docked in Right-Side Library).
-pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
+pub fn render_outro_builder_panel(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
     // Request smooth animation repaint while previewing the live animated outro card
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+
+    // Prefetch channel logo texture if one is configured
+    let logo_tex = state
+        .outro_draft
+        .logo_path
+        .clone()
+        .and_then(|p| state.thumbnails.get_or_request(ui.ctx(), ffmpeg, &p));
 
     egui::ScrollArea::vertical()
         .id_salt("right_dock_outro_builder")
         .show(ui, |ui| {
             ui.label(
-                RichText::new("Custom YouTube & Instagram Outros")
+                RichText::new("Pro Outro Studio — YouTube & Instagram")
                     .strong()
                     .color(ELECTRIC_LIME)
                     .size(12.0),
             );
             ui.label(
-                RichText::new("Animated channel end-cards with motion & text-appearing effects.")
-                    .color(SILVER_MUTED)
-                    .size(10.0),
+                RichText::new(
+                    "12 entrance motions, 5 exit transitions, 10 text FX, 8 styles, custom icons & channel logo upload.",
+                )
+                .color(SILVER_MUTED)
+                .size(10.0),
             );
             ui.add_space(6.0);
 
-            // Live Animated Mini-Preview Canvas (loops every 3.5 seconds so motion & text FX are visible!)
+            // Live Animated Mini-Preview Canvas (loops every 3.6 seconds)
             let preview_w = ui.available_width();
-            let preview_h = (preview_w * 9.0 / 16.0).clamp(115.0, 165.0);
+            let preview_h = (preview_w * 9.0 / 16.0).clamp(118.0, 170.0);
             let (preview_rect, _) =
                 ui.allocate_exact_size(Vec2::new(preview_w, preview_h), egui::Sense::hover());
             let p = ui.painter_at(preview_rect);
@@ -56,20 +73,105 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                 start_time_ms: 0,
                 duration_ms: demo_dur_ms,
                 font_size_px: 48.0,
-                color_hex: "#FFFFFF".to_string(),
+                color_hex: state.outro_draft.text_color_hex.clone(),
                 pos_x_norm: 0.5,
                 pos_y_norm: 0.5,
-                bold: true,
+                bold: state.outro_draft.bold,
                 background_plate: true,
                 motion: state.outro_draft.motion,
                 text_effect: state.outro_draft.text_effect,
                 outro: Some(state.outro_draft.clone()),
             };
-            render_animated_overlay_on_canvas(&p, preview_rect, &preview_overlay, demo_ph);
+            render_animated_overlay_on_canvas(&p, preview_rect, &preview_overlay, demo_ph, logo_tex);
 
             ui.add_space(6.0);
 
-            // Platform Selection (YouTube / Instagram / Dual)
+            // 1. Channel Logo Upload & Framing
+            inset_panel_frame().show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("Channel Logo Upload")
+                            .strong()
+                            .color(ELECTRIC_LIME)
+                            .size(11.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if state.outro_draft.logo_path.is_some()
+                            && ui
+                                .small_button(RichText::new("Clear").color(ERROR_CRIMSON))
+                                .clicked()
+                        {
+                            state.outro_draft.logo_path = None;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Upload Logo").strong().color(ON_LIME).size(10.0),
+                                )
+                                .fill(ELECTRIC_LIME),
+                            )
+                            .clicked()
+                        {
+                            if let Some(file) = rfd::FileDialog::new()
+                                .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
+                                .pick_file()
+                            {
+                                let path_str = file.to_string_lossy().to_string();
+                                state.outro_draft.logo_path = Some(path_str.clone());
+                                let _ = state.thumbnails.get_or_request(ui.ctx(), ffmpeg, &path_str);
+                                state.status_banner = "Loaded channel logo into Outro Studio".to_string();
+                            }
+                        }
+                    });
+                });
+                if let Some(ref lp) = state.outro_draft.logo_path {
+                    let fname = std::path::Path::new(lp)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(lp);
+                    ui.label(
+                        RichText::new(format!("Active logo: {fname}"))
+                            .color(TRACK_OVERLAY_CYAN)
+                            .size(9.5),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("No logo uploaded (showing custom icon / initial badge)")
+                            .color(SLATE_DIM)
+                            .size(9.5),
+                    );
+                }
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Frame:").color(SILVER_MUTED).size(10.0));
+                    for shape in LogoFrameShape::ALL {
+                        if tab_chip(ui, shape.label(), state.outro_draft.logo_shape == shape) {
+                            state.outro_draft.logo_shape = shape;
+                        }
+                    }
+                });
+                ui.add(
+                    egui::Slider::new(&mut state.outro_draft.logo_scale, 0.10..=0.42)
+                        .text("Logo Size"),
+                );
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut state.outro_draft.logo_glow, "Logo Accent Glow");
+                    if state.outro_draft.logo_path.is_some()
+                        && ui
+                            .small_button(RichText::new("Use as Timeline Logo").color(TRACK_OVERLAY_CYAN))
+                            .clicked()
+                    {
+                        state.project.logo_overlay.logo_path = state.outro_draft.logo_path.clone();
+                        state.project.logo_overlay.enabled = true;
+                        state.unsaved_changes = true;
+                        state.status_banner = "Synced channel logo to standalone timeline overlay".to_string();
+                    }
+                });
+            });
+
+            ui.add_space(5.0);
+
+            // 2. Platform & Channel Copy
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
                     RichText::new("Channel & Platform")
@@ -139,10 +241,35 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
 
             ui.add_space(5.0);
 
-            // Motion Options
+            // 3. Custom Icon Selector (12 Icons)
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Motion Animation")
+                    RichText::new("Custom Icon Badge (12 Icons)")
+                        .strong()
+                        .color(TRACK_VFX_VIOLET)
+                        .size(11.0),
+                );
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    for icon in OutroIconKind::ALL {
+                        let lbl = if icon.glyph().is_empty() {
+                            icon.label().to_string()
+                        } else {
+                            format!("{} {}", icon.glyph(), icon.label())
+                        };
+                        if tab_chip(ui, &lbl, state.outro_draft.icon_kind == icon) {
+                            state.outro_draft.icon_kind = icon;
+                        }
+                    }
+                });
+            });
+
+            ui.add_space(5.0);
+
+            // 4. Entrance & Exit Transitions (12 In / 5 Out)
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("Entrance Motion (12 Presets)")
                         .strong()
                         .color(TRACK_OVERLAY_CYAN)
                         .size(11.0),
@@ -155,14 +282,28 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         }
                     }
                 });
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new("Exit Transition (5 Presets)")
+                        .strong()
+                        .color(TRACK_OVERLAY_CYAN)
+                        .size(10.5),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    for ex in OutroExitMotion::ALL {
+                        if tab_chip(ui, ex.label(), state.outro_draft.exit_motion == ex) {
+                            state.outro_draft.exit_motion = ex;
+                        }
+                    }
+                });
             });
 
             ui.add_space(5.0);
 
-            // Text-Appearing Effects
+            // 5. Text-Appearing Effects (10) & Font Styling
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Text Appearing Effect")
+                    RichText::new("Text Effect (10) & Typography")
                         .strong()
                         .color(TRACK_TITLE_AMBER)
                         .size(11.0),
@@ -175,14 +316,28 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         }
                     }
                 });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Font:").color(SILVER_MUTED).size(10.0));
+                    for font in OutroFontStyle::ALL {
+                        if tab_chip(ui, font.label(), state.outro_draft.font_style == font) {
+                            state.outro_draft.font_style = font;
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut state.outro_draft.bold, "Bold");
+                    ui.checkbox(&mut state.outro_draft.italic, "Italic");
+                    ui.checkbox(&mut state.outro_draft.uppercase, "UPPERCASE");
+                });
             });
 
             ui.add_space(5.0);
 
-            // Style, Accent Swatches & FX Toggles
+            // 6. Background Style (8), Colors & Visual FX
             inset_panel_frame().show(ui, |ui| {
                 ui.label(
-                    RichText::new("Look, Color & Visual FX")
+                    RichText::new("Card Background (8), Colors & FX")
                         .strong()
                         .color(CHALK_WHITE)
                         .size(11.0),
@@ -196,31 +351,24 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     }
                 });
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Accent:").color(SILVER_MUTED).size(10.5));
-                    for hex in [
-                        "#FF2D55", "#E1306C", "#C8FF00", "#06B6D4", "#F59E0B", "#8B5CF6",
-                    ] {
-                        let c = parse_hex_color(hex, ELECTRIC_LIME);
-                        let (r, resp) =
-                            ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::click());
-                        ui.painter().circle_filled(r.center(), 8.0, c);
-                        if state.outro_draft.accent_hex.eq_ignore_ascii_case(hex) {
-                            ui.painter().circle_stroke(
-                                r.center(),
-                                8.5,
-                                Stroke::new(1.6_f32, Color32::WHITE),
-                            );
-                        }
-                        if resp.clicked() {
-                            state.outro_draft.accent_hex = hex.to_string();
-                        }
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.outro_draft.accent_hex)
-                            .desired_width(66.0),
-                    );
-                });
+                render_hex_swatch_row(
+                    ui,
+                    "Accent:",
+                    &mut state.outro_draft.accent_hex,
+                    &["#FF2D55", "#E1306C", "#C8FF00", "#06B6D4", "#F59E0B", "#8B5CF6"],
+                );
+                render_hex_swatch_row(
+                    ui,
+                    "Text:",
+                    &mut state.outro_draft.text_color_hex,
+                    &["#FFFFFF", "#C8FF00", "#FFE566", "#38BDF8", "#F9A8D4", "#E5E7EB"],
+                );
+                render_hex_swatch_row(
+                    ui,
+                    "BG 2:",
+                    &mut state.outro_draft.bg_secondary_hex,
+                    &["#0D111A", "#1E1B4B", "#31102F", "#042F2E", "#1F1209", "#111827"],
+                );
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut state.outro_draft.glow_halo, "Glow Halo");
                     ui.checkbox(&mut state.outro_draft.accent_bar, "Accent Bar");
@@ -284,15 +432,336 @@ pub fn render_outro_builder_panel(ui: &mut egui::Ui, state: &mut LumaCutState) {
             {
                 state.add_custom_outro(false);
             }
-            ui.add_space(6.0);
+        });
+}
+
+/// Standalone Persistent Channel Logo Overlay Studio (Right-Side Library -> Logo tab & Top Bar Logo shortcut).
+pub fn render_logo_studio_panel(
+    ui: &mut egui::Ui,
+    state: &mut LumaCutState,
+    ffmpeg: &FfmpegService,
+) {
+    let logo_tex = state
+        .project
+        .logo_overlay
+        .logo_path
+        .clone()
+        .and_then(|p| state.thumbnails.get_or_request(ui.ctx(), ffmpeg, &p));
+
+    egui::ScrollArea::vertical()
+        .id_salt("right_dock_logo_studio")
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new("Channel Logo Overlay")
+                    .strong()
+                    .color(ELECTRIC_LIME)
+                    .size(12.0),
+            );
             ui.label(
                 RichText::new(
-                    "Tip: Select any outro clip on T1..Tn to fine-tune its text, motion, or text effect in the Inspector.",
+                    "Pin your channel logo persistently across the video timeline and burn it directly into FFmpeg exports.",
                 )
-                .color(SLATE_DIM)
-                .size(9.5),
+                .color(SILVER_MUTED)
+                .size(10.0),
             );
+            ui.add_space(6.0);
+
+            // Live Mini Preview showing placement on 16:9 frame
+            let preview_w = ui.available_width();
+            let preview_h = (preview_w * 9.0 / 16.0).clamp(108.0, 150.0);
+            let (preview_rect, _) =
+                ui.allocate_exact_size(Vec2::new(preview_w, preview_h), egui::Sense::hover());
+            let p = ui.painter_at(preview_rect);
+            p.rect(
+                preview_rect,
+                CornerRadius::same(8),
+                Color32::from_rgb(0x11, 0x13, 0x18),
+                Stroke::new(1.0_f32, BORDER_HAIRLINE),
+                StrokeKind::Inside,
+            );
+            let mut preview_cfg = state.project.logo_overlay.clone();
+            preview_cfg.enabled = true;
+            render_standalone_logo_on_canvas(&p, preview_rect, &preview_cfg, logo_tex);
+
+            ui.add_space(6.0);
+
+            inset_panel_frame().show(ui, |ui| {
+                let mut changed = false;
+                if ui
+                    .checkbox(
+                        &mut state.project.logo_overlay.enabled,
+                        "Enable Persistent Timeline Logo Overlay",
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Upload Channel Logo")
+                                    .strong()
+                                    .color(ON_LIME)
+                                    .size(11.0),
+                            )
+                            .fill(ELECTRIC_LIME),
+                        )
+                        .clicked()
+                    {
+                        if let Some(file) = rfd::FileDialog::new()
+                            .add_filter("Images", &["png", "jpg", "jpeg", "webp", "bmp"])
+                            .pick_file()
+                        {
+                            let path_str = file.to_string_lossy().to_string();
+                            state.project.logo_overlay.logo_path = Some(path_str.clone());
+                            state.project.logo_overlay.enabled = true;
+                            let _ = state.thumbnails.get_or_request(ui.ctx(), ffmpeg, &path_str);
+                            changed = true;
+                            state.status_banner = "Uploaded standalone channel logo overlay".to_string();
+                        }
+                    }
+                    if state.project.logo_overlay.logo_path.is_some()
+                        && ui
+                            .small_button(RichText::new("Clear").color(ERROR_CRIMSON))
+                            .clicked()
+                    {
+                        state.project.logo_overlay.logo_path = None;
+                        changed = true;
+                    }
+                });
+                if let Some(ref lp) = state.project.logo_overlay.logo_path {
+                    let fname = std::path::Path::new(lp)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or(lp);
+                    ui.label(
+                        RichText::new(format!("File: {fname}"))
+                            .color(TRACK_OVERLAY_CYAN)
+                            .size(9.5),
+                    );
+                }
+
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if state.project.logo_overlay.logo_path.is_some()
+                        && ui.small_button("Copy Logo → Outro").clicked()
+                    {
+                        state.outro_draft.logo_path = state.project.logo_overlay.logo_path.clone();
+                        state.status_banner = "Copied timeline logo into Outro Studio".to_string();
+                    }
+                    if state.outro_draft.logo_path.is_some()
+                        && ui.small_button("Use Outro Logo").clicked()
+                    {
+                        state.project.logo_overlay.logo_path = state.outro_draft.logo_path.clone();
+                        state.project.logo_overlay.enabled = true;
+                        changed = true;
+                    }
+                });
+
+                if changed {
+                    state.unsaved_changes = true;
+                }
+            });
+
+            ui.add_space(5.0);
+
+            inset_panel_frame().show(ui, |ui| {
+                ui.label(
+                    RichText::new("Position, Frame & Style")
+                        .strong()
+                        .color(CHALK_WHITE)
+                        .size(11.0),
+                );
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    for pos in WatermarkPosition::ALL {
+                        if tab_chip(ui, pos.label(), state.project.logo_overlay.position == pos) {
+                            state.project.logo_overlay.position = pos;
+                            state.unsaved_changes = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Frame:").color(SILVER_MUTED).size(10.0));
+                    for shape in LogoFrameShape::ALL {
+                        if tab_chip(ui, shape.label(), state.project.logo_overlay.shape == shape) {
+                            state.project.logo_overlay.shape = shape;
+                            state.unsaved_changes = true;
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+                let mut pct = state.project.logo_overlay.scale * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut pct, 5.0..=50.0).text("Size %"))
+                    .changed()
+                {
+                    state.project.logo_overlay.scale = (pct / 100.0).clamp(0.05, 0.50);
+                    state.unsaved_changes = true;
+                }
+                let mut op_pct = state.project.logo_overlay.opacity * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut op_pct, 10.0..=100.0).text("Opacity %"))
+                    .changed()
+                {
+                    state.project.logo_overlay.opacity = (op_pct / 100.0).clamp(0.10, 1.0);
+                    state.unsaved_changes = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .checkbox(&mut state.project.logo_overlay.show_border, "Border")
+                        .changed()
+                    {
+                        state.unsaved_changes = true;
+                    }
+                    if ui
+                        .checkbox(&mut state.project.logo_overlay.glow, "Glow")
+                        .changed()
+                    {
+                        state.unsaved_changes = true;
+                    }
+                });
+                render_hex_swatch_row(
+                    ui,
+                    "Border:",
+                    &mut state.project.logo_overlay.border_hex,
+                    &["#FFFFFF", "#C8FF00", "#FF2D55", "#06B6D4", "#F59E0B"],
+                );
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Label:").color(SILVER_MUTED).size(10.5));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.project.logo_overlay.label_text)
+                                .desired_width(ui.available_width())
+                                .hint_text("Optional channel tag under logo"),
+                        )
+                        .changed()
+                    {
+                        state.unsaved_changes = true;
+                    }
+                });
+            });
         });
+}
+
+/// Renders the persistent Standalone Channel Logo Overlay onto the preview canvas.
+pub fn render_standalone_logo_on_canvas(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    cfg: &StandaloneLogoConfig,
+    tex: Option<TextureId>,
+) {
+    if !cfg.enabled {
+        return;
+    }
+    let alpha = cfg.opacity.clamp(0.10, 1.0);
+    let side = (canvas_rect.height() * cfg.scale.clamp(0.05, 0.50)).clamp(20.0, canvas_rect.height() * 0.52);
+    let pad = (canvas_rect.height() * 0.04).clamp(8.0, 22.0);
+    let (w, h) = match cfg.shape {
+        LogoFrameShape::Pill => (side * 1.45, side * 0.82),
+        _ => (side, side),
+    };
+    let center = match cfg.position {
+        WatermarkPosition::TopLeft => {
+            Pos2::new(canvas_rect.left() + pad + w * 0.5, canvas_rect.top() + pad + h * 0.5)
+        }
+        WatermarkPosition::TopRight => {
+            Pos2::new(canvas_rect.right() - pad - w * 0.5, canvas_rect.top() + pad + h * 0.5)
+        }
+        WatermarkPosition::BottomLeft => Pos2::new(
+            canvas_rect.left() + pad + w * 0.5,
+            canvas_rect.bottom() - pad - h * 0.5,
+        ),
+        WatermarkPosition::BottomRight => Pos2::new(
+            canvas_rect.right() - pad - w * 0.5,
+            canvas_rect.bottom() - pad - h * 0.5,
+        ),
+        WatermarkPosition::Center => canvas_rect.center(),
+    };
+    let rect = Rect::from_center_size(center, Vec2::new(w, h));
+    let border_col = parse_hex_color(&cfg.border_hex, CHALK_WHITE);
+
+    if cfg.glow {
+        let glow_rad = (side * 0.12).clamp(3.0, 9.0);
+        if cfg.shape == LogoFrameShape::Circle {
+            painter.circle_filled(
+                center,
+                side * 0.5 + glow_rad,
+                with_alpha(border_col, 0.24 * alpha),
+            );
+        } else {
+            painter.rect_filled(
+                rect.expand(glow_rad),
+                CornerRadius::same(12),
+                with_alpha(border_col, 0.24 * alpha),
+            );
+        }
+    }
+
+    let rounding = match cfg.shape {
+        LogoFrameShape::Circle => CornerRadius::same((side * 0.5).min(255.0) as u8),
+        LogoFrameShape::RoundedSquare => CornerRadius::same((side * 0.22).clamp(4.0, 22.0) as u8),
+        LogoFrameShape::Pill => CornerRadius::same((h * 0.5).min(255.0) as u8),
+        LogoFrameShape::Raw => CornerRadius::ZERO,
+    };
+
+    if let Some(tid) = tex {
+        let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+        let tint = Color32::from_rgba_unmultiplied(255, 255, 255, (alpha * 255.0).round() as u8);
+        painter.image(tid, rect, uv, tint);
+    } else {
+        painter.rect_filled(
+            rect,
+            rounding,
+            Color32::from_rgba_unmultiplied(20, 24, 34, (215.0 * alpha).round() as u8),
+        );
+        let badge = cfg
+            .label_text
+            .trim()
+            .chars()
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
+        let fallback = if badge.is_empty() { "LC".to_string() } else { badge };
+        painter.text(
+            center,
+            Align2::CENTER_CENTER,
+            fallback,
+            FontId::proportional((h * 0.42).clamp(9.0, 28.0)),
+            with_alpha(border_col, alpha),
+        );
+    }
+
+    if cfg.show_border && cfg.shape != LogoFrameShape::Raw {
+        if cfg.shape == LogoFrameShape::Circle {
+            painter.circle_stroke(
+                center,
+                side * 0.5,
+                Stroke::new(1.6_f32, with_alpha(border_col, 0.92 * alpha)),
+            );
+        } else {
+            painter.rect_stroke(
+                rect,
+                rounding,
+                Stroke::new(1.6_f32, with_alpha(border_col, 0.92 * alpha)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    if !cfg.label_text.trim().is_empty() {
+        let lbl_sz = (canvas_rect.height() * 0.028).clamp(8.5, 14.0);
+        painter.text(
+            Pos2::new(center.x, rect.bottom() + lbl_sz * 0.7),
+            Align2::CENTER_CENTER,
+            cfg.label_text.trim(),
+            FontId::proportional(lbl_sz),
+            with_alpha(CHALK_WHITE, alpha),
+        );
+    }
 }
 
 /// Renders either a custom animated YouTube/Instagram Channel Outro card OR a standard animated Title
@@ -302,6 +771,7 @@ pub fn render_animated_overlay_on_canvas(
     canvas_rect: Rect,
     ov: &TextOverlay,
     playhead_ms: u64,
+    logo_tex: Option<TextureId>,
 ) {
     if playhead_ms < ov.start_time_ms || playhead_ms > ov.start_time_ms + ov.duration_ms {
         return;
@@ -309,17 +779,26 @@ pub fn render_animated_overlay_on_canvas(
     let local_ms = playhead_ms.saturating_sub(ov.start_time_ms);
     let dur_ms = ov.duration_ms.max(1);
     let intro_dur = (dur_ms / 3).clamp(450, 1_400) as f32;
-    let outro_fade_start = dur_ms.saturating_sub(420);
+    let outro_fade_dur = 520u64.min(dur_ms / 3).max(150);
+    let outro_fade_start = dur_ms.saturating_sub(outro_fade_dur);
     let raw_in = (local_ms as f32 / intro_dur).clamp(0.0, 1.0);
-    let fade_out = if local_ms >= outro_fade_start && dur_ms > 800 {
-        let rem = dur_ms.saturating_sub(local_ms) as f32;
-        (rem / 420.0).clamp(0.0, 1.0)
+    let raw_out = if local_ms >= outro_fade_start && dur_ms > 700 {
+        ((local_ms - outro_fade_start) as f32 / outro_fade_dur as f32).clamp(0.0, 1.0)
     } else {
-        1.0
+        0.0
     };
+    let fade_out = 1.0 - raw_out;
 
     if let Some(ref cfg) = ov.outro {
-        render_custom_outro_card(painter, canvas_rect, cfg, local_ms, raw_in, fade_out);
+        render_custom_outro_card(
+            painter,
+            canvas_rect,
+            cfg,
+            local_ms,
+            raw_in,
+            raw_out,
+            logo_tex,
+        );
         return;
     }
 
@@ -377,24 +856,70 @@ pub fn render_animated_overlay_on_canvas(
     );
 }
 
+fn outro_font_id(style: OutroFontStyle, size: f32) -> FontId {
+    match style {
+        OutroFontStyle::TechMono => FontId::monospace(size * 0.94),
+        OutroFontStyle::BoldImpact => FontId::proportional(size * 1.08),
+        OutroFontStyle::EditorialSerif => FontId::proportional(size * 1.02),
+        OutroFontStyle::RoundedCreator => FontId::proportional(size),
+        OutroFontStyle::ModernSans => FontId::proportional(size),
+    }
+}
+
+fn format_outro_copy(src: &str, uppercase: bool, style: OutroFontStyle) -> String {
+    let base = if uppercase || style == OutroFontStyle::BoldImpact {
+        src.to_uppercase()
+    } else {
+        src.to_string()
+    };
+    base
+}
+
+fn compute_exit_offset(
+    exit: OutroExitMotion,
+    raw_out: f32,
+    canvas: Rect,
+) -> (f32, f32, f32, f32) {
+    if raw_out <= 0.001 {
+        return (0.0, 0.0, 1.0, 1.0);
+    }
+    let e = EasingCurve::EaseIn.evaluate(raw_out);
+    match exit {
+        OutroExitMotion::FadeOut => (0.0, 0.0, 1.0, 1.0 - e),
+        OutroExitMotion::SlideDown => (0.0, e * canvas.height() * 0.28, 1.0, 1.0 - e),
+        OutroExitMotion::ZoomOut => (0.0, 0.0, (1.0 - 0.35 * e).max(0.45), 1.0 - e),
+        OutroExitMotion::SwipeRight => (e * canvas.width() * 0.36, 0.0, 1.0, 1.0 - e),
+        OutroExitMotion::DissolveBlur => (0.0, -e * 8.0, 1.0 + 0.14 * e, 1.0 - e),
+    }
+}
+
 fn render_custom_outro_card(
     painter: &egui::Painter,
     canvas_rect: Rect,
     cfg: &CustomOutroConfig,
     local_ms: u64,
     raw_in: f32,
-    fade_out: f32,
+    raw_out: f32,
+    logo_tex: Option<TextureId>,
 ) {
-    let (dx, dy, scale_mul, motion_alpha) =
+    let (dx_in, dy_in, scale_in, alpha_in) =
         compute_motion_offset(cfg.motion, raw_in, canvas_rect, local_ms);
+    let (dx_out, dy_out, scale_out, alpha_out) =
+        compute_exit_offset(cfg.exit_motion, raw_out, canvas_rect);
+
+    let dx = dx_in + dx_out;
+    let dy = dy_in + dy_out;
+    let scale_mul = (scale_in * scale_out).clamp(0.35, 1.35);
     let accent = parse_hex_color(&cfg.accent_hex, ELECTRIC_LIME);
-    let master_alpha = (motion_alpha * fade_out).clamp(0.0, 1.0);
+    let bg2 = parse_hex_color(&cfg.bg_secondary_hex, Color32::from_rgb(13, 17, 26));
+    let txt_col = parse_hex_color(&cfg.text_color_hex, Color32::WHITE);
+    let master_alpha = (alpha_in * alpha_out).clamp(0.0, 1.0);
     if master_alpha <= 0.02 {
         return;
     }
 
-    let card_w = (canvas_rect.width() * 0.72 * scale_mul).clamp(150.0, canvas_rect.width() * 0.92);
-    let card_h = (canvas_rect.height() * 0.58 * scale_mul).clamp(90.0, canvas_rect.height() * 0.86);
+    let card_w = (canvas_rect.width() * 0.76 * scale_mul).clamp(155.0, canvas_rect.width() * 0.94);
+    let card_h = (canvas_rect.height() * 0.64 * scale_mul).clamp(96.0, canvas_rect.height() * 0.88);
     let center = Pos2::new(canvas_rect.center().x + dx, canvas_rect.center().y + dy);
     let card_rect = Rect::from_center_size(center, Vec2::new(card_w, card_h));
 
@@ -409,7 +934,7 @@ fn render_custom_outro_card(
         );
     }
 
-    // Background Card Style
+    // Background Card Style (8 Pro Styles)
     match cfg.bg_style {
         OutroBgStyle::DarkGlass => {
             painter.rect(
@@ -431,23 +956,13 @@ fn render_custom_outro_card(
             );
             painter.rect_filled(
                 top_r,
-                CornerRadius {
-                    nw: 14,
-                    ne: 14,
-                    sw: 0,
-                    se: 0,
-                },
+                CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 },
                 with_alpha(accent, 0.34 * master_alpha),
             );
             painter.rect_filled(
                 bot_r,
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 14,
-                    se: 14,
-                },
-                Color32::from_rgba_unmultiplied(14, 14, 24, (230.0 * master_alpha).round() as u8),
+                CornerRadius { nw: 0, ne: 0, sw: 14, se: 14 },
+                with_alpha(bg2, 0.92 * master_alpha),
             );
             painter.rect_stroke(
                 card_rect,
@@ -465,30 +980,177 @@ fn render_custom_outro_card(
             painter.rect(
                 card_rect,
                 CornerRadius::same(8),
-                Color32::from_rgba_unmultiplied(18, 20, 25, (215.0 * master_alpha).round() as u8),
+                with_alpha(bg2, 0.86 * master_alpha),
                 Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
+                StrokeKind::Inside,
+            );
+        }
+        OutroBgStyle::CyberGrid => {
+            painter.rect(
+                card_rect,
+                CornerRadius::same(10),
+                with_alpha(bg2, 0.92 * master_alpha),
+                Stroke::new(1.6_f32, with_alpha(accent, 0.92 * master_alpha)),
+                StrokeKind::Inside,
+            );
+            let grid_col = with_alpha(accent, 0.16 * master_alpha);
+            for i in 1..6 {
+                let x = card_rect.left() + card_w * (i as f32 / 6.0);
+                painter.line_segment(
+                    [Pos2::new(x, card_rect.top()), Pos2::new(x, card_rect.bottom())],
+                    Stroke::new(0.8_f32, grid_col),
+                );
+            }
+            for j in 1..4 {
+                let y = card_rect.top() + card_h * (j as f32 / 4.0);
+                painter.line_segment(
+                    [Pos2::new(card_rect.left(), y), Pos2::new(card_rect.right(), y)],
+                    Stroke::new(0.8_f32, grid_col),
+                );
+            }
+        }
+        OutroBgStyle::SunsetGradient => {
+            let warm = Color32::from_rgb(249, 115, 22);
+            let bands = 4;
+            let bh = card_h / bands as f32;
+            for b in 0..bands {
+                let f = b as f32 / (bands as f32 - 1.0);
+                let col = lerp_c(accent, lerp_c(warm, bg2, 0.55), f);
+                let r = Rect::from_min_size(
+                    Pos2::new(card_rect.left(), card_rect.top() + b as f32 * bh),
+                    Vec2::new(card_w, bh + 1.0),
+                );
+                painter.rect_filled(r, CornerRadius::same(2), with_alpha(col, 0.82 * master_alpha));
+            }
+            painter.rect_stroke(
+                card_rect,
+                CornerRadius::same(14),
+                Stroke::new(1.6_f32, with_alpha(Color32::WHITE, 0.45 * master_alpha)),
+                StrokeKind::Inside,
+            );
+        }
+        OutroBgStyle::FilmLetterbox => {
+            let bar_h = canvas_rect.height() * 0.11;
+            painter.rect_filled(
+                Rect::from_min_size(canvas_rect.min, Vec2::new(canvas_rect.width(), bar_h)),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (235.0 * master_alpha).round() as u8),
+            );
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(canvas_rect.left(), canvas_rect.bottom() - bar_h),
+                    Vec2::new(canvas_rect.width(), bar_h),
+                ),
+                CornerRadius::ZERO,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (235.0 * master_alpha).round() as u8),
+            );
+            painter.rect(
+                card_rect,
+                CornerRadius::same(4),
+                Color32::from_rgba_unmultiplied(10, 11, 14, (190.0 * master_alpha).round() as u8),
+                Stroke::new(1.0_f32, with_alpha(accent, 0.7 * master_alpha)),
+                StrokeKind::Inside,
+            );
+        }
+        OutroBgStyle::SpotlightGlow => {
+            painter.rect_filled(
+                card_rect,
+                CornerRadius::same(14),
+                with_alpha(bg2, 0.90 * master_alpha),
+            );
+            painter.circle_filled(
+                center,
+                card_h * 0.46,
+                with_alpha(accent, 0.22 * master_alpha),
+            );
+            painter.circle_filled(
+                center,
+                card_h * 0.28,
+                with_alpha(accent, 0.16 * master_alpha),
+            );
+            painter.rect_stroke(
+                card_rect,
+                CornerRadius::same(14),
+                Stroke::new(1.4_f32, with_alpha(accent, 0.85 * master_alpha)),
                 StrokeKind::Inside,
             );
         }
         OutroBgStyle::MinimalTransparent => {}
     }
 
-    // Platform Badge Pill (YouTube / Instagram / Dual)
-    let badge_y = card_rect.top() + card_h * 0.21;
-    let badge_text = match cfg.platform {
-        OutroPlatform::YouTube => "▶  YOUTUBE",
-        OutroPlatform::Instagram => "◈  INSTAGRAM",
-        OutroPlatform::DualSocial => "▶ YOUTUBE   •   ◈ INSTAGRAM",
+    // Channel Logo Avatar (top-center) when logo uploaded or icon badge selected
+    let has_logo_slot = logo_tex.is_some() || cfg.logo_path.is_some();
+    let logo_sz = (card_h * cfg.logo_scale.clamp(0.10, 0.42)).clamp(18.0, card_h * 0.36);
+    if has_logo_slot {
+        let lcenter = Pos2::new(card_rect.center().x, card_rect.top() + card_h * 0.19);
+        let lrect = Rect::from_center_size(lcenter, Vec2::splat(logo_sz));
+        if cfg.logo_glow {
+            painter.circle_filled(
+                lcenter,
+                logo_sz * 0.5 + 4.0,
+                with_alpha(accent, 0.28 * master_alpha),
+            );
+        }
+        if let Some(tid) = logo_tex {
+            let uv = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0));
+            let tint =
+                Color32::from_rgba_unmultiplied(255, 255, 255, (master_alpha * 255.0).round() as u8);
+            painter.image(tid, lrect, uv, tint);
+        } else {
+            painter.circle_filled(lcenter, logo_sz * 0.5, with_alpha(accent, 0.85 * master_alpha));
+            let init = cfg
+                .channel_name
+                .chars()
+                .next()
+                .unwrap_or('L')
+                .to_uppercase()
+                .to_string();
+            painter.text(
+                lcenter,
+                Align2::CENTER_CENTER,
+                init,
+                FontId::proportional((logo_sz * 0.48).clamp(9.0, 22.0)),
+                with_alpha(Color32::WHITE, master_alpha),
+            );
+        }
+        if cfg.logo_shape != LogoFrameShape::Raw {
+            let r = match cfg.logo_shape {
+                LogoFrameShape::Circle => (logo_sz * 0.5).min(255.0) as u8,
+                LogoFrameShape::RoundedSquare => (logo_sz * 0.22).clamp(3.0, 18.0) as u8,
+                LogoFrameShape::Pill => (logo_sz * 0.45).min(255.0) as u8,
+                LogoFrameShape::Raw => 0,
+            };
+            painter.rect_stroke(
+                lrect,
+                CornerRadius::same(r),
+                Stroke::new(1.5_f32, with_alpha(accent, 0.95 * master_alpha)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+
+    // Platform + Custom Icon Badge Pill
+    let badge_y = card_rect.top() + card_h * if has_logo_slot { 0.36 } else { 0.20 };
+    let icon_glyph = cfg.icon_kind.glyph();
+    let plat_label = match cfg.platform {
+        OutroPlatform::YouTube => "YOUTUBE",
+        OutroPlatform::Instagram => "INSTAGRAM",
+        OutroPlatform::DualSocial => "YOUTUBE • INSTAGRAM",
     };
-    let badge_sz = (card_h * 0.105).clamp(8.5, 13.0);
+    let badge_text = if icon_glyph.is_empty() {
+        plat_label.to_string()
+    } else {
+        format!("{icon_glyph}  {plat_label}")
+    };
+    let badge_sz = (card_h * 0.095).clamp(8.0, 12.5);
     let badge_galley = painter.layout_no_wrap(
-        badge_text.to_string(),
+        badge_text,
         FontId::proportional(badge_sz),
         with_alpha(Color32::WHITE, master_alpha),
     );
     let badge_rect = Rect::from_center_size(
         Pos2::new(card_rect.center().x, badge_y),
-        badge_galley.size() + Vec2::new(16.0, 6.0),
+        badge_galley.size() + Vec2::new(16.0, 5.0),
     );
     painter.rect_filled(
         badge_rect,
@@ -504,23 +1166,25 @@ fn render_custom_outro_card(
         Color32::WHITE,
     );
 
-    // Animated Channel Name with Text-Appearing Effect
+    // Animated Channel Name with Text-Appearing Effect & Custom Font Style
+    let styled_channel = format_outro_copy(&cfg.channel_name, cfg.uppercase, cfg.font_style);
     let (ch_vis, ch_alpha, ch_glitch_dx, ch_scale) =
-        apply_text_appear_effect(&cfg.channel_name, cfg.text_effect, raw_in, local_ms);
+        apply_text_appear_effect(&styled_channel, cfg.text_effect, raw_in, local_ms);
     let title_alpha = (master_alpha * ch_alpha).clamp(0.0, 1.0);
-    let title_sz = (card_h * 0.22 * ch_scale).clamp(12.0, 38.0);
+    let title_sz = (card_h * 0.20 * ch_scale).clamp(11.0, 36.0);
     let title_pos = Pos2::new(
         card_rect.center().x + ch_glitch_dx,
-        card_rect.top() + card_h * 0.47,
+        card_rect.top() + card_h * if has_logo_slot { 0.55 } else { 0.47 },
     );
 
     if !ch_vis.is_empty() && title_alpha > 0.02 {
+        let font_id = outro_font_id(cfg.font_style, title_sz);
         if cfg.drop_shadow {
             painter.text(
                 Pos2::new(title_pos.x + 2.0, title_pos.y + 2.0),
                 Align2::CENTER_CENTER,
                 &ch_vis,
-                FontId::proportional(title_sz),
+                font_id.clone(),
                 Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * title_alpha).round() as u8),
             );
         }
@@ -529,28 +1193,28 @@ fn render_custom_outro_card(
                 Pos2::new(title_pos.x - 2.5, title_pos.y),
                 Align2::CENTER_CENTER,
                 &ch_vis,
-                FontId::proportional(title_sz),
+                font_id.clone(),
                 with_alpha(TRACK_OVERLAY_CYAN, 0.7 * title_alpha),
             );
             painter.text(
                 Pos2::new(title_pos.x + 2.5, title_pos.y),
                 Align2::CENTER_CENTER,
                 &ch_vis,
-                FontId::proportional(title_sz),
+                font_id.clone(),
                 with_alpha(accent, 0.7 * title_alpha),
             );
         }
         let title_col = if cfg.text_effect == TextAppearEffect::NeonPulse {
             let glow = 0.7 + 0.3 * ((local_ms as f32 * 0.012).sin().abs());
-            lerp_c(Color32::WHITE, accent, 1.0 - glow)
+            lerp_c(txt_col, accent, 1.0 - glow)
         } else {
-            Color32::WHITE
+            txt_col
         };
         painter.text(
             title_pos,
             Align2::CENTER_CENTER,
             &ch_vis,
-            FontId::proportional(title_sz),
+            font_id,
             with_alpha(title_col, title_alpha),
         );
     }
@@ -559,7 +1223,7 @@ fn render_custom_outro_card(
     if cfg.accent_bar {
         let bar_progress = EasingCurve::EaseOut.evaluate(raw_in);
         let half_w = (card_w * 0.32 * bar_progress).max(4.0);
-        let bar_y = card_rect.top() + card_h * 0.61;
+        let bar_y = card_rect.top() + card_h * if has_logo_slot { 0.67 } else { 0.61 };
         painter.line_segment(
             [
                 Pos2::new(card_rect.center().x - half_w, bar_y),
@@ -574,27 +1238,31 @@ fn render_custom_outro_card(
     let (hdl_vis, hdl_alpha, _, _) =
         apply_text_appear_effect(&cfg.handle, cfg.text_effect, handle_in, local_ms);
     if !hdl_vis.is_empty() && hdl_alpha > 0.02 {
-        let h_sz = (card_h * 0.125).clamp(9.5, 20.0);
+        let h_sz = (card_h * 0.115).clamp(9.0, 19.0);
         painter.text(
-            Pos2::new(card_rect.center().x, card_rect.top() + card_h * 0.72),
+            Pos2::new(
+                card_rect.center().x,
+                card_rect.top() + card_h * if has_logo_slot { 0.76 } else { 0.72 },
+            ),
             Align2::CENTER_CENTER,
             &hdl_vis,
-            FontId::proportional(h_sz),
+            outro_font_id(cfg.font_style, h_sz),
             with_alpha(accent, master_alpha * hdl_alpha),
         );
     }
 
-    // CTA Line ("SUBSCRIBE & HIT THE BELL")
+    // CTA Line
     let cta_in = ((raw_in - 0.32) / 0.68).clamp(0.0, 1.0);
+    let cta_src = format_outro_copy(&cfg.cta_text, cfg.uppercase, cfg.font_style);
     let (cta_vis, cta_alpha, _, _) =
-        apply_text_appear_effect(&cfg.cta_text, cfg.text_effect, cta_in, local_ms);
+        apply_text_appear_effect(&cta_src, cfg.text_effect, cta_in, local_ms);
     if !cta_vis.is_empty() && cta_alpha > 0.02 {
-        let cta_sz = (card_h * 0.10).clamp(8.5, 16.0);
+        let cta_sz = (card_h * 0.095).clamp(8.0, 15.0);
         painter.text(
-            Pos2::new(card_rect.center().x, card_rect.top() + card_h * 0.86),
+            Pos2::new(card_rect.center().x, card_rect.top() + card_h * 0.88),
             Align2::CENTER_CENTER,
             &cta_vis,
-            FontId::proportional(cta_sz),
+            outro_font_id(cfg.font_style, cta_sz),
             with_alpha(SILVER_MUTED, master_alpha * cta_alpha),
         );
     }
@@ -656,6 +1324,26 @@ fn compute_motion_offset(
             let scale = 0.94 + 0.08 * drift;
             (0.0, (1.0 - e_out) * 16.0, scale, e_out)
         }
+        OutroMotion::Flip3D => {
+            let flip_scale = (0.30 + 0.70 * e_out).clamp(0.30, 1.0);
+            let lift = (1.0 - e_out) * -18.0;
+            (0.0, lift, flip_scale, e_out)
+        }
+        OutroMotion::CurtainReveal => {
+            let scale = (0.82 + 0.18 * e_out).clamp(0.8, 1.0);
+            (0.0, 0.0, scale, e_out)
+        }
+        OutroMotion::SpiralSpin => {
+            let angle = (1.0 - e_out) * std::f32::consts::TAU * 0.75;
+            let r = (1.0 - e_out) * canvas.height() * 0.16;
+            (angle.cos() * r, angle.sin() * r, (0.45 + 0.55 * e_out).clamp(0.4, 1.05), e_out)
+        }
+        OutroMotion::PulseDrop => {
+            let drop = -(1.0 - e_bounce) * canvas.height() * 0.30;
+            let pulse = 1.0 + 0.04 * ((local_ms as f32 * 0.007).sin());
+            (0.0, drop, pulse, raw_in.min(1.0))
+        }
+        OutroMotion::GlideRight => (-(1.0 - e_out) * canvas.width() * 0.34, 0.0, 1.0, e_out),
     }
 }
 
@@ -709,7 +1397,47 @@ fn apply_text_appear_effect(
             let e = EasingCurve::EaseOut.evaluate(clamped);
             (text.to_string(), e, 0.0, 1.32 - 0.32 * e)
         }
+        TextAppearEffect::WaveCascade => {
+            let wave = ((local_ms as f32 * 0.008).sin()) * 2.5 * (1.0 - clamped * 0.5);
+            let e = EasingCurve::EaseOut.evaluate(clamped);
+            (text.to_string(), e, wave, 0.94 + 0.06 * e)
+        }
+        TextAppearEffect::CinematicTracking => {
+            let e = EasingCurve::EaseOut.evaluate(clamped);
+            let s = if clamped < 0.82 {
+                chars
+                    .iter()
+                    .map(|c| c.to_string())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                text.to_string()
+            };
+            (s, e, 0.0, 0.92 + 0.08 * e)
+        }
     }
+}
+
+fn render_hex_swatch_row(ui: &mut egui::Ui, label: &str, hex_value: &mut String, swatches: &[&str]) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).color(SILVER_MUTED).size(10.0));
+        for hex in swatches {
+            let c = parse_hex_color(hex, ELECTRIC_LIME);
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(16.0, 16.0), egui::Sense::click());
+            ui.painter().circle_filled(r.center(), 7.0, c);
+            if hex_value.eq_ignore_ascii_case(hex) {
+                ui.painter().circle_stroke(
+                    r.center(),
+                    7.5,
+                    Stroke::new(1.5_f32, Color32::WHITE),
+                );
+            }
+            if resp.clicked() {
+                *hex_value = (*hex).to_string();
+            }
+        }
+        ui.add(egui::TextEdit::singleline(hex_value).desired_width(62.0));
+    });
 }
 
 fn with_alpha(c: Color32, alpha: f32) -> Color32 {
