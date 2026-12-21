@@ -1002,10 +1002,43 @@ class Media3ExportEngine(private val context: Context) {
                         val s = 1f + 0.07f * eased
                         matrix.postScale(s, s)
                     }
-                    else -> Unit
+                TransitionType.WIPE_RIGHT, TransitionType.PAGE_CURL -> {
+                    val sx = (1f - 0.95f * eased).coerceAtLeast(0.05f)
+                    matrix.postScale(sx, 1f)
+                    matrix.postTranslate(1f - sx, 0f)
                 }
+                TransitionType.WIPE_LEFT -> {
+                    val sx = (1f - 0.95f * eased).coerceAtLeast(0.05f)
+                    matrix.postScale(sx, 1f)
+                    matrix.postTranslate(-(1f - sx), 0f)
+                }
+                TransitionType.WIPE_UP -> {
+                    val sy = (1f - 0.95f * eased).coerceAtLeast(0.05f)
+                    matrix.postScale(1f, sy)
+                    matrix.postTranslate(0f, 1f - sy)
+                }
+                TransitionType.WIPE_DOWN -> {
+                    val sy = (1f - 0.95f * eased).coerceAtLeast(0.05f)
+                    matrix.postScale(1f, sy)
+                    matrix.postTranslate(0f, -(1f - sy))
+                }
+                TransitionType.WIPE_DIAGONAL_TL,
+                TransitionType.WIPE_DIAGONAL_BR,
+                TransitionType.BARN_DOOR_OPEN,
+                TransitionType.BARN_DOOR_CLOSE,
+                TransitionType.SPLIT_VERTICAL,
+                TransitionType.SPLIT_HORIZONTAL,
+                TransitionType.IRIS_CIRCLE,
+                TransitionType.DIAMOND_WIPE,
+                TransitionType.HEART_WIPE,
+                TransitionType.STARBURST_WIPE -> {
+                    val s = (1f - 0.45f * eased).coerceAtLeast(0.35f)
+                    matrix.postScale(s, s)
+                }
+                else -> Unit
             }
         }
+    }
         matrix
     }
 
@@ -1152,29 +1185,49 @@ class Media3ExportEngine(private val context: Context) {
         private val availableFonts: List<StudioFont>
     ) : BitmapOverlay() {
 
-        private var lastRenderedCharCount: Int = -1
-        private var cachedTypewriterBitmap: Bitmap? = null
+        private var lastRenderedKey: String = ""
+        private var cachedDynamicBitmap: Bitmap? = null
+
+        private val needsDynamicTextBitmap: Boolean =
+            overlay.type == OverlayType.TEXT && (
+                overlay.textMotionPreset == TextMotionPreset.TYPEWRITER ||
+                    overlay.exitMotionPreset == TextMotionPreset.TYPEWRITER ||
+                    overlay.textMotionPreset == TextMotionPreset.TRACKING_EXPAND ||
+                    overlay.exitMotionPreset == TextMotionPreset.TRACKING_EXPAND
+                )
+
+        private val hasAnyTextMotion: Boolean =
+            overlay.type == OverlayType.TEXT && (
+                overlay.textMotionPreset != TextMotionPreset.NONE ||
+                    overlay.exitMotionPreset != TextMotionPreset.NONE
+                )
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
-            if (overlay.type == OverlayType.TEXT && overlay.textMotionPreset == TextMotionPreset.TYPEWRITER) {
+            if (needsDynamicTextBitmap) {
                 val globalTimeMs = clipGlobalStartMs + (presentationTimeUs / 1000L)
                 val frame = TextMotionEvaluator.evaluateAtTimelineMs(overlay, globalTimeMs)
-                val full = overlay.text.ifBlank { "Title" }
+                val rawFull = overlay.text.ifBlank { "Title" }
+                val full = if (overlay.isUppercase) rawFull.uppercase() else rawFull
                 val count = frame.visibleCharCount.coerceIn(0, full.length)
-                if (count >= full.length) return baseBitmap
-                if (count != lastRenderedCharCount || cachedTypewriterBitmap == null) {
-                    val sliced = full.substring(0, count).ifEmpty { " " }
-                    cachedTypewriterBitmap?.let { if (!it.isRecycled && it !== baseBitmap) it.recycle() }
-                    cachedTypewriterBitmap = OverlayBitmapRenderer.renderTextBitmap(
+                val quantizedTrack = ((frame.letterSpacingSp * 2f).toInt()) / 2f
+                val showFullStatic = count >= full.length && !frame.showCursor && quantizedTrack <= 0.05f
+                if (showFullStatic) return baseBitmap
+
+                val renderKey = "$count:${frame.showCursor}:$quantizedTrack"
+                if (renderKey != lastRenderedKey || cachedDynamicBitmap == null || cachedDynamicBitmap?.isRecycled == true) {
+                    val sliced = TextMotionEvaluator.sliceVisibleText(full, frame).ifEmpty { " " }
+                    cachedDynamicBitmap?.let { if (!it.isRecycled && it !== baseBitmap) it.recycle() }
+                    cachedDynamicBitmap = OverlayBitmapRenderer.renderTextBitmap(
                         context = context,
                         overlay = overlay,
                         exportWidth = exportWidth,
                         availableFonts = availableFonts,
-                        textOverride = sliced
+                        textOverride = sliced,
+                        letterSpacingSp = quantizedTrack
                     )
-                    lastRenderedCharCount = count
+                    lastRenderedKey = renderKey
                 }
-                return cachedTypewriterBitmap ?: baseBitmap
+                return cachedDynamicBitmap ?: baseBitmap
             }
             return baseBitmap
         }
@@ -1186,7 +1239,7 @@ class Media3ExportEngine(private val context: Context) {
                 return OverlaySettings.Builder().setAlphaScale(0f).build()
             }
 
-            val motionFrame = if (overlay.type == OverlayType.TEXT && overlay.textMotionPreset != TextMotionPreset.NONE) {
+            val motionFrame = if (hasAnyTextMotion) {
                 TextMotionEvaluator.evaluateAtTimelineMs(overlay, globalTimeMs)
             } else null
 
@@ -1207,8 +1260,8 @@ class Media3ExportEngine(private val context: Context) {
 
         override fun release() {
             super.release()
-            cachedTypewriterBitmap?.let { if (!it.isRecycled && it !== baseBitmap) it.recycle() }
-            cachedTypewriterBitmap = null
+            cachedDynamicBitmap?.let { if (!it.isRecycled && it !== baseBitmap) it.recycle() }
+            cachedDynamicBitmap = null
         }
     }
 

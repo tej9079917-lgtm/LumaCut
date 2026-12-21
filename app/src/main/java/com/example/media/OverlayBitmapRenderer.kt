@@ -184,19 +184,45 @@ object OverlayBitmapRenderer {
         textOverride: String? = null,
         letterSpacingSp: Float = 0f
     ): Bitmap {
-        val text = (textOverride ?: overlay.text).ifBlank { " " }
-        val typeface = FontResolver.resolveTypeface(context, overlay.fontId, availableFonts)
+        val rawText = (textOverride ?: overlay.text).ifBlank { " " }
+        val text = if (overlay.isUppercase) rawText.uppercase() else rawText
+        val rawSub = overlay.subtitle.trim()
+        val subtitleText = if (rawSub.isNotEmpty() && overlay.isUppercase) rawSub.uppercase() else rawSub
+
+        val baseTypeface = FontResolver.resolveTypeface(context, overlay.fontId, availableFonts)
+        val styleInt = when {
+            overlay.isBold && overlay.isItalic -> android.graphics.Typeface.BOLD_ITALIC
+            overlay.isBold -> android.graphics.Typeface.BOLD
+            overlay.isItalic -> android.graphics.Typeface.ITALIC
+            else -> android.graphics.Typeface.NORMAL
+        }
+        val styledTypeface = if (styleInt != android.graphics.Typeface.NORMAL) {
+            android.graphics.Typeface.create(baseTypeface, styleInt)
+        } else {
+            baseTypeface
+        }
+
+        val paintAlign = when (overlay.textAlignment) {
+            0 -> Paint.Align.LEFT
+            2 -> Paint.Align.RIGHT
+            else -> Paint.Align.CENTER
+        }
+
         // Scale text size relative to a 360dp reference stage width
         val pixelScale = (exportWidth / 360f).coerceAtLeast(1.5f)
         val textSizePx = overlay.fontSizeSp * pixelScale
-        val letterSpacingEm = if (overlay.fontSizeSp > 0f) (letterSpacingSp / overlay.fontSizeSp).coerceIn(0f, 0.8f) else 0f
+        val totalLetterSpacingSp = overlay.letterSpacingSp + letterSpacingSp
+        val letterSpacingEm = if (overlay.fontSizeSp > 0f) {
+            (totalLetterSpacingSp / overlay.fontSizeSp).coerceIn(-0.08f, 0.85f)
+        } else 0f
+        val strokePx = (overlay.strokeWidthPx.coerceIn(1f, 20f) * pixelScale * 0.55f).coerceAtLeast(2f)
 
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.typeface = typeface
-            this.textSize = textSizePx
-            this.letterSpacing = letterSpacingEm
+            typeface = styledTypeface
+            textSize = textSizePx
+            letterSpacing = letterSpacingEm
             color = overlay.textColorArgb.toInt()
-            textAlign = Paint.Align.CENTER
+            textAlign = paintAlign
             if (overlay.hasDropShadow) {
                 setShadowLayer(
                     (textSizePx * 0.14f).coerceAtLeast(4f),
@@ -207,29 +233,76 @@ object OverlayBitmapRenderer {
             }
         }
         val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            this.typeface = typeface
-            this.textSize = textSizePx
-            this.letterSpacing = letterSpacingEm
+            typeface = styledTypeface
+            textSize = textSizePx
+            letterSpacing = letterSpacingEm
             color = overlay.strokeColorArgb.toInt()
             style = Paint.Style.STROKE
-            strokeWidth = (textSizePx * 0.08f).coerceAtLeast(3f)
+            strokeWidth = strokePx
             strokeJoin = Paint.Join.ROUND
-            textAlign = Paint.Align.CENTER
+            textAlign = paintAlign
+        }
+
+        val subSizePx = (textSizePx * 0.56f).coerceAtLeast(16f)
+        val subFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = baseTypeface
+            textSize = subSizePx
+            letterSpacing = (letterSpacingEm * 0.7f).coerceIn(-0.05f, 0.6f)
+            val baseColor = overlay.textColorArgb.toInt()
+            val subAlpha = ((android.graphics.Color.alpha(baseColor)) * 0.88f).toInt().coerceIn(0, 255)
+            color = android.graphics.Color.argb(
+                subAlpha,
+                android.graphics.Color.red(baseColor),
+                android.graphics.Color.green(baseColor),
+                android.graphics.Color.blue(baseColor)
+            )
+            textAlign = paintAlign
+            if (overlay.hasDropShadow) {
+                setShadowLayer(
+                    (subSizePx * 0.14f).coerceAtLeast(3f),
+                    0f,
+                    (subSizePx * 0.08f).coerceAtLeast(2f),
+                    0xCC000000.toInt()
+                )
+            }
+        }
+        val subStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = baseTypeface
+            textSize = subSizePx
+            letterSpacing = (letterSpacingEm * 0.7f).coerceIn(-0.05f, 0.6f)
+            color = overlay.strokeColorArgb.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = (strokePx * 0.65f).coerceAtLeast(1.5f)
+            strokeJoin = Paint.Join.ROUND
+            textAlign = paintAlign
         }
 
         val lines = text.split("\n")
         val fm = fillPaint.fontMetrics
         val lineHeight = (fm.descent - fm.ascent) * 1.15f
-        val maxLineWidth = lines.maxOfOrNull { line ->
+        val maxMainWidth = lines.maxOfOrNull { line ->
             val bounds = Rect()
             fillPaint.getTextBounds(line, 0, line.length, bounds)
             maxOf(bounds.width().toFloat(), fillPaint.measureText(line))
         } ?: textSizePx
 
-        val padH = (24f * pixelScale).toInt()
-        val padV = (16f * pixelScale).toInt()
-        val bmpW = (maxLineWidth + padH * 2).toInt().coerceIn(32, exportWidth * 2)
-        val bmpH = (lineHeight * lines.size + padV * 2).toInt().coerceIn(32, exportWidth * 2)
+        val subLines = if (subtitleText.isNotEmpty()) subtitleText.split("\n") else emptyList()
+        val subFm = subFillPaint.fontMetrics
+        val subLineHeight = (subFm.descent - subFm.ascent) * 1.18f
+        val maxSubWidth = subLines.maxOfOrNull { line ->
+            val bounds = Rect()
+            subFillPaint.getTextBounds(line, 0, line.length, bounds)
+            maxOf(bounds.width().toFloat(), subFillPaint.measureText(line))
+        } ?: 0f
+
+        val subGapPx = if (subLines.isNotEmpty()) (6f * pixelScale) else 0f
+        val contentWidth = maxOf(maxMainWidth, maxSubWidth)
+        val contentHeight = (lineHeight * lines.size) + subGapPx + (subLineHeight * subLines.size)
+
+        val padH = (24f * pixelScale + strokePx).toInt()
+        val padV = (16f * pixelScale + strokePx * 0.5f).toInt()
+        val bmpW = (contentWidth + padH * 2).toInt().coerceIn(32, exportWidth * 2)
+        val bmpH = (contentHeight + padV * 2).toInt().coerceIn(32, exportWidth * 2)
 
         val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -239,18 +312,33 @@ object OverlayBitmapRenderer {
                 color = overlay.backgroundColorArgb.toInt()
                 style = Paint.Style.FILL
             }
-            val radius = 14f * pixelScale
+            val radius = overlay.cornerRadiusDp.coerceIn(0f, 36f) * pixelScale
             canvas.drawRoundRect(RectF(0f, 0f, bmpW.toFloat(), bmpH.toFloat()), radius, radius, bgPaint)
         }
 
-        val centerX = bmpW / 2f
+        val drawX = when (overlay.textAlignment) {
+            0 -> padH.toFloat()
+            2 -> (bmpW - padH).toFloat()
+            else -> bmpW / 2f
+        }
         var baselineY = padV - fm.ascent
         for (line in lines) {
             if (overlay.hasStroke) {
-                canvas.drawText(line, centerX, baselineY, strokePaint)
+                canvas.drawText(line, drawX, baselineY, strokePaint)
             }
-            canvas.drawText(line, centerX, baselineY, fillPaint)
+            canvas.drawText(line, drawX, baselineY, fillPaint)
             baselineY += lineHeight
+        }
+
+        if (subLines.isNotEmpty()) {
+            var subBaselineY = padV + (lineHeight * lines.size) + subGapPx - subFm.ascent
+            for (sLine in subLines) {
+                if (overlay.hasStroke) {
+                    canvas.drawText(sLine, drawX, subBaselineY, subStrokePaint)
+                }
+                canvas.drawText(sLine, drawX, subBaselineY, subFillPaint)
+                subBaselineY += subLineHeight
+            }
         }
         return bitmap
     }

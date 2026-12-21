@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,10 +56,12 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
@@ -93,6 +96,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -2517,6 +2521,7 @@ private fun ContextualToolRail(
                         val selected = category == activeCategory
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (selected) AmberContainer else ActiveRail)
                                 .border(
@@ -2525,7 +2530,7 @@ private fun ContextualToolRail(
                                     RoundedCornerShape(8.dp)
                                 )
                                 .clickable { activeCategory = category }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .testTag("dock_category_${category.name.lowercase()}")
                         ) {
                             Text(
@@ -2821,34 +2826,46 @@ private fun ContextualToolRail(
                     }
 
                 is SelectedItem.MainClipItem -> {
+                    var showProClipTools by remember(sel.clipId) { mutableStateOf(false) }
+                    val isClipReversed = state.timeline.mainClips.firstOrNull { it.id == sel.clipId }?.isReversed == true
+                    // Core high-frequency clip tools (Short-form & Long-form essentials)
                     ToolRailButton(icon = Icons.AutoMirrored.Filled.ArrowBack, label = "Done", onClick = onClearSelection)
                     ToolRailButton(icon = Icons.Default.ContentCut, label = "Split", tint = CinemaAmber, onClick = onSplit, testTag = "clip_split_button")
-                    ToolRailButton(icon = Icons.Default.Transform, label = "Crop/Zoom", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSFORM_CROP, onClick = { onOpenInspector(InspectorTab.TRANSFORM_CROP) }, testTag = "clip_transform_crop_button")
-                    ToolRailButton(icon = Icons.Default.BlurOn, label = "FX", tint = TrackFxViolet, isActive = state.activeInspector == InspectorTab.VISUAL_FX, onClick = { onOpenInspector(InspectorTab.VISUAL_FX) }, testTag = "clip_fx_button")
-                    ToolRailButton(icon = Icons.Default.AutoFixHigh, label = "Cutout", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.CUTOUT, onClick = { onOpenInspector(InspectorTab.CUTOUT) }, testTag = "clip_cutout_button")
-                    ToolRailButton(icon = Icons.Default.GraphicEq, label = "Voice/Mix", tint = TrackAudioRose, isActive = state.activeInspector == InspectorTab.AUDIO, onClick = { onOpenInspector(InspectorTab.AUDIO) }, testTag = "clip_audio_button")
-                    ToolRailButton(icon = Icons.Default.Subtitles, label = "Auto CC", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.CAPTIONS, onClick = { onOpenInspector(InspectorTab.CAPTIONS) }, testTag = "clip_captions_button")
-                    ToolRailButton(icon = Icons.Default.Crop, label = "Mask", tint = TrackVideoBlue, isActive = state.activeInspector == InspectorTab.MASK, onClick = { onOpenInspector(InspectorTab.MASK) }, testTag = "clip_mask_button")
-                    ToolRailButton(icon = Icons.Default.AcUnit, label = "Freeze", tint = CinemaAmber, onClick = onInsertFreezeFrame, testTag = "clip_freeze_button")
-                    val isClipReversed = state.timeline.mainClips.firstOrNull { it.id == sel.clipId }?.isReversed == true
-                    ToolRailButton(
-                        icon = Icons.Default.Replay,
-                        label = if (isClipReversed) "Reversed" else "Reverse",
-                        tint = CinemaAmber,
-                        isActive = isClipReversed,
-                        onClick = { onToggleReverseMainClip(sel.clipId) },
-                        testTag = "clip_reverse_button"
-                    )
-                    ToolRailButton(icon = Icons.Default.Animation, label = "Motion", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.KEYFRAMES, onClick = { onOpenInspector(InspectorTab.KEYFRAMES) }, testTag = "clip_keyframes_button")
                     ToolRailButton(icon = Icons.Default.Speed, label = "Speed", tint = TrackAudioRose, isActive = state.activeInspector == InspectorTab.SPEED, onClick = { onOpenInspector(InspectorTab.SPEED) }, testTag = "clip_speed_button")
+                    ToolRailButton(icon = Icons.Default.BlurOn, label = "FX", tint = TrackFxViolet, isActive = state.activeInspector == InspectorTab.VISUAL_FX, onClick = { onOpenInspector(InspectorTab.VISUAL_FX) }, testTag = "clip_fx_button")
                     ToolRailButton(icon = Icons.Default.Compare, label = "Transition", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSITION, onClick = onOpenTransitions, testTag = "clip_transition_button")
-                    ToolRailButton(icon = Icons.Default.PhotoLibrary, label = "Filter Lab", tint = TrackOverlayEmerald, onClick = onOpenVisualFilterGallery, testTag = "clip_filter_gallery_button")
-                    ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Smart AI", tint = CinemaAmber, onClick = onOpenSmartTools, testTag = "clip_smart_tools_button")
-                    ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Filters", isActive = state.activeInspector == InspectorTab.FILTERS, onClick = { onOpenInspector(InspectorTab.FILTERS) })
                     ToolRailButton(icon = Icons.Default.Tune, label = "Color", isActive = state.activeInspector == InspectorTab.ADJUST, onClick = { onOpenInspector(InspectorTab.ADJUST) }, testTag = "clip_color_button")
-                    ToolRailButton(icon = Icons.Default.ChevronLeft, label = "Move ◀", onClick = { onReorderMainClip(sel.clipId, true) })
-                    ToolRailButton(icon = Icons.Default.ChevronRight, label = "Move ▶", onClick = { onReorderMainClip(sel.clipId, false) })
-                    ToolRailButton(icon = Icons.Default.ContentCopy, label = "Copy", onClick = onDuplicate)
+                    ToolRailButton(icon = Icons.Default.GraphicEq, label = "Audio", tint = TrackAudioRose, isActive = state.activeInspector == InspectorTab.AUDIO, onClick = { onOpenInspector(InspectorTab.AUDIO) }, testTag = "clip_audio_button")
+                    ToolRailButton(icon = Icons.Default.Transform, label = "Crop", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.TRANSFORM_CROP, onClick = { onOpenInspector(InspectorTab.TRANSFORM_CROP) }, testTag = "clip_transform_crop_button")
+                    ToolRailButton(
+                        icon = if (showProClipTools) Icons.Default.Close else Icons.Default.MoreHoriz,
+                        label = if (showProClipTools) "Less" else "More",
+                        tint = CinemaAmber,
+                        isActive = showProClipTools,
+                        onClick = { showProClipTools = !showProClipTools },
+                        testTag = "clip_more_tools_button"
+                    )
+                    if (showProClipTools) {
+                        ToolRailButton(icon = Icons.Default.AutoFixHigh, label = "Cutout", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.CUTOUT, onClick = { onOpenInspector(InspectorTab.CUTOUT) }, testTag = "clip_cutout_button")
+                        ToolRailButton(icon = Icons.Default.Subtitles, label = "Auto CC", tint = CinemaAmber, isActive = state.activeInspector == InspectorTab.CAPTIONS, onClick = { onOpenInspector(InspectorTab.CAPTIONS) }, testTag = "clip_captions_button")
+                        ToolRailButton(icon = Icons.Default.Crop, label = "Mask", tint = TrackVideoBlue, isActive = state.activeInspector == InspectorTab.MASK, onClick = { onOpenInspector(InspectorTab.MASK) }, testTag = "clip_mask_button")
+                        ToolRailButton(icon = Icons.Default.Animation, label = "Motion", tint = TrackOverlayEmerald, isActive = state.activeInspector == InspectorTab.KEYFRAMES, onClick = { onOpenInspector(InspectorTab.KEYFRAMES) }, testTag = "clip_keyframes_button")
+                        ToolRailButton(icon = Icons.Default.PhotoLibrary, label = "Filter Lab", tint = TrackOverlayEmerald, onClick = onOpenVisualFilterGallery, testTag = "clip_filter_gallery_button")
+                        ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Filters", isActive = state.activeInspector == InspectorTab.FILTERS, onClick = { onOpenInspector(InspectorTab.FILTERS) })
+                        ToolRailButton(icon = Icons.Default.AutoAwesome, label = "Smart AI", tint = CinemaAmber, onClick = onOpenSmartTools, testTag = "clip_smart_tools_button")
+                        ToolRailButton(icon = Icons.Default.AcUnit, label = "Freeze", tint = CinemaAmber, onClick = onInsertFreezeFrame, testTag = "clip_freeze_button")
+                        ToolRailButton(
+                            icon = Icons.Default.Replay,
+                            label = if (isClipReversed) "Reversed" else "Reverse",
+                            tint = CinemaAmber,
+                            isActive = isClipReversed,
+                            onClick = { onToggleReverseMainClip(sel.clipId) },
+                            testTag = "clip_reverse_button"
+                        )
+                        ToolRailButton(icon = Icons.Default.ChevronLeft, label = "Move ◀", onClick = { onReorderMainClip(sel.clipId, true) })
+                        ToolRailButton(icon = Icons.Default.ChevronRight, label = "Move ▶", onClick = { onReorderMainClip(sel.clipId, false) })
+                        ToolRailButton(icon = Icons.Default.ContentCopy, label = "Copy", onClick = onDuplicate)
+                    }
                     ToolRailButton(icon = Icons.Default.DeleteOutline, label = "Delete", tint = ErrorCrimson, onClick = onDelete, testTag = "clip_delete_button")
                 }
 
@@ -2963,6 +2980,7 @@ private fun ToolRailButton(
     Column(
         modifier = Modifier
             .width(58.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (isActive) AmberContainer else ActiveRail)
             .border(

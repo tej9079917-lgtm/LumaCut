@@ -44,7 +44,7 @@ pub fn render_top_header(
         .inner_margin(egui::Margin::symmetric(10, 5))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                // Left: Project File Controls + Contextual Panel Toggles
+                // Left: Projects Hub + Compact File Menu + Primary Dock Toggles
                 if ui
                     .add(
                         egui::Button::new(RichText::new("⌂ Projects").color(CHALK_WHITE).size(11.5))
@@ -54,66 +54,56 @@ pub fn render_top_header(
                 {
                     state.show_welcome_hub = !state.show_welcome_hub;
                 }
-                if ui
-                    .small_button(RichText::new("Open").color(SILVER_MUTED))
-                    .clicked()
-                {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("LumaCut Project", &["lumacut", "json"])
-                        .pick_file()
-                    {
-                        state.open_project_file(p);
+
+                ui.menu_button(RichText::new("File ▾").color(SILVER_MUTED).size(11.5), |ui| {
+                    if ui.button("Open Project…").clicked() {
+                        ui.close_menu();
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("LumaCut Project", &["lumacut", "json"])
+                            .pick_file()
+                        {
+                            state.open_project_file(p);
+                        }
                     }
-                }
-                if ui
-                    .small_button(RichText::new("Save").color(SILVER_MUTED))
-                    .clicked()
-                {
-                    if let Some(p) = state.project_file_path.clone() {
-                        state.save_project_to(p);
-                    } else if let Some(p) = rfd::FileDialog::new()
-                        .set_file_name(format!("{}.lumacut.json", state.project.title))
-                        .add_filter("LumaCut Project", &["json", "lumacut"])
-                        .save_file()
-                    {
-                        state.save_project_to(p);
+                    if ui.button("Save Project").clicked() {
+                        ui.close_menu();
+                        if let Some(p) = state.project_file_path.clone() {
+                            state.save_project_to(p);
+                        } else if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}.lumacut.json", state.project.title))
+                            .add_filter("LumaCut Project", &["json", "lumacut"])
+                            .save_file()
+                        {
+                            state.save_project_to(p);
+                        }
                     }
-                }
+                    if ui.button("Save Project As…").clicked() {
+                        ui.close_menu();
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name(format!("{}.lumacut.json", state.project.title))
+                            .add_filter("LumaCut Project", &["json", "lumacut"])
+                            .save_file()
+                        {
+                            state.save_project_to(p);
+                        }
+                    }
+                });
 
                 ui.separator();
 
                 let narrow_screen = ui.ctx().screen_rect().width() < 1520.0;
                 if state.active_workspace == ActiveWorkspace::Edit {
-                    if tab_chip(ui, "Media Pool", state.show_media_pool) {
+                    if tab_chip(ui, "Media", state.show_media_pool) {
                         state.show_media_pool = !state.show_media_pool;
                     }
-                    let lib_active = state.show_inspector
-                        && state.right_dock_mode == RightDockMode::Library
-                        && state.library_tab != LibraryTab::Logo;
-                    if tab_chip(ui, "FX & Outros", lib_active) {
+                    let lib_active =
+                        state.show_inspector && state.right_dock_mode == RightDockMode::Library;
+                    if tab_chip(ui, "Library", lib_active) {
                         if lib_active {
                             state.right_dock_mode = RightDockMode::Inspector;
                         } else {
                             state.show_inspector = true;
                             state.right_dock_mode = RightDockMode::Library;
-                            if state.library_tab == LibraryTab::Logo {
-                                state.library_tab = LibraryTab::Outros;
-                            }
-                            if narrow_screen {
-                                state.show_ai_drawer = false;
-                            }
-                        }
-                    }
-                    let logo_active = state.show_inspector
-                        && state.right_dock_mode == RightDockMode::Library
-                        && state.library_tab == LibraryTab::Logo;
-                    if tab_chip(ui, "Logo", logo_active) {
-                        if logo_active {
-                            state.right_dock_mode = RightDockMode::Inspector;
-                        } else {
-                            state.show_inspector = true;
-                            state.right_dock_mode = RightDockMode::Library;
-                            state.library_tab = LibraryTab::Logo;
                             if narrow_screen {
                                 state.show_ai_drawer = false;
                             }
@@ -121,7 +111,7 @@ pub fn render_top_header(
                     }
                 }
 
-                if tab_chip(ui, "✦ AI Studio", state.show_ai_drawer) {
+                if tab_chip(ui, "✦ AI", state.show_ai_drawer) {
                     state.show_ai_drawer = !state.show_ai_drawer;
                     if state.show_ai_drawer && narrow_screen {
                         state.show_inspector = false;
@@ -130,7 +120,7 @@ pub fn render_top_header(
 
                 ui.separator();
 
-                // Center-Left: Project Title & Live Hardware Telemetry
+                // Center-Left: Project Title & Compact Hardware/FFmpeg Telemetry Badge
                 ui.label(
                     RichText::new(&state.project.title)
                         .strong()
@@ -154,12 +144,12 @@ pub fn render_top_header(
                     };
                     let tip = if let Some(t) = mpv_telemetry {
                         format!(
-                            "DLL: {src}\nProfile: {}\nBitrate: {:.1} Mbps",
+                            "DLL: {src}\nProfile: {}\nBitrate: {:.1} Mbps\nFFmpeg: {ffmpeg_label}",
                             state.settings.hw_accel_profile.label(),
                             t.video_bitrate_mbps
                         )
                     } else {
-                        format!("Loaded: {src}")
+                        format!("Loaded: {src}\nFFmpeg: {ffmpeg_label}")
                     };
                     pill_badge(
                         ui,
@@ -174,7 +164,8 @@ pub fn render_top_header(
                         "libmpv Missing",
                         ERROR_CRIMSON,
                         Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 26),
-                    );
+                    )
+                    .on_hover_text(format!("FFmpeg: {ffmpeg_label}"));
                 }
 
                 if !state.proxy_generating.is_empty() {
@@ -186,10 +177,10 @@ pub fn render_top_header(
                     );
                 }
 
-                // Right: Performance Profile, Mixer, Inspector, Quick Export
+                // Right: Performance Profile, Mixer, Inspector, Quick Deliver
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let export_btn = egui::Button::new(
-                        RichText::new("Quick Deliver")
+                        RichText::new("Deliver")
                             .strong()
                             .color(ON_LIME)
                             .size(11.5),
@@ -212,7 +203,6 @@ pub fn render_top_header(
                         }
                     }
 
-                    // Cycle Performance / Balanced / Max Quality
                     let perf_lbl = format!("⚡ {}", state.settings.performance_mode.short_label());
                     if ui
                         .small_button(RichText::new(perf_lbl).color(ELECTRIC_LIME))
@@ -226,8 +216,6 @@ pub fn render_top_header(
                         };
                         state.set_performance_mode(next);
                     }
-
-                    ui.label(RichText::new(ffmpeg_label).color(SLATE_DIM).size(10.5));
                 });
             });
         });

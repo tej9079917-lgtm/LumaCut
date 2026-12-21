@@ -20,6 +20,7 @@ import com.example.model.CaptionClip
 import com.example.model.ColorAdjustments
 import com.example.model.ColorMatrixEngine
 import com.example.model.FilterPreset
+import com.example.model.FxLayer
 import com.example.model.FxType
 import com.example.model.HslBandAdjustment
 import com.example.model.KeyframeEasing
@@ -30,6 +31,7 @@ import com.example.model.PlaybackSyncAction
 import com.example.model.PlaybackSyncPlanner
 import com.example.model.SubtitleKeyframe
 import com.example.model.SubtitleTransitionType
+import com.example.model.TextMotionEvaluator
 import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
 import org.junit.Assert.assertEquals
@@ -443,5 +445,74 @@ class StudioExpansionTest {
         val afterUndoDelete = delCmd.undo(afterDelete)
         assertEquals(2, afterUndoDelete.timeline.overlays.size)
         assertEquals(removed.id, afterUndoDelete.timeline.overlays[1].id)
+    }
+
+    @Test
+    fun visualFxExportCoversAll12TypesAndInvertMask() {
+        val codes = FxType.entries.map { com.example.media.VisualFxMath.fxTypeCode(it) }
+        assertEquals(12, codes.size)
+        assertEquals(12, codes.toSet().size)
+        assertTrue(codes.all { it >= 1f })
+
+        val rgb = com.example.media.VisualFxMath.unpackAccentRgb(0xFFF59E0B)
+        assertTrue(rgb[0] > 0.9f)
+        assertTrue(rgb[1] in 0.55f..0.68f)
+        assertTrue(rgb[2] < 0.1f)
+
+        val spot = FxLayer(
+            type = FxType.GLOW_BLOOM,
+            fullFrame = false,
+            centerX = 0.5f,
+            centerY = 0.5f,
+            width = 0.30f,
+            height = 0.30f,
+            feather = 0.02f,
+            opacity = 1f,
+            invertMask = false
+        )
+        val inverted = spot.copy(invertMask = true)
+        assertTrue(com.example.media.VisualFxMath.evaluateRegionWeight(spot, 0.5f, 0.5f) > 0.95f)
+        assertTrue(com.example.media.VisualFxMath.evaluateRegionWeight(spot, 0.05f, 0.05f) < 0.05f)
+        assertTrue(com.example.media.VisualFxMath.evaluateRegionWeight(inverted, 0.5f, 0.5f) < 0.05f)
+        assertTrue(com.example.media.VisualFxMath.evaluateRegionWeight(inverted, 0.05f, 0.05f) > 0.95f)
+    }
+
+    @Test
+    fun textMotionEvaluatorUnifiesEntranceAndExitForWysiwygExport() {
+        val overlay = OverlayLayer(
+            type = OverlayType.TEXT,
+            text = "Hello World",
+            isUppercase = true,
+            startTimeMs = 1_000L,
+            durationMs = 4_000L,
+            textMotionPreset = TextMotionPreset.SLIDE_UP,
+            textMotionDurationMs = 800L,
+            exitMotionPreset = TextMotionPreset.POP_SPRING,
+            exitMotionDurationMs = 600L
+        )
+        // Start of clip -> entrance offsetY positive, low alpha
+        val startFrame = TextMotionEvaluator.evaluateAtTimelineMs(overlay, 1_050L)
+        assertTrue(startFrame.offsetYFraction > 0.05f)
+        assertTrue(startFrame.alpha < 0.5f)
+
+        // Middle of clip -> fully settled
+        val midFrame = TextMotionEvaluator.evaluateAtTimelineMs(overlay, 3_000L)
+        assertEquals(1f, midFrame.alpha, 0.001f)
+        assertEquals(1f, midFrame.scale, 0.001f)
+        assertEquals(0f, midFrame.offsetYFraction, 0.001f)
+
+        // Near end of clip -> exit scale shrinks and alpha fades out
+        val exitFrame = TextMotionEvaluator.evaluateAtTimelineMs(overlay, 4_850L)
+        assertTrue(exitFrame.alpha < 0.4f)
+        assertTrue(exitFrame.scale < 0.85f)
+
+        // Exit-only overlay (entrance NONE, exit SLIDE_LEFT) still animates out!
+        val exitOnly = overlay.copy(
+            textMotionPreset = TextMotionPreset.NONE,
+            exitMotionPreset = TextMotionPreset.SLIDE_LEFT
+        )
+        val exitOnlyFrame = TextMotionEvaluator.evaluateAtTimelineMs(exitOnly, 4_850L)
+        assertTrue(exitOnlyFrame.alpha < 0.4f)
+        assertTrue(exitOnlyFrame.offsetXFraction < -0.05f)
     }
 }

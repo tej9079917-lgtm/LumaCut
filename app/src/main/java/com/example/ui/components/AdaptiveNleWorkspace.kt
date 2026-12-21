@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -276,49 +277,38 @@ fun CompactStudioTopBar(
                 IconButton(
                     onClick = onUndo,
                     enabled = canUndo,
-                    modifier = Modifier.size(38.dp).testTag("undo_button")
+                    modifier = Modifier.testTag("undo_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Undo,
                         contentDescription = undoLabel?.let { "Undo $it" } ?: "Undo",
                         tint = if (canUndo) ChalkWhite else SlateDim,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(
                     onClick = onRedo,
                     enabled = canRedo,
-                    modifier = Modifier.size(38.dp).testTag("redo_button")
+                    modifier = Modifier.testTag("redo_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.Redo,
                         contentDescription = redoLabel?.let { "Redo $it" } ?: "Redo",
                         tint = if (canRedo) ChalkWhite else SlateDim,
-                        modifier = Modifier.size(19.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onOpenHistory,
-                    modifier = Modifier.size(38.dp).testTag("history_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.History,
-                        contentDescription = "Open edit history",
-                        tint = if (historyCount > 0) CinemaAmber else SilverMuted,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
 
                 Box {
                     IconButton(
                         onClick = { showOverflowMenu = true },
-                        modifier = Modifier.size(38.dp).testTag("studio_more_menu_button")
+                        modifier = Modifier.testTag("studio_more_menu_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
                             contentDescription = "Studio tools and workspace menu",
                             tint = ChalkWhite,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -330,6 +320,8 @@ fun CompactStudioTopBar(
                         activeQueueCount = activeQueueCount,
                         installedAddOnCount = installedAddOnCount,
                         isMcpRunning = isMcpRunning,
+                        historyCount = historyCount,
+                        onOpenHistory = onOpenHistory,
                         onSwitchOrientation = onSwitchToLandscape,
                         onCycleWorkspaceLayout = onCycleWorkspaceLayout,
                         onOpenProCamera = onOpenProCamera,
@@ -344,7 +336,7 @@ fun CompactStudioTopBar(
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(2.dp))
 
                 Button(
                     onClick = onExport,
@@ -353,10 +345,10 @@ fun CompactStudioTopBar(
                         contentColor = OnAmber
                     ),
                     shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp).testTag("export_button")
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                    modifier = Modifier.heightIn(min = 38.dp).testTag("export_button")
                 ) {
-                    Text("Done", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text("Export", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 }
             }
             HorizontalDivider(color = BorderHairline.copy(alpha = 0.6f), thickness = 0.5.dp)
@@ -1352,6 +1344,8 @@ private fun StudioOverflowDropdown(
     activeQueueCount: Int,
     installedAddOnCount: Int,
     isMcpRunning: Boolean,
+    historyCount: Int = 0,
+    onOpenHistory: (() -> Unit)? = null,
     onSwitchOrientation: () -> Unit,
     onCycleWorkspaceLayout: () -> Unit,
     onOpenProCamera: () -> Unit,
@@ -1369,6 +1363,26 @@ private fun StudioOverflowDropdown(
         onDismissRequest = onDismiss,
         modifier = Modifier.background(StudioSlate)
     ) {
+        if (onOpenHistory != null) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (historyCount > 0) "Edit History ($historyCount)" else "Edit History",
+                        color = ChalkWhite
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.History,
+                        null,
+                        tint = if (historyCount > 0) CinemaAmber else SilverMuted
+                    )
+                },
+                onClick = { onDismiss(); onOpenHistory() },
+                modifier = Modifier.testTag("history_button")
+            )
+            HorizontalDivider(color = BorderHairline)
+        }
         DropdownMenuItem(
             text = { Text("Save Project (.lumacut.json)", color = ChalkWhite) },
             leadingIcon = { Icon(Icons.Default.Save, null, tint = CinemaAmber) },

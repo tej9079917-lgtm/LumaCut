@@ -20,8 +20,8 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Pure JVM-testable geometry and timing evaluator for Visual FX layers
- * (Magnifier, Mosaic, Blur) and CropRect aspect presets.
+ * Pure JVM-testable geometry, shader-code mapping, and timing evaluator for all 12 Visual FX
+ * layers and CropRect aspect presets.
  */
 object VisualFxMath {
 
@@ -29,8 +29,38 @@ object VisualFxMath {
         globalTimeMs in layer.startTimeMs..layer.endTimeMs
 
     /**
+     * Maps every [FxType] to its unique OpenGL ES shader branch code (1..12) so zero Fusion FX
+     * types are silently dropped during MP4 export.
+     */
+    fun fxTypeCode(type: FxType): Float = when (type) {
+        FxType.MAGNIFIER -> 1f
+        FxType.MOSAIC -> 2f
+        FxType.BLUR -> 3f
+        FxType.GLOW_BLOOM -> 4f
+        FxType.CHROMATIC_ABERRATION -> 5f
+        FxType.GLITCH_VHS -> 6f
+        FxType.LIGHT_LEAK -> 7f
+        FxType.VIGNETTE_FOCUS -> 8f
+        FxType.LENS_DISTORTION -> 9f
+        FxType.CAMERA_SHAKE -> 10f
+        FxType.KALEIDOSCOPE -> 11f
+        FxType.DUOTONE_HALFTONE -> 12f
+    }
+
+    /**
+     * Unpacks an ARGB color Long into normalized RGB floats in [0f..1f] for GLSL uniforms.
+     */
+    fun unpackAccentRgb(argb: Long): FloatArray {
+        val c = argb.toInt()
+        val r = ((c shr 16) and 0xFF) / 255f
+        val g = ((c shr 8) and 0xFF) / 255f
+        val b = (c and 0xFF) / 255f
+        return floatArrayOf(r, g, b)
+    }
+
+    /**
      * Evaluates signed region inclusion weight [0..1] for a normalized point (nx, ny) in [0..1].
-     * Returns 1.0 everywhere when [layer.fullFrame] is true.
+     * Respects [FxLayer.fullFrame] and [FxLayer.invertMask].
      */
     fun evaluateRegionWeight(layer: FxLayer, nx: Float, ny: Float): Float {
         if (layer.fullFrame) return layer.opacity.coerceIn(0f, 1f)
@@ -53,7 +83,9 @@ object VisualFxMath {
             }
         }
         val smooth = smoothstep(-feather, feather, signedDist)
-        return ((1f - smooth) * layer.opacity).coerceIn(0f, 1f)
+        val inside = 1f - smooth
+        val maskWeight = if (layer.invertMask) 1f - inside else inside
+        return (maskWeight * layer.opacity).coerceIn(0f, 1f)
     }
 
     /**
@@ -71,12 +103,10 @@ object VisualFxMath {
         }
         val safeStage = stageAspect.coerceIn(0.25f, 4f)
         return if (targetAspect > safeStage) {
-            // Wider target -> trim top & bottom
             val desiredH = (safeStage / targetAspect).coerceIn(0.2f, 1f)
             val marginV = ((1f - desiredH) * 0.5f).coerceIn(0f, 0.42f)
             CropRect(left = 0f, top = marginV, right = 0f, bottom = marginV, aspectPreset = preset)
         } else {
-            // Taller target -> trim left & right
             val desiredW = (targetAspect / safeStage).coerceIn(0.2f, 1f)
             val marginH = ((1f - desiredW) * 0.5f).coerceIn(0f, 0.42f)
             CropRect(left = marginH, top = 0f, right = marginH, bottom = 0f, aspectPreset = preset)
@@ -91,8 +121,10 @@ object VisualFxMath {
 }
 
 /**
- * Hardware OpenGL ES 2.0 Media3 [GlEffect] rendering time-windowed Magnifier, Mosaic,
- * and Gaussian Blur effects in either Movable Spot Region or Full-Frame mode during MP4 export.
+ * Hardware OpenGL ES 2.0 Media3 [GlEffect] rendering all 12 time-windowed Fusion Visual FX
+ * (Magnifier, Mosaic, Blur, Glow Bloom, RGB Split, Glitch VHS, Light Leak, Vignette Focus,
+ * Fisheye Lens Distortion, Camera Shake, Kaleidoscope, and Duotone Halftone) in either
+ * Movable Spot Region (with optional invert mask) or Full-Frame mode during MP4 export.
  */
 @UnstableApi
 data class VisualFxGlEffect(
@@ -121,6 +153,7 @@ private class VisualFxShaderProgram(
     private val glProgram: GlProgram
     private var frameW = 1080f
     private var frameH = 1920f
+    private val accentRgb = VisualFxMath.unpackAccentRgb(fxLayer.accentColorArgb)
 
     init {
         try {
@@ -145,21 +178,17 @@ private class VisualFxShaderProgram(
         try {
             val globalMs = clipGlobalStartMs + (presentationTimeUs / 1000L).coerceAtLeast(0L)
             val active = VisualFxMath.isLayerActiveAt(fxLayer, globalMs)
-
-            val fxCode = when {
-                !active -> 0f
-                fxLayer.type == FxType.MAGNIFIER -> 1f
-                fxLayer.type == FxType.MOSAIC -> 2f
-                fxLayer.type == FxType.BLUR -> 3f
-                else -> 0f
-            }
+            val fxCode = if (active) VisualFxMath.fxTypeCode(fxLayer.type) else 0f
             val shapeCode = if (fxLayer.shape == FxShape.CIRCLE) 1f else 2f
             val glCenterY = 1f - fxLayer.centerY.coerceIn(0.02f, 0.98f)
+            val localSec = ((globalMs - fxLayer.startTimeMs).coerceAtLeast(0L) / 1000f) *
+                fxLayer.animationSpeed.coerceIn(0.25f, 3.0f)
 
             glProgram.use()
             glProgram.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             glProgram.setFloatUniform("uFxType", fxCode)
             glProgram.setFloatUniform("uFullFrame", if (fxLayer.fullFrame) 1f else 0f)
+            glProgram.setFloatUniform("uInvertMask", if (fxLayer.invertMask && !fxLayer.fullFrame) 1f else 0f)
             glProgram.setFloatUniform("uShapeType", shapeCode)
             glProgram.setFloatsUniform("uCenter", floatArrayOf(fxLayer.centerX.coerceIn(0.02f, 0.98f), glCenterY))
             glProgram.setFloatsUniform(
@@ -175,6 +204,8 @@ private class VisualFxShaderProgram(
             glProgram.setFloatUniform("uFeather", fxLayer.feather.coerceIn(0.003f, 0.28f))
             glProgram.setFloatUniform("uOpacity", fxLayer.opacity.coerceIn(0f, 1f))
             glProgram.setFloatUniform("uBorderRing", if (fxLayer.showBorderRing && !fxLayer.fullFrame) 1f else 0f)
+            glProgram.setFloatUniform("uTimeSec", localSec)
+            glProgram.setFloatsUniform("uAccentColor", accentRgb)
             glProgram.bindAttributesAndUniforms()
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -210,6 +241,7 @@ private class VisualFxShaderProgram(
             uniform sampler2D uTexSampler;
             uniform float uFxType;
             uniform float uFullFrame;
+            uniform float uInvertMask;
             uniform float uShapeType;
             uniform vec2 uCenter;
             uniform vec2 uHalfSize;
@@ -219,7 +251,13 @@ private class VisualFxShaderProgram(
             uniform float uFeather;
             uniform float uOpacity;
             uniform float uBorderRing;
+            uniform float uTimeSec;
+            uniform vec3 uAccentColor;
             varying vec2 vTexSamplingCoord;
+
+            float hash11(float p) {
+                return fract(sin(p * 127.1 + 311.7) * 43758.5453);
+            }
 
             void main() {
                 vec2 uv = vTexSamplingCoord;
@@ -242,30 +280,32 @@ private class VisualFxShaderProgram(
                     }
                 }
 
-                float weight = (uFullFrame > 0.5) ? 1.0 : (1.0 - smoothstep(-uFeather, uFeather, signedDist));
-                weight = clamp(weight * uOpacity, 0.0, 1.0);
+                float inside = (uFullFrame > 0.5) ? 1.0 : (1.0 - smoothstep(-uFeather, uFeather, signedDist));
+                float regionMask = (uInvertMask > 0.5 && uFullFrame < 0.5) ? (1.0 - inside) : inside;
+                float weight = clamp(regionMask * uOpacity, 0.0, 1.0);
 
                 if (weight <= 0.001) {
                     gl_FragColor = baseCol;
                     return;
                 }
 
+                vec2 centerPt = (uFullFrame > 0.5) ? vec2(0.5, 0.5) : uCenter;
                 vec4 fxCol = baseCol;
+
                 if (uFxType < 1.5) {
-                    // MAGNIFIER: radial zoom around lens center with subtle glass specular lift
-                    vec2 centerPt = (uFullFrame > 0.5) ? vec2(0.5, 0.5) : uCenter;
+                    // 1: MAGNIFIER - radial zoom around lens center with subtle glass specular lift
                     vec2 zoomedUv = centerPt + (uv - centerPt) / max(uMagnification, 1.05);
                     zoomedUv = clamp(zoomedUv, vec2(0.001), vec2(0.999));
                     fxCol = texture2D(uTexSampler, zoomedUv);
                     fxCol.rgb = clamp(fxCol.rgb * 1.03, 0.0, 1.0);
                 } else if (uFxType < 2.5) {
-                    // MOSAIC: crisp block pixelation
+                    // 2: MOSAIC - crisp block pixelation
                     float blockPx = mix(6.0, 56.0, uIntensity);
                     vec2 grid = max(uTexSize / blockPx, vec2(4.0));
                     vec2 mosaicUv = (floor(uv * grid) + vec2(0.5)) / grid;
                     fxCol = texture2D(uTexSampler, clamp(mosaicUv, vec2(0.001), vec2(0.999)));
-                } else {
-                    // GAUSSIAN BLUR: 13-tap dual-ring circular blur kernel
+                } else if (uFxType < 3.5) {
+                    // 3: GAUSSIAN BLUR - 13-tap dual-ring circular blur kernel
                     vec2 texel = (mix(1.5, 16.0, uIntensity)) / max(uTexSize, vec2(64.0));
                     vec4 acc = baseCol * 0.20;
                     acc += texture2D(uTexSampler, clamp(uv + vec2( texel.x,  0.0), 0.001, 0.999)) * 0.09;
@@ -281,6 +321,101 @@ private class VisualFxShaderProgram(
                     acc += texture2D(uTexSampler, clamp(uv + vec2( 0.0,  texel.y * 2.2), 0.001, 0.999)) * 0.05;
                     acc += texture2D(uTexSampler, clamp(uv + vec2( 0.0, -texel.y * 2.2), 0.001, 0.999)) * 0.05;
                     fxCol = acc;
+                } else if (uFxType < 4.5) {
+                    // 4: GLOW BLOOM - highlight threshold + radial dream halo tinted by accent
+                    vec2 spread = (mix(3.0, 22.0, uIntensity)) / max(uTexSize, vec2(64.0));
+                    vec3 bloom = vec3(0.0);
+                    vec3 s0 = texture2D(uTexSampler, clamp(uv + vec2( spread.x,  0.0), 0.001, 0.999)).rgb;
+                    vec3 s1 = texture2D(uTexSampler, clamp(uv + vec2(-spread.x,  0.0), 0.001, 0.999)).rgb;
+                    vec3 s2 = texture2D(uTexSampler, clamp(uv + vec2( 0.0,  spread.y), 0.001, 0.999)).rgb;
+                    vec3 s3 = texture2D(uTexSampler, clamp(uv + vec2( 0.0, -spread.y), 0.001, 0.999)).rgb;
+                    vec3 s4 = texture2D(uTexSampler, clamp(uv + vec2( spread.x,  spread.y) * 1.5, 0.001, 0.999)).rgb;
+                    vec3 s5 = texture2D(uTexSampler, clamp(uv + vec2(-spread.x,  spread.y) * 1.5, 0.001, 0.999)).rgb;
+                    vec3 s6 = texture2D(uTexSampler, clamp(uv + vec2( spread.x, -spread.y) * 1.5, 0.001, 0.999)).rgb;
+                    vec3 s7 = texture2D(uTexSampler, clamp(uv + vec2(-spread.x, -spread.y) * 1.5, 0.001, 0.999)).rgb;
+                    bloom = (s0 + s1 + s2 + s3) * 0.16 + (s4 + s5 + s6 + s7) * 0.09;
+                    float luma = dot(bloom, vec3(0.299, 0.587, 0.114));
+                    float mask = smoothstep(0.32, 0.95, luma);
+                    vec3 tinted = mix(bloom, bloom * (0.65 + 0.55 * uAccentColor), 0.35);
+                    fxCol = vec4(clamp(baseCol.rgb + tinted * mask * (0.45 + 0.85 * uIntensity), 0.0, 1.0), baseCol.a);
+                } else if (uFxType < 5.5) {
+                    // 5: CHROMATIC ABERRATION - radial RGB channel separation
+                    vec2 dir = uv - centerPt;
+                    float shift = mix(0.003, 0.024, uIntensity);
+                    vec2 off = dir * (shift * 2.2) + vec2(shift * 0.45, 0.0);
+                    float rCh = texture2D(uTexSampler, clamp(uv + off, 0.001, 0.999)).r;
+                    float gCh = baseCol.g;
+                    float bCh = texture2D(uTexSampler, clamp(uv - off, 0.001, 0.999)).b;
+                    fxCol = vec4(rCh, gCh, bCh, baseCol.a);
+                } else if (uFxType < 6.5) {
+                    // 6: GLITCH VHS - animated scanline tear, RGB split, and CRT lines
+                    float band = floor(uv.y * 28.0);
+                    float jitterSeed = hash11(band + floor(uTimeSec * 14.0) * 17.0);
+                    float tear = (jitterSeed > (0.86 - 0.25 * uIntensity))
+                        ? (jitterSeed - 0.5) * 0.09 * uIntensity
+                        : 0.0;
+                    vec2 gUv = vec2(fract(uv.x + tear), uv.y);
+                    float rgbOff = 0.008 * uIntensity * (0.5 + 0.5 * sin(uTimeSec * 19.0 + band));
+                    float rCh = texture2D(uTexSampler, clamp(gUv + vec2(rgbOff, 0.0), 0.001, 0.999)).r;
+                    float gCh = texture2D(uTexSampler, clamp(gUv, 0.001, 0.999)).g;
+                    float bCh = texture2D(uTexSampler, clamp(gUv - vec2(rgbOff, 0.0), 0.001, 0.999)).b;
+                    float scan = 1.0 - 0.14 * uIntensity * (0.5 + 0.5 * sin(uv.y * uTexSize.y * 0.75 + uTimeSec * 12.0));
+                    fxCol = vec4(clamp(vec3(rCh, gCh, bCh) * scan, 0.0, 1.0), baseCol.a);
+                } else if (uFxType < 7.5) {
+                    // 7: LIGHT LEAK - animated warm cinematic optical flare sweep
+                    float driftX = 0.5 + 0.34 * sin(uTimeSec * 1.15);
+                    float driftY = 0.5 + 0.22 * cos(uTimeSec * 0.85);
+                    float d1 = length(uv - vec2(driftX, driftY));
+                    float d2 = length(uv - vec2(1.0 - driftX * 0.7, 0.25 + 0.2 * sin(uTimeSec * 0.7)));
+                    float flare = smoothstep(0.75, 0.0, d1) * 0.70 + smoothstep(0.60, 0.0, d2) * 0.45;
+                    vec3 leakTint = mix(vec3(1.0, 0.54, 0.18), uAccentColor, 0.60);
+                    vec3 screenBlend = 1.0 - (1.0 - baseCol.rgb) * (1.0 - clamp(leakTint * flare * uIntensity, 0.0, 0.92));
+                    fxCol = vec4(clamp(screenBlend, 0.0, 1.0), baseCol.a);
+                } else if (uFxType < 8.5) {
+                    // 8: VIGNETTE FOCUS - dramatic darkened edge framing around focus center
+                    vec2 d = (uv - centerPt) * vec2(1.15, 1.0);
+                    float dist = length(d);
+                    float dark = smoothstep(0.24, 0.85, dist) * (0.45 + 0.52 * uIntensity);
+                    fxCol = vec4(baseCol.rgb * (1.0 - dark), baseCol.a);
+                } else if (uFxType < 9.5) {
+                    // 9: LENS DISTORTION - barrel fisheye optical warp
+                    vec2 d = uv - centerPt;
+                    float r2 = dot(d, d);
+                    float k = mix(0.25, 1.45, uIntensity);
+                    vec2 warped = centerPt + d * (1.0 + k * r2) / (1.0 + k * 0.25);
+                    if (warped.x < 0.0 || warped.x > 1.0 || warped.y < 0.0 || warped.y > 1.0) {
+                        fxCol = vec4(0.02, 0.02, 0.03, baseCol.a);
+                    } else {
+                        fxCol = texture2D(uTexSampler, warped);
+                    }
+                } else if (uFxType < 10.5) {
+                    // 10: CAMERA SHAKE - organic multi-frequency handheld displacement
+                    float amp = mix(0.005, 0.035, uIntensity);
+                    float dx = (sin(uTimeSec * 17.3) * 0.6 + sin(uTimeSec * 31.7) * 0.4) * amp;
+                    float dy = (cos(uTimeSec * 14.9) * 0.6 + sin(uTimeSec * 27.1) * 0.4) * amp;
+                    float zoomPad = 1.0 + amp * 2.4;
+                    vec2 shaken = vec2(0.5) + (uv - vec2(0.5)) / zoomPad + vec2(dx, dy);
+                    fxCol = texture2D(uTexSampler, clamp(shaken, vec2(0.001), vec2(0.999)));
+                } else if (uFxType < 11.5) {
+                    // 11: KALEIDOSCOPE - radial multi-mirror prism reflection
+                    vec2 p = uv - centerPt;
+                    float r = length(p);
+                    float ang = atan(p.y, p.x) + uTimeSec * 0.35;
+                    float slices = mix(4.0, 10.0, uIntensity);
+                    float seg = 6.2831853 / slices;
+                    float a = mod(ang, seg);
+                    a = abs(a - seg * 0.5);
+                    vec2 kUv = centerPt + vec2(cos(a), sin(a)) * r;
+                    fxCol = texture2D(uTexSampler, clamp(kUv, vec2(0.001), vec2(0.999)));
+                } else {
+                    // 12: DUOTONE HALFTONE - stylized ink duotone + comic halftone dot screen
+                    float luma = dot(baseCol.rgb, vec3(0.299, 0.587, 0.114));
+                    float dotFreq = mix(90.0, 42.0, uIntensity);
+                    vec2 cell = fract(uv * dotFreq) - vec2(0.5);
+                    float dotMask = smoothstep(0.18, 0.48, luma + (0.28 - length(cell)) * 0.55 * uIntensity);
+                    vec3 shadowTone = vec3(0.06, 0.07, 0.12);
+                    vec3 highlightTone = mix(vec3(0.98, 0.94, 0.85), uAccentColor, 0.65);
+                    fxCol = vec4(mix(shadowTone, highlightTone, clamp(dotMask, 0.0, 1.0)), baseCol.a);
                 }
 
                 vec4 blended = mix(baseCol, fxCol, weight);

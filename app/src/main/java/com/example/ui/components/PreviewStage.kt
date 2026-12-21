@@ -2732,7 +2732,7 @@ private fun InteractiveOverlayNode(
     }
 
     val textMotionFrame: TextMotionFrame? = if (overlay.type == OverlayType.TEXT &&
-        overlay.textMotionPreset != TextMotionPreset.NONE
+        (overlay.textMotionPreset != TextMotionPreset.NONE || overlay.exitMotionPreset != TextMotionPreset.NONE)
     ) {
         if (isAuditioning && !isPlaying) {
             TextMotionEvaluator.evaluate(
@@ -2801,23 +2801,6 @@ private fun InteractiveOverlayNode(
                         baseText
                     }
                 }
-                // Optional exit animation during the final exitMotionDurationMs of the title
-                val exitAlphaScale = remember(overlay.exitMotionPreset, overlay.exitMotionDurationMs, overlayLocalMs, overlay.durationMs) {
-                    if (overlay.exitMotionPreset == TextMotionPreset.NONE) {
-                        1f to 1f
-                    } else {
-                        val exitDur = overlay.exitMotionDurationMs.coerceIn(150L, overlay.durationMs)
-                        val remaining = (overlay.durationMs - overlayLocalMs).coerceAtLeast(0L)
-                        if (remaining < exitDur) {
-                            val p = (remaining.toFloat() / exitDur.toFloat()).coerceIn(0f, 1f)
-                            val sc = when (overlay.exitMotionPreset) {
-                                TextMotionPreset.POP_SPRING -> 0.72f + 0.28f * p
-                                else -> 1f
-                            }
-                            p to sc
-                        } else 1f to 1f
-                    }
-                }
                 val extraLetterSpacing = ((textMotionFrame?.letterSpacingSp ?: 0f) + overlay.letterSpacingSp).sp
                 val textAlign = when (overlay.textAlignment) {
                     0 -> TextAlign.Start
@@ -2849,11 +2832,7 @@ private fun InteractiveOverlayNode(
                 }
 
                 Column(
-                    modifier = bgMod.graphicsLayer {
-                        alpha = exitAlphaScale.first
-                        scaleX = exitAlphaScale.second
-                        scaleY = exitAlphaScale.second
-                    },
+                    modifier = bgMod,
                     horizontalAlignment = colAlign
                 ) {
                     Box(contentAlignment = Alignment.Center) {

@@ -1,8 +1,8 @@
 use crate::catalog::find_effect;
 use crate::models::{
     evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, EvaluatedTransform,
-    LogoEntrancePreset, MediaAsset, MediaKind, ProjectDocument, RenderJob, RenderRangeMode,
-    SubtitleCue, VideoClip, VideoCodec, WatermarkPosition,
+    LogoEntrancePreset, MediaAsset, MediaKind, OutroExitMotion, OutroMotion, ProjectDocument,
+    RenderJob, RenderRangeMode, SubtitleCue, TextOverlay, VideoClip, VideoCodec, WatermarkPosition,
 };
 use crate::theme::find_system_unicode_font_path;
 use sha2::{Digest, Sha256};
@@ -673,7 +673,21 @@ pub fn build_render_ffmpeg_args(
     let mut v1_labels = Vec::<(String, u64, Option<String>, u64)>::new();
     let mut audio_mix_labels = Vec::<String>::new();
 
-    for p in &v1_clips {
+    // Pre-compute exact xfade-adjusted V1 audio start times & crossfade durations so V1 audio
+    // stays frame-locked to video across every transition cut.
+    let v1_xfade_specs: Vec<(u64, Option<String>, u64)> = v1_clips
+        .iter()
+        .map(|p| {
+            (
+                p.clip.duration_ms(),
+                p.clip.transition_id.clone(),
+                p.clip.transition_duration_ms,
+            )
+        })
+        .collect();
+    let v1_audio_schedule = compute_xfade_audio_schedule(&v1_xfade_specs);
+
+    for (clip_i, p) in v1_clips.iter().enumerate() {
         let c = &p.clip;
         let idx = input_idx;
         input_idx += 1;
@@ -787,6 +801,12 @@ pub fn build_render_ffmpeg_args(
 
         if c.has_audio_stream && !c.is_muted && !doc.mute_all_imported_videos && !seq.master_muted {
             let mut af = vec![format!("volume={:.2}", c.volume.clamp(0.0, 2.0))];
+            if (c.speed - 1.0).abs() > 0.02 {
+                af.extend(build_atempo_chain(c.speed.clamp(0.25, 4.0)));
+            }
+            if c.is_reversed {
+                af.push("areverse".to_string());
+            }
             if c.voice_cleanup {
                 af.push("highpass=f=85,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11".to_string());
             }
@@ -795,8 +815,26 @@ pub fn build_render_ffmpeg_args(
                     af.extend(ch0.compile_af());
                 }
             }
-            if p.start_ms > 0 {
-                af.push(format!("adelay={}|{}", p.start_ms, p.start_ms));
+            let sched = v1_audio_schedule
+                .get(clip_i)
+                .copied()
+                .unwrap_or((p.start_ms, 0, 0));
+            let clip_dur_s = (c.duration_ms() as f64) / 1000.0;
+            if sched.1 >= 80 {
+                let d_in = (sched.1 as f64 / 1000.0).min(clip_dur_s * 0.45);
+                if d_in >= 0.05 {
+                    af.push(format!("afade=t=in:st=0:d={d_in:.3}"));
+                }
+            }
+            if sched.2 >= 80 {
+                let d_out = (sched.2 as f64 / 1000.0).min(clip_dur_s * 0.45);
+                let st_out = (clip_dur_s - d_out).max(0.0);
+                if d_out >= 0.05 {
+                    af.push(format!("afade=t=out:st={st_out:.3}:d={d_out:.3}"));
+                }
+            }
+            if sched.0 > 0 {
+                af.push(format!("adelay={}|{}", sched.0, sched.0));
             }
             let a_lbl = format!("vaud{idx}");
             filter_parts.push(format!("[{idx}:a]{}[{a_lbl}]", af.join(",")));
@@ -855,10 +893,53 @@ pub fn build_render_ffmpeg_args(
         let start_s = p.start_ms as f64 / 1000.0;
         let end_s = p.end_ms as f64 / 1000.0;
 
-        let mut ov_vf = vec![
-            format!("scale={ov_w}:{ov_h}:force_original_aspect_ratio=decrease,format=rgba"),
-            format!("setpts=PTS-STARTPTS+{start_s:.3}/TB"),
-        ];
+        let mut ov_vf = vec![format!(
+            "scale={ov_w}:{ov_h}:force_original_aspect_ratio=decrease,fps={fps}"
+        )];
+        if (c.speed - 1.0).abs() > 0.02 {
+            ov_vf.push(format!("setpts=PTS/{:.3}", c.speed.clamp(0.25, 4.0)));
+        }
+        if c.flip_h {
+            ov_vf.push("hflip".to_string());
+        }
+        if c.flip_v {
+            ov_vf.push("vflip".to_string());
+        }
+        if c.is_reversed {
+            ov_vf.push("reverse".to_string());
+        }
+        if (c.brightness).abs() > 0.01
+            || (c.contrast - 1.0).abs() > 0.01
+            || (c.saturation - 1.0).abs() > 0.01
+        {
+            ov_vf.push(format!(
+                "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                c.brightness.clamp(-0.6, 0.6),
+                c.contrast.clamp(0.2, 2.5),
+                c.saturation.clamp(0.0, 2.5)
+            ));
+        }
+        if !c.effect_bypass {
+            if let Some(fx) = find_effect(c.effect_id.as_deref()) {
+                ov_vf.push(fx.ffmpeg_vf.to_string());
+            }
+        }
+        if c.sharpen_amount > 0.02 {
+            let amt = (c.sharpen_amount * 2.2).clamp(0.1, 2.5);
+            ov_vf.push(format!("unsharp=5:5:{amt:.2}:5:5:0.0"));
+        }
+        if c.blur_amount > 0.02 {
+            let sig = (c.blur_amount * 12.0).clamp(0.4, 15.0);
+            ov_vf.push(format!("gblur=sigma={sig:.2}"));
+        }
+        if c.temperature.abs() > 0.02 || c.tint.abs() > 0.02 {
+            let rm = (c.temperature * 0.18 + c.tint * 0.06).clamp(-0.6, 0.6);
+            let gm = (-c.tint * 0.14).clamp(-0.6, 0.6);
+            let bm = (-c.temperature * 0.18 + c.tint * 0.06).clamp(-0.6, 0.6);
+            ov_vf.push(format!("colorbalance=rm={rm:.3}:gm={gm:.3}:bm={bm:.3}"));
+        }
+        ov_vf.push("format=rgba".to_string());
+        ov_vf.push(format!("setpts=PTS-STARTPTS+{start_s:.3}/TB"));
         if let Some(ck_vf) = c.build_chroma_key_vf() {
             ov_vf.push(ck_vf);
         }
@@ -1039,75 +1120,16 @@ pub fn build_render_ffmpeg_args(
         }
     }
 
-    // Titles & Custom YouTube/Instagram Outros Burn-In (T1..Tn)
+    // Titles & Custom YouTube/Instagram Outros Burn-In (T1..Tn) with WYSIWYG entrance/exit motion
     for (ti, ov) in seq.text_overlays.iter().take(48).enumerate() {
         if seq.hidden_title_tracks.contains(&ov.track_index) {
             continue;
         }
         let st = ov.start_time_ms as f64 / 1000.0;
-        let en = (ov.start_time_ms + ov.duration_ms.max(250)) as f64 / 1000.0;
-        let raw_title = if let Some(ref outro) = ov.outro {
-            format!("{} • {} • {}", outro.channel_name, outro.handle, outro.cta_text)
-        } else if !ov.subtitle.trim().is_empty() {
-            format!("{} — {}", ov.text.trim(), ov.subtitle.trim())
-        } else {
-            ov.text.clone()
-        };
-        let shaped = if ov.uppercase {
-            raw_title.to_uppercase()
-        } else {
-            raw_title
-        };
-        let clean = shaped
-            .trim()
-            .replace('\'', "")
-            .replace(':', "\\:");
-        if !clean.is_empty() {
-            let sz = (ov.font_size_px * ov.scale.clamp(0.35, 3.0))
-                .clamp(14.0, 128.0)
-                .round() as u32;
-            let op = ov.opacity.clamp(0.05, 1.0);
-            let hex = ov.color_hex.trim().trim_start_matches('#');
-            let fcol = if hex.len() == 6 {
-                format!("0x{hex}@{op:.2}")
-            } else {
-                format!("white@{op:.2}")
-            };
-            let px = ov.pos_x_norm.clamp(0.05, 0.95);
-            let py = ov.pos_y_norm.clamp(0.05, 0.95);
-            let box_part = if ov.background_plate || ov.outro.is_some() {
-                let phex = ov.plate_color_hex.trim().trim_start_matches('#');
-                let pcol = if phex.len() == 6 {
-                    format!("0x{phex}")
-                } else {
-                    "black".to_string()
-                };
-                let pa = (ov.plate_opacity.clamp(0.0, 1.0) * op).clamp(0.05, 1.0);
-                format!(":box=1:boxcolor={pcol}@{pa:.2}:boxborderw=14")
-            } else {
-                String::new()
-            };
-            let border_part = if ov.outline_enabled {
-                let ohex = ov.outline_color_hex.trim().trim_start_matches('#');
-                let ocol = if ohex.len() == 6 {
-                    format!("0x{ohex}@{op:.2}")
-                } else {
-                    format!("black@{op:.2}")
-                };
-                let ow = ov.outline_width.clamp(1.0, 8.0).round() as u32;
-                format!(":borderw={ow}:bordercolor={ocol}")
-            } else {
-                String::new()
-            };
-            let shadow_part = if ov.shadow_enabled {
-                format!(":shadowcolor=black@{:.2}:shadowx=2:shadowy=2", (0.72 * op).clamp(0.05, 0.9))
-            } else {
-                String::new()
-            };
-            let t_lbl = format!("vtxt{ti}");
-            filter_parts.push(format!(
-                "[{current_v}]drawtext=text='{clean}'{unicode_font_opt}:fontcolor={fcol}:fontsize={sz}{box_part}{border_part}{shadow_part}:x=(w*{px:.3}-text_w/2):y=(h*{py:.3}-text_h/2):enable='between(t,{st:.3},{en:.3})'[{t_lbl}]"
-            ));
+        let drawtext_filters = build_animated_title_drawtext_filters(ov, &unicode_font_opt);
+        for (pass_i, dt_filter) in drawtext_filters.into_iter().enumerate() {
+            let t_lbl = format!("vtxt{ti}_{pass_i}");
+            filter_parts.push(format!("[{current_v}]{dt_filter}[{t_lbl}]"));
             current_v = t_lbl;
         }
 
@@ -1737,6 +1759,227 @@ pub fn build_logo_entrance_vf(
     chain.join(",")
 }
 
+/// Builds a chained FFmpeg `atempo` filter list supporting speeds from 0.25x to 4.0x
+/// (FFmpeg's single `atempo` instance only accepts [0.5..2.0]).
+pub fn build_atempo_chain(speed: f32) -> Vec<String> {
+    let mut rem = speed.clamp(0.25, 4.0) as f64;
+    let mut chain = Vec::new();
+    while rem > 2.0 + 1e-4 {
+        chain.push("atempo=2.000".to_string());
+        rem /= 2.0;
+    }
+    while rem < 0.5 - 1e-4 {
+        chain.push("atempo=0.500".to_string());
+        rem /= 0.5;
+    }
+    if (rem - 1.0).abs() > 0.005 {
+        chain.push(format!("atempo={rem:.3}"));
+    }
+    chain
+}
+
+/// Computes `(effective_start_ms, fade_in_ms, fade_out_ms)` for each V1 clip accounting for
+/// `xfade` transition overlaps so V1 audio never drifts out of sync after transitions.
+pub fn compute_xfade_audio_schedule(
+    clips: &[(u64, Option<String>, u64)],
+) -> Vec<(u64, u64, u64)> {
+    if clips.is_empty() {
+        return Vec::new();
+    }
+    let mut starts_ms = vec![0u64; clips.len()];
+    let mut fade_in_ms = vec![0u64; clips.len()];
+    let mut fade_out_ms = vec![0u64; clips.len()];
+
+    let mut acc_dur_s = clips[0].0 as f64 / 1000.0;
+    for i in 1..clips.len() {
+        let (next_dur_ms, ref tr_id, tr_dur_ms) = clips[i];
+        if tr_id.as_deref().and_then(lookup_xfade_name).is_some() {
+            let d_s = ((tr_dur_ms as f64) / 1000.0).clamp(0.15, (acc_dur_s * 0.45).max(0.15));
+            let offset_s = (acc_dur_s - d_s).max(0.0);
+            let d_ms = (d_s * 1000.0).round() as u64;
+            starts_ms[i] = (offset_s * 1000.0).round() as u64;
+            fade_out_ms[i - 1] = d_ms;
+            fade_in_ms[i] = d_ms;
+            acc_dur_s += (next_dur_ms as f64 / 1000.0) - d_s;
+        } else {
+            starts_ms[i] = (acc_dur_s * 1000.0).round() as u64;
+            acc_dur_s += next_dur_ms as f64 / 1000.0;
+        }
+    }
+
+    (0..clips.len())
+        .map(|i| (starts_ms[i], fade_in_ms[i], fade_out_ms[i]))
+        .collect()
+}
+
+/// Escapes text safely for FFmpeg `drawtext=text='...'`.
+pub fn escape_ffmpeg_drawtext(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "\\\\")
+        .replace('\'', "")
+        .replace(':', "\\:")
+        .replace('%', "\\%")
+}
+
+/// Compiles a [TextOverlay] into 1 or 2 FFmpeg `drawtext` filters (headline + optional subtitle)
+/// with per-frame entrance/exit opacity and motion expressions matching live preview.
+pub fn build_animated_title_drawtext_filters(
+    ov: &TextOverlay,
+    unicode_font_opt: &str,
+) -> Vec<String> {
+    let dur_ms = ov.duration_ms.max(250);
+    let st = ov.start_time_ms as f64 / 1000.0;
+    let en = (ov.start_time_ms + dur_ms) as f64 / 1000.0;
+    let dur_s = dur_ms as f64 / 1000.0;
+
+    let raw_headline = if let Some(ref outro) = ov.outro {
+        format!("{} • {} • {}", outro.channel_name, outro.handle, outro.cta_text)
+    } else {
+        ov.text.clone()
+    };
+    let shaped_headline = if ov.uppercase {
+        raw_headline.to_uppercase()
+    } else {
+        raw_headline
+    };
+    let clean_headline = escape_ffmpeg_drawtext(&shaped_headline);
+    if clean_headline.is_empty() {
+        return Vec::new();
+    }
+
+    let clean_sub = if ov.outro.is_none() && !ov.subtitle.trim().is_empty() {
+        let shaped_sub = if ov.uppercase {
+            ov.subtitle.to_uppercase()
+        } else {
+            ov.subtitle.clone()
+        };
+        escape_ffmpeg_drawtext(&shaped_sub)
+    } else {
+        String::new()
+    };
+
+    let sz = (ov.font_size_px * ov.scale.clamp(0.35, 3.0))
+        .clamp(14.0, 128.0)
+        .round() as u32;
+    let op = ov.opacity.clamp(0.05, 1.0);
+    let hex = ov.color_hex.trim().trim_start_matches('#');
+    let fcol_rgb = if hex.len() == 6 {
+        format!("0x{hex}")
+    } else {
+        "white".to_string()
+    };
+
+    let in_s = ((ov.entrance_ms.clamp(120, 2_500) as f64) / 1000.0).min(dur_s * 0.45);
+    let out_s = ((ov.exit_ms.clamp(120, 2_500) as f64) / 1000.0).min(dur_s * 0.45);
+    let has_in = ov.motion != OutroMotion::None && in_s >= 0.05;
+    let has_out = ov.exit_motion != OutroExitMotion::Instant && out_s >= 0.05;
+
+    let in_prog = format!("min(1\\,max(0\\,(t-{st:.3})/{in_s:.3}))");
+    let out_prog = format!("min(1\\,max(0\\,({en:.3}-t)/{out_s:.3}))");
+
+    let alpha_expr = match (has_in, has_out) {
+        (true, true) => format!("'{op:.2}*{in_prog}*{out_prog}'"),
+        (true, false) => format!("'{op:.2}*{in_prog}'"),
+        (false, true) => format!("'{op:.2}*{out_prog}'"),
+        (false, false) => format!("{op:.2}"),
+    };
+
+    let px = ov.pos_x_norm.clamp(0.05, 0.95);
+    let py = ov.pos_y_norm.clamp(0.05, 0.95);
+    let base_x = match ov.alignment {
+        0 => format!("w*{px:.3}"),
+        2 => format!("w*{px:.3}-text_w"),
+        _ => format!("w*{px:.3}-text_w/2"),
+    };
+
+    let in_dx = if has_in {
+        match ov.motion {
+            OutroMotion::SlideLeft => format!("+w*0.18*pow(1-{in_prog}\\,3)"),
+            OutroMotion::GlideRight => format!("-w*0.18*pow(1-{in_prog}\\,3)"),
+            OutroMotion::CinematicDrift => format!("+w*0.05*(1-{in_prog})"),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let out_dx = if has_out && ov.exit_motion == OutroExitMotion::WhipLeft {
+        format!("-w*0.24*pow(1-{out_prog}\\,2)")
+    } else {
+        String::new()
+    };
+
+    let in_dy = if has_in {
+        match ov.motion {
+            OutroMotion::SlideUp | OutroMotion::CurtainReveal => {
+                format!("+h*0.10*pow(1-{in_prog}\\,3)")
+            }
+            OutroMotion::PulseDrop => format!("-h*0.12*pow(1-{in_prog}\\,3)"),
+            OutroMotion::ElasticBounce => {
+                format!("+h*0.09*exp(-4*{in_prog})*cos(10*{in_prog})*(1-{in_prog})")
+            }
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    let out_dy = if has_out && ov.exit_motion == OutroExitMotion::SlideDown {
+        format!("+h*0.10*pow(1-{out_prog}\\,2)")
+    } else {
+        String::new()
+    };
+
+    let x_expr = format!("'({base_x}{in_dx}{out_dx})'");
+    let y_expr = format!("'(h*{py:.3}-text_h/2{in_dy}{out_dy})'");
+
+    let box_part = if ov.background_plate || ov.outro.is_some() {
+        let phex = ov.plate_color_hex.trim().trim_start_matches('#');
+        let pcol = if phex.len() == 6 {
+            format!("0x{phex}")
+        } else {
+            "black".to_string()
+        };
+        let pa = (ov.plate_opacity.clamp(0.0, 1.0) * op).clamp(0.05, 1.0);
+        format!(":box=1:boxcolor={pcol}@{pa:.2}:boxborderw=14")
+    } else {
+        String::new()
+    };
+    let border_part = if ov.outline_enabled {
+        let ohex = ov.outline_color_hex.trim().trim_start_matches('#');
+        let ocol = if ohex.len() == 6 {
+            format!("0x{ohex}")
+        } else {
+            "black".to_string()
+        };
+        let ow = ov.outline_width.clamp(1.0, 8.0).round() as u32;
+        format!(":borderw={ow}:bordercolor={ocol}")
+    } else {
+        String::new()
+    };
+    let shadow_part = if ov.shadow_enabled {
+        format!(
+            ":shadowcolor=black@{:.2}:shadowx=2:shadowy=2",
+            (0.72 * op).clamp(0.05, 0.9)
+        )
+    } else {
+        String::new()
+    };
+
+    let mut out = vec![format!(
+        "drawtext=text='{clean_headline}'{unicode_font_opt}:fontcolor={fcol_rgb}:alpha={alpha_expr}:fontsize={sz}{box_part}{border_part}{shadow_part}:x={x_expr}:y={y_expr}:enable='between(t,{st:.3},{en:.3})'"
+    )];
+
+    if !clean_sub.is_empty() {
+        let sub_sz = ((sz as f32) * 0.56).clamp(12.0, 72.0).round() as u32;
+        let sub_y_off = ((sz as f32) * 0.82).round() as u32;
+        let sub_y_expr = format!("'(h*{py:.3}+({sub_y_off}){in_dy}{out_dy})'");
+        out.push(format!(
+            "drawtext=text='{clean_sub}'{unicode_font_opt}:fontcolor={fcol_rgb}:alpha={alpha_expr}:fontsize={sub_sz}{border_part}{shadow_part}:x={x_expr}:y={sub_y_expr}:enable='between(t,{st:.3},{en:.3})'"
+        ));
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1802,5 +2045,46 @@ mod tests {
         assert!(spiral_vf.contains("rotate=a="));
         assert!(spiral_vf.contains("ow='hypot(iw\\,ih)'"));
         assert!(spiral_vf.contains("setpts=PTS-STARTPTS+12.500/TB"));
+    }
+
+    #[test]
+    fn atempo_chain_handles_extreme_speeds_safely() {
+        assert_eq!(build_atempo_chain(1.0), Vec::<String>::new());
+        assert_eq!(build_atempo_chain(1.5), vec!["atempo=1.500"]);
+        assert_eq!(build_atempo_chain(4.0), vec!["atempo=2.000", "atempo=2.000"]);
+        assert_eq!(build_atempo_chain(0.25), vec!["atempo=0.500", "atempo=0.500"]);
+    }
+
+    #[test]
+    fn xfade_audio_schedule_keeps_clips_synced_across_transitions() {
+        let sched = compute_xfade_audio_schedule(&[
+            (5_000, None, 0),
+            (4_000, Some("tr_fade".to_string()), 1_000),
+            (3_000, None, 0),
+        ]);
+        assert_eq!(sched.len(), 3);
+        assert_eq!(sched[0], (0, 0, 1_000));
+        assert_eq!(sched[1], (4_000, 1_000, 0));
+        assert_eq!(sched[2], (8_000, 0, 0));
+    }
+
+    #[test]
+    fn animated_title_drawtext_exports_motion_alignment_and_subtitle() {
+        let mut ov = TextOverlay::default();
+        ov.text = "100% Pro: Title".to_string();
+        ov.subtitle = "Episode 1".to_string();
+        ov.start_time_ms = 2_000;
+        ov.duration_ms = 4_000;
+        ov.alignment = 0;
+        ov.motion = OutroMotion::SlideUp;
+        ov.exit_motion = OutroExitMotion::WhipLeft;
+        let filters = build_animated_title_drawtext_filters(&ov, "");
+        assert_eq!(filters.len(), 2);
+        assert!(filters[0].contains("100\\% Pro\\: Title"));
+        assert!(filters[0].contains("alpha='1.00*"));
+        assert!(filters[0].contains("-w*0.24*pow"));
+        assert!(filters[0].contains("+h*0.10*pow"));
+        assert!(filters[0].contains("x='(w*0.500"));
+        assert!(filters[1].contains("Episode 1"));
     }
 }

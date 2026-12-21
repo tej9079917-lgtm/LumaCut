@@ -24,7 +24,7 @@ data class TextMotionFrame(
 object TextMotionEvaluator {
 
     /**
-     * Evaluates a [TextMotionPreset] at normalized animation progress [rawProgress] in [0f..1f].
+     * Evaluates an entrance [TextMotionPreset] at normalized animation progress [rawProgress] in [0f..1f].
      */
     fun evaluate(
         preset: TextMotionPreset,
@@ -39,7 +39,6 @@ object TextMotionEvaluator {
 
             TextMotionPreset.TYPEWRITER -> {
                 val count = (t * totalChars).roundToInt().coerceIn(if (t > 0.02f) 1 else 0, totalChars)
-                // Blinking cursor while typing and briefly right after completion
                 val blinkPhase = ((t * 8f).toInt() % 2 == 0)
                 TextMotionFrame(
                     alpha = 1f,
@@ -76,7 +75,6 @@ object TextMotionEvaluator {
             }
 
             TextMotionPreset.POP_SPRING -> {
-                // Damped spring overshoot curve matching Compose Spring.DampingRatioMediumBouncy
                 val springValue = if (t >= 0.999f) {
                     1f
                 } else {
@@ -115,23 +113,113 @@ object TextMotionEvaluator {
     }
 
     /**
-     * Evaluates a text overlay's animation state at a global timeline timestamp [globalTimeMs].
+     * Evaluates an exit [TextMotionPreset] where [remainingFraction] runs from 1f (start of exit)
+     * down to 0f (end of title clip).
+     */
+    fun evaluateExit(
+        preset: TextMotionPreset,
+        fullText: String,
+        remainingFraction: Float
+    ): TextMotionFrame {
+        val p = remainingFraction.coerceIn(0f, 1f)
+        val totalChars = fullText.length.coerceAtLeast(1)
+        if (preset == TextMotionPreset.NONE || p >= 0.999f) {
+            return TextMotionFrame(visibleCharCount = totalChars)
+        }
+        val outEased = 1f - easeOutCubic(p) // 0 at start of exit -> 1 at clip end
+        return when (preset) {
+            TextMotionPreset.NONE -> TextMotionFrame(visibleCharCount = totalChars)
+            TextMotionPreset.FADE_IN -> TextMotionFrame(
+                alpha = p,
+                scale = 0.96f + 0.04f * p,
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.SLIDE_UP -> TextMotionFrame(
+                alpha = p,
+                offsetYFraction = outEased * 0.14f,
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.SLIDE_LEFT -> TextMotionFrame(
+                alpha = p,
+                offsetXFraction = -outEased * 0.24f,
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.POP_SPRING -> TextMotionFrame(
+                alpha = p,
+                scale = (0.72f + 0.28f * p).coerceAtLeast(0.15f),
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.TRACKING_EXPAND -> TextMotionFrame(
+                alpha = p,
+                letterSpacingSp = outEased * 14f,
+                scale = 1f + 0.06f * outEased,
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.KINETIC_PULSE -> TextMotionFrame(
+                alpha = p,
+                scale = (0.82f + 0.18f * p).coerceAtLeast(0.15f),
+                rotationDegrees = -outEased * 6f,
+                visibleCharCount = totalChars
+            )
+            TextMotionPreset.TYPEWRITER -> TextMotionFrame(
+                alpha = (p * 3f).coerceIn(0f, 1f),
+                visibleCharCount = (p * totalChars).roundToInt().coerceIn(0, totalChars),
+                showCursor = p > 0.05f && ((p * 8f).toInt() % 2 == 0)
+            )
+        }
+    }
+
+    /**
+     * Evaluates a text overlay's combined entrance + exit animation state at [globalTimeMs].
+     * Used identically by both Compose live preview and Media3 MP4 export for WYSIWYG parity.
      */
     fun evaluateAtTimelineMs(
         overlay: OverlayLayer,
         globalTimeMs: Long
     ): TextMotionFrame {
-        if (overlay.textMotionPreset == TextMotionPreset.NONE) {
-            return TextMotionFrame(visibleCharCount = overlay.text.length)
+        val rawText = overlay.text.ifBlank { "Title" }
+        val fullText = if (overlay.isUppercase) rawText.uppercase() else rawText
+        val totalChars = fullText.length.coerceAtLeast(1)
+
+        val entrance = if (overlay.textMotionPreset == TextMotionPreset.NONE) {
+            TextMotionFrame(visibleCharCount = totalChars)
+        } else {
+            val duration = overlay.textMotionDurationMs
+                .coerceIn(250L, overlay.durationMs.coerceAtLeast(300L))
+            val localMs = (globalTimeMs - overlay.startTimeMs).coerceAtLeast(0L)
+            val progress = (localMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+            evaluate(
+                preset = overlay.textMotionPreset,
+                fullText = fullText,
+                rawProgress = progress
+            )
         }
-        val duration = overlay.textMotionDurationMs
-            .coerceIn(250L, overlay.durationMs.coerceAtLeast(300L))
-        val localMs = (globalTimeMs - overlay.startTimeMs).coerceAtLeast(0L)
-        val progress = (localMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-        return evaluate(
-            preset = overlay.textMotionPreset,
-            fullText = overlay.text.ifBlank { "Title" },
-            rawProgress = progress
+
+        if (overlay.exitMotionPreset == TextMotionPreset.NONE) {
+            return entrance
+        }
+
+        val exitDur = overlay.exitMotionDurationMs.coerceIn(150L, overlay.durationMs.coerceAtLeast(200L))
+        val remaining = (overlay.endTimeMs - globalTimeMs).coerceAtLeast(0L)
+        if (remaining >= exitDur) {
+            return entrance
+        }
+
+        val exitFrame = evaluateExit(
+            preset = overlay.exitMotionPreset,
+            fullText = fullText,
+            remainingFraction = (remaining.toFloat() / exitDur.toFloat()).coerceIn(0f, 1f)
+        )
+
+        return TextMotionFrame(
+            alpha = (entrance.alpha * exitFrame.alpha).coerceIn(0f, 1f),
+            offsetXFraction = entrance.offsetXFraction + exitFrame.offsetXFraction,
+            offsetYFraction = entrance.offsetYFraction + exitFrame.offsetYFraction,
+            scale = (entrance.scale * exitFrame.scale).coerceIn(0.15f, 4.0f),
+            rotationDegrees = entrance.rotationDegrees + exitFrame.rotationDegrees,
+            letterSpacingSp = entrance.letterSpacingSp + exitFrame.letterSpacingSp,
+            visibleCharCount = minOf(entrance.visibleCharCount, exitFrame.visibleCharCount),
+            showCursor = entrance.showCursor || exitFrame.showCursor
         )
     }
 
