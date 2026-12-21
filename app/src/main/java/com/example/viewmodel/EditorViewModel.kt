@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
+import com.example.model.MultiTrackSyncEngine
 import com.example.ai.AiCreativeIdeasResult
 import com.example.ai.CaptionOutputMode
 import com.example.ai.GeminiColoristService
@@ -960,6 +961,39 @@ class EditorViewModel(
         _feedback.tryEmit(if (next) "Magnetic Snap ON" else "Magnetic Snap OFF")
     }
 
+    fun toggleRippleSync() {
+        val state = _uiState.value
+        val next = !state.timeline.rippleSyncEnabled
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(rippleSyncEnabled = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Track Sync Lock ON" else "Track Sync Lock OFF"
+            )
+        )
+        _feedback.tryEmit(
+            if (next) "Sync Lock ON — overlays, titles & audio follow cuts"
+            else "Sync Lock OFF — independent track editing"
+        )
+    }
+
+    fun toggleOverlayTrackLock() {
+        val state = _uiState.value
+        val next = !state.timeline.overlayTrackLocked
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = beforeDoc.timeline.copy(overlayTrackLocked = next))
+        dispatchCommand(
+            TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = if (next) "Lock Titles & Overlays Track" else "Unlock Titles & Overlays Track"
+            )
+        )
+        _feedback.tryEmit(if (next) "Titles & Overlays track locked" else "Titles & Overlays track unlocked")
+    }
+
     fun toggleVideoTrackLock() {
         val state = _uiState.value
         val next = !state.timeline.videoTrackLocked
@@ -1732,6 +1766,10 @@ class EditorViewModel(
                 splitMainClipRange(range.index, playhead - range.startMs)
             }
             is SelectedItem.OverlayItem -> {
+                if (state.timeline.overlayTrackLocked) {
+                    _feedback.tryEmit("Unlock Titles & Overlays track to split")
+                    return
+                }
                 val overlay = state.timeline.overlays.firstOrNull { it.id == sel.overlayId }
                 if (overlay == null || playhead <= overlay.startTimeMs + minPiece || playhead >= overlay.endTimeMs - minPiece) {
                     _feedback.tryEmit("Move playhead inside the overlay to split")
@@ -1791,6 +1829,36 @@ class EditorViewModel(
         }
     }
 
+    /**
+     * One-tap Razor All Tracks: splits every unlocked V1 clip, title/overlay, audio clip,
+     * caption, and FX layer crossing the playhead in a single undoable step.
+     */
+    fun splitAllTracksAtPlayhead() {
+        pausePlayback()
+        val state = _uiState.value
+        val playhead = state.playheadMs
+        val result = MultiTrackSyncEngine.splitAllUnlockedAtPlayhead(
+            timeline = state.timeline,
+            playheadMs = playhead
+        )
+        if (result.cutCount == 0) {
+            _feedback.tryEmit("Move playhead inside unlocked clips to cut all tracks")
+            return
+        }
+        val beforeDoc = state.toDocumentState()
+        val afterDoc = beforeDoc.copy(timeline = result.timeline)
+        dispatchCommand(
+            command = TimelineSnapshotCommand(
+                beforeDocument = beforeDoc,
+                afterDocument = afterDoc,
+                label = "Split All Tracks (${result.cutCount} cuts)",
+                category = CommandCategory.CUT
+            ),
+            newSelection = result.rightMainClipId?.let { SelectedItem.MainClipItem(it) } ?: state.selection
+        )
+        _feedback.tryEmit("Cut ${result.cutCount} unlocked track${if (result.cutCount == 1) "" else "s"} at playhead")
+    }
+
     private fun splitMainClipRange(index: Int, offsetIntoClipMs: Long) {
         val clip = _uiState.value.timeline.mainClips.getOrNull(index) ?: return
         val cutSourceMs = (clip.trimStartMs + (offsetIntoClipMs * clip.safeSpeed).toLong())
@@ -1824,26 +1892,59 @@ class EditorViewModel(
     }
 
     fun trimMainClip(clipId: String, deltaStartMs: Long, deltaEndMs: Long) {
-        if (_uiState.value.timeline.videoTrackLocked) {
+        val state = _uiState.value
+        if (state.timeline.videoTrackLocked) {
             _feedback.tryEmit("Unlock V1 Video track to trim")
             return
         }
-        val clip = _uiState.value.timeline.mainClips.firstOrNull { it.id == clipId } ?: return
+        val clips = state.timeline.mainClips
+        val idx = clips.indexOfFirst { it.id == clipId }
+        if (idx < 0) return
+        val clip = clips[idx]
         val maxEnd = if (clip.mediaType == MainMediaType.IMAGE) 30_000L else clip.sourceDurationMs
         val newStart = (clip.trimStartMs + deltaStartMs)
             .coerceIn(0L, (clip.trimEndMs - 300L).coerceAtLeast(0L))
         val newEnd = (clip.trimEndMs + deltaEndMs)
             .coerceIn((newStart + 300L).coerceAtMost(maxEnd), maxEnd)
-        dispatchCommand(
-            TrimMainClipCommand(
-                clipId = clipId,
-                beforeTrimStartMs = clip.trimStartMs,
-                beforeTrimEndMs = clip.trimEndMs,
-                afterTrimStartMs = newStart,
-                afterTrimEndMs = newEnd,
-                label = "Trim ${clip.displayName}"
+        val updatedClip = clip.copy(trimStartMs = newStart, trimEndMs = newEnd)
+        val deltaTimelineMs = updatedClip.durationMs - clip.durationMs
+
+        if (state.timeline.rippleSyncEnabled && deltaTimelineMs != 0L) {
+            val clipStartOnTimeline = clips.take(idx).sumOf { it.durationMs }
+            val oldClipEndOnTimeline = clipStartOnTimeline + clip.durationMs
+            val pivotMs = if (deltaStartMs != 0L && deltaEndMs == 0L) {
+                if (deltaTimelineMs < 0L) clipStartOnTimeline + (-deltaTimelineMs) else clipStartOnTimeline
+            } else {
+                oldClipEndOnTimeline
+            }
+            val beforeDoc = state.toDocumentState()
+            val updatedMain = clips.toMutableList().apply { set(idx, updatedClip) }
+            val syncedTimeline = MultiTrackSyncEngine.applyV1RippleDelta(
+                timeline = state.timeline.copy(mainClips = updatedMain),
+                pivotMs = pivotMs,
+                deltaMs = deltaTimelineMs
             )
-        )
+            dispatchCommand(
+                TimelineSnapshotCommand(
+                    beforeDocument = beforeDoc,
+                    afterDocument = beforeDoc.copy(timeline = syncedTimeline),
+                    label = "Sync Trim ${clip.displayName}",
+                    category = CommandCategory.TRIM,
+                    mergeKey = "trim_main_$clipId"
+                )
+            )
+        } else {
+            dispatchCommand(
+                TrimMainClipCommand(
+                    clipId = clipId,
+                    beforeTrimStartMs = clip.trimStartMs,
+                    beforeTrimEndMs = clip.trimEndMs,
+                    afterTrimStartMs = newStart,
+                    afterTrimEndMs = newEnd,
+                    label = "Trim ${clip.displayName}"
+                )
+            )
+        }
     }
 
     fun trimMainClipToPlayhead(trimStart: Boolean) {
@@ -1866,17 +1967,27 @@ class EditorViewModel(
             val deltaTimelineMs = playhead - clipStartOnTimeline
             val deltaSourceMs = (deltaTimelineMs * speed).toLong()
             trimMainClip(clip.id, deltaStartMs = deltaSourceMs, deltaEndMs = 0L)
-            _feedback.tryEmit("Trimmed In-point to playhead")
+            _feedback.tryEmit(
+                if (state.timeline.rippleSyncEnabled) "Ripple-trimmed In to playhead (synced)"
+                else "Trimmed In-point to playhead"
+            )
         } else {
             val deltaTimelineMs = clipEndOnTimeline - playhead
             val deltaSourceMs = (deltaTimelineMs * speed).toLong()
             trimMainClip(clip.id, deltaStartMs = 0L, deltaEndMs = -deltaSourceMs)
-            _feedback.tryEmit("Trimmed Out-point to playhead")
+            _feedback.tryEmit(
+                if (state.timeline.rippleSyncEnabled) "Ripple-trimmed Out to playhead (synced)"
+                else "Trimmed Out-point to playhead"
+            )
         }
         historyManager.breakCoalescing()
     }
 
     fun trimOverlayTiming(overlayId: String, newStartMs: Long, newDurationMs: Long) {
+        if (_uiState.value.timeline.overlayTrackLocked) {
+            _feedback.tryEmit("Unlock Titles & Overlays track to move or trim")
+            return
+        }
         val layer = _uiState.value.timeline.overlays.firstOrNull { it.id == overlayId } ?: return
         val clampedStart = newStartMs.coerceAtLeast(0L)
         val clampedDur = newDurationMs.coerceIn(300L, 120_000L)
@@ -1922,21 +2033,43 @@ class EditorViewModel(
     }
 
     fun duplicateSelected() {
-        when (val sel = _uiState.value.selection) {
+        val state = _uiState.value
+        when (val sel = state.selection) {
             is SelectedItem.MainClipItem -> {
-                val clips = _uiState.value.timeline.mainClips
+                val clips = state.timeline.mainClips
                 val idx = clips.indexOfFirst { it.id == sel.clipId }
                 if (idx < 0) return
                 val dup = clips[idx].copy(id = UUID.randomUUID().toString())
-                dispatchCommand(
-                    command = DuplicateMainClipCommand(idx + 1, dup, "Duplicate ${dup.displayName}"),
-                    newSelection = SelectedItem.MainClipItem(dup.id)
-                )
-                _feedback.tryEmit("Duplicated clip")
+                if (state.timeline.rippleSyncEnabled) {
+                    val pivotMs = clips.take(idx + 1).sumOf { it.durationMs }
+                    val beforeDoc = state.toDocumentState()
+                    val nextMain = clips.toMutableList().apply { add(idx + 1, dup) }
+                    val synced = MultiTrackSyncEngine.applyV1RippleDelta(
+                        timeline = state.timeline.copy(mainClips = nextMain),
+                        pivotMs = pivotMs,
+                        deltaMs = dup.durationMs
+                    )
+                    dispatchCommand(
+                        command = TimelineSnapshotCommand(
+                            beforeDocument = beforeDoc,
+                            afterDocument = beforeDoc.copy(timeline = synced),
+                            label = "Duplicate ${dup.displayName} (Synced)",
+                            category = CommandCategory.MEDIA
+                        ),
+                        newSelection = SelectedItem.MainClipItem(dup.id)
+                    )
+                    _feedback.tryEmit("Duplicated clip & synced downstream tracks")
+                } else {
+                    dispatchCommand(
+                        command = DuplicateMainClipCommand(idx + 1, dup, "Duplicate ${dup.displayName}"),
+                        newSelection = SelectedItem.MainClipItem(dup.id)
+                    )
+                    _feedback.tryEmit("Duplicated clip")
+                }
             }
             is SelectedItem.OverlayItem -> {
-                val layer = _uiState.value.timeline.overlays.firstOrNull { it.id == sel.overlayId } ?: return
-                val nextZ = (_uiState.value.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+                val layer = state.timeline.overlays.firstOrNull { it.id == sel.overlayId } ?: return
+                val nextZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
                 val dup = layer.copy(
                     id = UUID.randomUUID().toString(),
                     zIndex = nextZ,
@@ -1950,7 +2083,7 @@ class EditorViewModel(
                 _feedback.tryEmit("Duplicated overlay")
             }
             is SelectedItem.AudioItem -> {
-                val clip = _uiState.value.timeline.audioClips.firstOrNull { it.id == sel.audioId } ?: return
+                val clip = state.timeline.audioClips.firstOrNull { it.id == sel.audioId } ?: return
                 val dup = clip.copy(
                     id = UUID.randomUUID().toString(),
                     startTimeMs = clip.endTimeMs
@@ -1962,7 +2095,7 @@ class EditorViewModel(
                 _feedback.tryEmit("Duplicated audio clip")
             }
             is SelectedItem.FxItem -> {
-                val fx = _uiState.value.timeline.fxLayers.firstOrNull { it.id == sel.fxId } ?: return
+                val fx = state.timeline.fxLayers.firstOrNull { it.id == sel.fxId } ?: return
                 val dup = fx.copy(
                     id = UUID.randomUUID().toString(),
                     centerX = (fx.centerX + 0.06f).coerceIn(0.15f, 0.85f),
@@ -1981,8 +2114,9 @@ class EditorViewModel(
 
     fun deleteSelected() {
         pausePlayback()
-        val timeline = _uiState.value.timeline
-        when (val sel = _uiState.value.selection) {
+        val state = _uiState.value
+        val timeline = state.timeline
+        when (val sel = state.selection) {
             is SelectedItem.MainClipItem -> {
                 if (timeline.videoTrackLocked) {
                     _feedback.tryEmit("Unlock V1 Video track to delete")
@@ -1991,14 +2125,34 @@ class EditorViewModel(
                 val clips = timeline.mainClips
                 val idx = clips.indexOfFirst { it.id == sel.clipId }
                 if (idx < 0) return
-                dispatchCommand(
-                    command = DeleteMainClipCommand(idx, clips[idx], "Delete ${clips[idx].displayName}"),
-                    newSelection = SelectedItem.None,
-                    newInspector = InspectorTab.NONE
-                )
-                _feedback.tryEmit("Removed clip")
+                if (timeline.rippleSyncEnabled) {
+                    val beforeDoc = state.toDocumentState()
+                    val synced = MultiTrackSyncEngine.deleteMainClipSynced(timeline, idx)
+                    dispatchCommand(
+                        command = TimelineSnapshotCommand(
+                            beforeDocument = beforeDoc,
+                            afterDocument = beforeDoc.copy(timeline = synced),
+                            label = "Ripple Delete ${clips[idx].displayName}",
+                            category = CommandCategory.CUT
+                        ),
+                        newSelection = SelectedItem.None,
+                        newInspector = InspectorTab.NONE
+                    )
+                    _feedback.tryEmit("Ripple-deleted clip & kept tracks in sync")
+                } else {
+                    dispatchCommand(
+                        command = DeleteMainClipCommand(idx, clips[idx], "Delete ${clips[idx].displayName}"),
+                        newSelection = SelectedItem.None,
+                        newInspector = InspectorTab.NONE
+                    )
+                    _feedback.tryEmit("Removed clip")
+                }
             }
             is SelectedItem.OverlayItem -> {
+                if (timeline.overlayTrackLocked) {
+                    _feedback.tryEmit("Unlock Titles & Overlays track to delete")
+                    return
+                }
                 val overlays = timeline.overlays
                 val idx = overlays.indexOfFirst { it.id == sel.overlayId }
                 if (idx < 0) return

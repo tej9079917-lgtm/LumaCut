@@ -70,6 +70,8 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Publish
@@ -635,9 +637,11 @@ fun EditorScreen(
                     onOpenSettings = onOpenSettings,
                     onJumpToStart = { viewModel.scrubTo(0L) },
                     onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
+                    onToggleRippleSync = { viewModel.toggleRippleSync() },
                     onUndo = { viewModel.undo() },
                     onRedo = { viewModel.redo() },
                     onSplit = { viewModel.splitSelectedAtPlayhead() },
+                    onSplitAllTracks = { viewModel.splitAllTracksAtPlayhead() },
                     onDeleteSelected = { viewModel.deleteSelected() },
                     onTogglePlayPause = { viewModel.togglePlayPause() },
                     onOpenExport = { viewModel.openExportSheet() },
@@ -764,6 +768,7 @@ fun EditorScreen(
                             onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
                             onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
                             onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                            onToggleOverlayTrackLock = { viewModel.toggleOverlayTrackLock() },
                             onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
                             onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                             onPauseForScrub = { viewModel.pausePlayback() },
@@ -923,6 +928,7 @@ fun EditorScreen(
                                 onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
                                 onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
                                 onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                                onToggleOverlayTrackLock = { viewModel.toggleOverlayTrackLock() },
                                 onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
                                 onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                                 onPauseForScrub = { viewModel.pausePlayback() },
@@ -1091,6 +1097,7 @@ fun EditorScreen(
                             isPlaying = state.isPlaying,
                             zoomState = state.zoomState,
                             magneticSnapEnabled = state.timeline.magneticSnapEnabled,
+                            rippleSyncEnabled = state.timeline.rippleSyncEnabled,
                             showScopes = state.showVideoScopes,
                             hasAudioBeats = state.timeline.audioClips.any { it.timelineBeatPositionsMs().isNotEmpty() },
                             muteAllImportedVideos = state.timeline.muteAllImportedVideos,
@@ -1102,7 +1109,9 @@ fun EditorScreen(
                             onToggleScopes = { viewModel.toggleVideoScopes() },
                             onToggleMuteAllVideos = { viewModel.toggleMuteAllImportedVideos() },
                             onToggleMagneticSnap = { viewModel.toggleMagneticSnap() },
+                            onToggleRippleSync = { viewModel.toggleRippleSync() },
                             onQuickSplit = { viewModel.splitSelectedAtPlayhead() },
+                            onSplitAllTracks = { viewModel.splitAllTracksAtPlayhead() },
                             onZoomOut = { viewModel.zoomTimelineOut() },
                             onZoomIn = { viewModel.zoomTimelineIn() },
                             onZoomNormalizedSlider = { viewModel.setTimelineZoomNormalized(it) },
@@ -1320,6 +1329,7 @@ fun EditorScreen(
                                 onViewportWidthMeasured = { viewModel.updateTimelineViewportWidth(it) },
                                 onToggleVideoTrackLock = { viewModel.toggleVideoTrackLock() },
                                 onToggleVideoTrackSolo = { viewModel.toggleVideoTrackSolo() },
+                                onToggleOverlayTrackLock = { viewModel.toggleOverlayTrackLock() },
                                 onToggleAudioTrackLock = { viewModel.toggleAudioTrackLock() },
                                 onToggleAudioTrackSolo = { viewModel.toggleAudioTrackSolo() },
                                 onPauseForScrub = { viewModel.pausePlayback() },
@@ -1838,6 +1848,7 @@ private fun TransportControlBar(
     isPlaying: Boolean,
     zoomState: TimelineZoomState,
     magneticSnapEnabled: Boolean,
+    rippleSyncEnabled: Boolean,
     showScopes: Boolean,
     hasAudioBeats: Boolean,
     muteAllImportedVideos: Boolean,
@@ -1849,7 +1860,9 @@ private fun TransportControlBar(
     onToggleScopes: () -> Unit,
     onToggleMuteAllVideos: () -> Unit,
     onToggleMagneticSnap: () -> Unit,
+    onToggleRippleSync: () -> Unit,
     onQuickSplit: () -> Unit,
+    onSplitAllTracks: () -> Unit,
     onZoomOut: () -> Unit,
     onZoomIn: () -> Unit,
     onZoomNormalizedSlider: (Float) -> Unit,
@@ -1966,6 +1979,7 @@ private fun TransportControlBar(
             }
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .background(if (magneticSnapEnabled) AmberContainer else ActiveRail)
                     .border(
@@ -1982,6 +1996,35 @@ private fun TransportControlBar(
                     text = if (magneticSnapEnabled) "Snap" else "Free",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (magneticSnapEnabled) CinemaAmber else SilverMuted,
+                    maxLines = 1
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (rippleSyncEnabled) TrackOverlayEmerald.copy(alpha = 0.18f) else ActiveRail)
+                    .border(
+                        1.dp,
+                        if (rippleSyncEnabled) TrackOverlayEmerald else BorderHairline,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onToggleRippleSync() }
+                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                    .testTag("ripple_sync_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = if (rippleSyncEnabled) Icons.Default.Link else Icons.Default.LinkOff,
+                    contentDescription = if (rippleSyncEnabled) "Disable multi-track ripple sync" else "Enable multi-track ripple sync",
+                    tint = if (rippleSyncEnabled) TrackOverlayEmerald else SilverMuted,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (rippleSyncEnabled) "Sync" else "Unlinked",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (rippleSyncEnabled) TrackOverlayEmerald else SilverMuted,
                     maxLines = 1
                 )
             }
@@ -2002,6 +2045,31 @@ private fun TransportControlBar(
                 modifier = Modifier.size(34.dp).testTag("transport_split_button")
             ) {
                 Icon(Icons.Default.ContentCut, contentDescription = "Split at playhead", tint = CinemaAmber, modifier = Modifier.size(18.dp))
+            }
+            Row(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(AmberContainer)
+                    .border(1.dp, CinemaAmber, RoundedCornerShape(8.dp))
+                    .clickable { onSplitAllTracks() }
+                    .padding(horizontal = 7.dp, vertical = 6.dp)
+                    .testTag("transport_split_all_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ContentCut,
+                    contentDescription = "Split all unlocked tracks at playhead",
+                    tint = CinemaAmber,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = "All",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CinemaAmber,
+                    maxLines = 1
+                )
             }
             IconButton(
                 onClick = onZoomOut,

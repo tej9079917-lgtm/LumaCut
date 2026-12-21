@@ -63,6 +63,8 @@ import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -102,6 +104,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -447,12 +450,14 @@ fun AdaptiveWideNleStudio(
     onRedo: () -> Unit,
     onOpenHistory: () -> Unit,
     onSplit: () -> Unit,
+    onSplitAllTracks: () -> Unit = {},
     onDeleteSelected: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onStepBack: () -> Unit,
     onStepForward: () -> Unit,
     onToggleMuteAllVideos: () -> Unit,
     onToggleMagneticSnap: () -> Unit = {},
+    onToggleRippleSync: () -> Unit = {},
     onToggleScopes: () -> Unit,
     onZoomChange: (Float) -> Unit,
     onZoomNormalizedSlider: (Float) -> Unit = {},
@@ -929,6 +934,7 @@ fun AdaptiveWideNleStudio(
                         val snapOn = state.timeline.magneticSnapEnabled
                         Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (snapOn) AmberContainer else ActiveRail)
                                 .border(1.dp, if (snapOn) CinemaAmber else BorderHairline, RoundedCornerShape(8.dp))
@@ -940,6 +946,57 @@ fun AdaptiveWideNleStudio(
                                 text = if (snapOn) "Snap" else "Free",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (snapOn) CinemaAmber else SilverMuted
+                            )
+                        }
+
+                        val syncOn = state.timeline.rippleSyncEnabled
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (syncOn) TrackOverlayEmerald.copy(alpha = 0.18f) else ActiveRail)
+                                .border(1.dp, if (syncOn) TrackOverlayEmerald else BorderHairline, RoundedCornerShape(8.dp))
+                                .clickable { onToggleRippleSync() }
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                                .testTag("wide_ripple_sync_toggle"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (syncOn) Icons.Default.Link else Icons.Default.LinkOff,
+                                contentDescription = if (syncOn) "Disable multi-track ripple sync" else "Enable multi-track ripple sync",
+                                tint = if (syncOn) TrackOverlayEmerald else SilverMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (syncOn) "Sync" else "Unlinked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (syncOn) TrackOverlayEmerald else SilverMuted
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(AmberContainer)
+                                .border(1.dp, CinemaAmber, RoundedCornerShape(8.dp))
+                                .clickable { onSplitAllTracks() }
+                                .padding(horizontal = 7.dp, vertical = 5.dp)
+                                .testTag("wide_split_all_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCut,
+                                contentDescription = "Split all unlocked tracks at playhead",
+                                tint = CinemaAmber,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "All",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CinemaAmber
                             )
                         }
 

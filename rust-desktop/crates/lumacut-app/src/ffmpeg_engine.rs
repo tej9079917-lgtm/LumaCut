@@ -1126,6 +1126,7 @@ pub fn build_render_ffmpeg_args(
             continue;
         }
         let st = ov.start_time_ms as f64 / 1000.0;
+        let en = (ov.start_time_ms + ov.duration_ms.max(250)) as f64 / 1000.0;
         let drawtext_filters = build_animated_title_drawtext_filters(ov, &unicode_font_opt);
         for (pass_i, dt_filter) in drawtext_filters.into_iter().enumerate() {
             let t_lbl = format!("vtxt{ti}_{pass_i}");

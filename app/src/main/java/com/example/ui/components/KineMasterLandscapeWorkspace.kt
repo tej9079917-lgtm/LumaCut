@@ -55,6 +55,8 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -110,6 +112,7 @@ import com.example.ui.theme.AiGradientPink
 import com.example.ui.theme.AiGradientViolet
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.ChalkWhite
+import com.example.ui.theme.CinemaAmber
 import com.example.ui.theme.CoralBright
 import com.example.ui.theme.CoralRed
 import com.example.ui.theme.ErrorCrimson
@@ -119,6 +122,7 @@ import com.example.ui.theme.OnCoral
 import com.example.ui.theme.SilverMuted
 import com.example.ui.theme.SlateDim
 import com.example.ui.theme.StudioSlate
+import com.example.ui.theme.TrackOverlayEmerald
 import com.example.viewmodel.EditorUiState
 import com.example.viewmodel.InspectorTab
 import com.example.viewmodel.SelectedItem
@@ -168,9 +172,11 @@ fun KineMasterLandscapeWorkspace(
     onOpenSettings: () -> Unit = {},
     onJumpToStart: () -> Unit = {},
     onToggleMuteAllVideos: () -> Unit = {},
+    onToggleRippleSync: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onSplit: () -> Unit,
+    onSplitAllTracks: () -> Unit = {},
     onDeleteSelected: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onOpenExport: () -> Unit,
@@ -270,6 +276,20 @@ fun KineMasterLandscapeWorkspace(
                     tint = CoralBright,
                     onClick = onSplit,
                     testTag = "km_split_btn"
+                )
+                LeftRailIconButton(
+                    icon = Icons.Default.Layers,
+                    desc = "Split all unlocked tracks at playhead",
+                    tint = CinemaAmber,
+                    onClick = onSplitAllTracks,
+                    testTag = "km_split_all_btn"
+                )
+                LeftRailIconButton(
+                    icon = if (state.timeline.rippleSyncEnabled) Icons.Default.Link else Icons.Default.LinkOff,
+                    desc = if (state.timeline.rippleSyncEnabled) "Multi-track ripple sync ON" else "Multi-track ripple sync OFF",
+                    tint = if (state.timeline.rippleSyncEnabled) TrackOverlayEmerald else SilverMuted,
+                    onClick = onToggleRippleSync,
+                    testTag = "km_ripple_sync_btn"
                 )
                 if (state.selection != SelectedItem.None) {
                     LeftRailIconButton(

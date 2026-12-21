@@ -57,6 +57,9 @@ impl LumaCutApp {
         let mut redo = false;
         let mut dup = false;
         let mut del = false;
+        let mut split_all = false;
+        let mut ripple_trim_in = false;
+        let mut ripple_trim_out = false;
         let mut mark_in = false;
         let mut mark_out = false;
         let mut tool_switch: Option<EditTool> = None;
@@ -115,8 +118,18 @@ impl LumaCutApp {
             if !ctrl && i.key_pressed(Key::R) {
                 tool_switch = Some(EditTool::Range);
             }
-            if !ctrl && i.key_pressed(Key::S) {
-                split = true;
+            if !ctrl && !alt && i.key_pressed(Key::S) {
+                if shift {
+                    split_all = true;
+                } else {
+                    split = true;
+                }
+            }
+            if !ctrl && !alt && !shift && i.key_pressed(Key::Q) {
+                ripple_trim_in = true;
+            }
+            if !ctrl && !alt && !shift && i.key_pressed(Key::W) {
+                ripple_trim_out = true;
             }
             if !ctrl && i.key_pressed(Key::I) {
                 mark_in = true;
@@ -169,6 +182,15 @@ impl LumaCutApp {
         }
         if split {
             self.state.split_at_playhead();
+        }
+        if split_all {
+            self.state.split_all_tracks_at_playhead();
+        }
+        if ripple_trim_in {
+            self.state.ripple_trim_v1_to_playhead(true);
+        }
+        if ripple_trim_out {
+            self.state.ripple_trim_v1_to_playhead(false);
         }
         if mark_in {
             let ph = self.state.playhead_ms;

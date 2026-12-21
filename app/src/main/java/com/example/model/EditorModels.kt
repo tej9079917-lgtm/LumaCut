@@ -1043,9 +1043,11 @@ data class TimelineDocument(
     val priorVideoMuteStates: Map<String, Boolean> = emptyMap(),
     val videoTrackLocked: Boolean = false,
     val audioTrackLocked: Boolean = false,
+    val overlayTrackLocked: Boolean = false,
     val videoTrackSolo: Boolean = false,
     val audioTrackSolo: Boolean = false,
-    val magneticSnapEnabled: Boolean = true
+    val magneticSnapEnabled: Boolean = true,
+    val rippleSyncEnabled: Boolean = true
 ) {
     fun allSnapBoundariesMs(): List<Long> = buildList {
         mainClipRanges().forEach {

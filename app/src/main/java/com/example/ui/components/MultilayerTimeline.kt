@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.theme.ErrorCrimson
 import com.lumacut.shared.TimelineZoomState
 import com.lumacut.shared.formatFrameAccurateTimecode
@@ -140,6 +141,7 @@ fun MultilayerTimeline(
     onViewportWidthMeasured: (Float) -> Unit = {},
     onToggleVideoTrackLock: () -> Unit = {},
     onToggleVideoTrackSolo: () -> Unit = {},
+    onToggleOverlayTrackLock: () -> Unit = {},
     onToggleAudioTrackLock: () -> Unit = {},
     onToggleAudioTrackSolo: () -> Unit = {},
     onPauseForScrub: () -> Unit = {},
@@ -566,6 +568,11 @@ fun MultilayerTimeline(
                 PrecisionTrimChip("Out→Head", "trim_out_to_playhead") {
                     onTrimMainClipToPlayhead(false)
                 }
+                Text(
+                    text = if (timeline.rippleSyncEnabled) "Sync ON" else "Sync OFF",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (timeline.rippleSyncEnabled) TrackOverlayEmerald else SilverMuted
+                )
                 FeatureHelpButton(
                     topic = FeatureHelpTopic.TIMELINE_TRIM,
                     compact = true
@@ -592,6 +599,29 @@ fun MultilayerTimeline(
                     onToggleLock = onToggleVideoTrackLock,
                     onToggleSolo = onToggleVideoTrackSolo
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(text = "OV", style = MaterialTheme.typography.labelSmall, color = TrackOverlayEmerald)
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (timeline.overlayTrackLocked) ErrorCrimson.copy(alpha = 0.25f) else InspectorCharcoal)
+                            .clickable { onToggleOverlayTrackLock() }
+                            .testTag("track_ov_lock_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (timeline.overlayTrackLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            contentDescription = if (timeline.overlayTrackLocked) "Unlock overlays and titles" else "Lock overlays and titles",
+                            tint = if (timeline.overlayTrackLocked) ErrorCrimson else SilverMuted,
+                            modifier = Modifier.size(11.dp)
+                        )
+                    }
+                }
                 TrackControlMicroChip(
                     label = "A1",
                     isLocked = timeline.audioTrackLocked,

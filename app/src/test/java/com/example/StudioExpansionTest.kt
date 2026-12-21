@@ -15,6 +15,7 @@ import com.example.history.DeleteOverlayCommand
 import com.example.history.EditorDocumentState
 import com.example.history.SplitOverlayCommand
 import com.example.media.SubtitleAnimationEngine
+import com.example.model.AudioClip
 import com.example.model.AudioSettings
 import com.example.model.CaptionClip
 import com.example.model.ColorAdjustments
@@ -24,6 +25,9 @@ import com.example.model.FxLayer
 import com.example.model.FxType
 import com.example.model.HslBandAdjustment
 import com.example.model.KeyframeEasing
+import com.example.model.MainClip
+import com.example.model.MainMediaType
+import com.example.model.MultiTrackSyncEngine
 import com.example.model.OverlayBlendMode
 import com.example.model.OverlayLayer
 import com.example.model.OverlayType
@@ -33,6 +37,7 @@ import com.example.model.SubtitleKeyframe
 import com.example.model.SubtitleTransitionType
 import com.example.model.TextMotionEvaluator
 import com.example.model.TextMotionPreset
+import com.example.model.TimelineChapterMarker
 import com.example.model.TimelineDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -514,5 +519,108 @@ class StudioExpansionTest {
         val exitOnlyFrame = TextMotionEvaluator.evaluateAtTimelineMs(exitOnly, 4_850L)
         assertTrue(exitOnlyFrame.alpha < 0.4f)
         assertTrue(exitOnlyFrame.offsetXFraction < -0.05f)
+    }
+
+    @Test
+    fun multiTrackRippleDeleteKeepsUnlockedTracksAlignedAndRespectsLocks() {
+        val clipA = MainClip(id = "v1a", uri = "file:///a.mp4", displayName = "A", mediaType = MainMediaType.VIDEO, sourceDurationMs = 5_000L, trimStartMs = 0L, trimEndMs = 5_000L)
+        val clipB = MainClip(id = "v1b", uri = "file:///b.mp4", displayName = "B", mediaType = MainMediaType.VIDEO, sourceDurationMs = 4_000L, trimStartMs = 0L, trimEndMs = 4_000L)
+        val clipC = MainClip(id = "v1c", uri = "file:///c.mp4", displayName = "C", mediaType = MainMediaType.VIDEO, sourceDurationMs = 5_000L, trimStartMs = 0L, trimEndMs = 5_000L)
+
+        val insideTitle = OverlayLayer(id = "t_in", type = OverlayType.TEXT, text = "Inside", startTimeMs = 5_500L, durationMs = 2_000L)
+        val downstreamTitle = OverlayLayer(id = "t_after", type = OverlayType.TEXT, text = "After", startTimeMs = 10_000L, durationMs = 2_000L)
+        val spanningFx = FxLayer(id = "fx_span", type = FxType.GLOW_BLOOM, startTimeMs = 3_000L, durationMs = 8_000L)
+        val downstreamAudio = AudioClip(id = "a_after", displayName = "BGM", uri = "file:///bgm.mp3", sourceDurationMs = 5_000L, startTimeMs = 9_500L, trimStartMs = 0L, trimEndMs = 3_000L)
+        val downstreamCaption = CaptionClip(id = "c_after", text = "Hello", startTimeMs = 9_200L, endTimeMs = 10_700L)
+        val insideMarker = TimelineChapterMarker(id = "m_in", title = "Cut", timeMs = 6_000L)
+        val downstreamMarker = TimelineChapterMarker(id = "m_after", title = "Outro", timeMs = 11_000L)
+
+        val base = TimelineDocument(
+            mainClips = listOf(clipA, clipB, clipC),
+            overlays = listOf(insideTitle, downstreamTitle),
+            audioClips = listOf(downstreamAudio),
+            captions = listOf(downstreamCaption),
+            fxLayers = listOf(spanningFx),
+            chapterMarkers = listOf(insideMarker, downstreamMarker),
+            rippleSyncEnabled = true
+        )
+
+        // 1. Delete middle V1 clip [5_000, 9_000) -> 4_000ms removed
+        val synced = MultiTrackSyncEngine.deleteMainClipSynced(base, clipIndex = 1)
+        assertEquals(2, synced.mainClips.size)
+        // Title wholly inside cut removed; downstream title shifted left by 4_000ms -> 6_000ms
+        assertEquals(listOf("t_after"), synced.overlays.map { it.id })
+        assertEquals(6_000L, synced.overlays.first().startTimeMs)
+        // Spanning FX [3_000, 11_000) shrinks by 4_000ms -> duration 4_000ms
+        assertEquals(3_000L, synced.fxLayers.first().startTimeMs)
+        assertEquals(4_000L, synced.fxLayers.first().durationMs)
+        // Audio, caption, and marker downstream shift left by 4_000ms; inside marker removed
+        assertEquals(5_500L, synced.audioClips.first().startTimeMs)
+        assertEquals(5_200L, synced.captions.first().startTimeMs)
+        assertEquals(6_700L, synced.captions.first().endTimeMs)
+        assertEquals(listOf("m_after"), synced.chapterMarkers.map { it.id })
+        assertEquals(7_000L, synced.chapterMarkers.first().timeMs)
+
+        // 2. Locked audio & overlay tracks stay pinned even when rippleSyncEnabled = true
+        val locked = base.copy(audioTrackLocked = true, overlayTrackLocked = true)
+        val lockedRes = MultiTrackSyncEngine.deleteMainClipSynced(locked, clipIndex = 1)
+        assertEquals(2, lockedRes.overlays.size)
+        assertEquals(10_000L, lockedRes.overlays.last().startTimeMs)
+        assertEquals(9_500L, lockedRes.audioClips.first().startTimeMs)
+        // Unlocked captions still ripple
+        assertEquals(5_200L, lockedRes.captions.first().startTimeMs)
+
+        // 3. When rippleSyncEnabled = false, all secondary tracks remain untouched
+        val unlinkedRes = MultiTrackSyncEngine.deleteMainClipSynced(base.copy(rippleSyncEnabled = false), clipIndex = 1)
+        assertEquals(2, unlinkedRes.overlays.size)
+        assertEquals(9_500L, unlinkedRes.audioClips.first().startTimeMs)
+        assertEquals(9_200L, unlinkedRes.captions.first().startTimeMs)
+    }
+
+    @Test
+    fun multiTrackRippleDeltaAndRazorAllRespectLocks() {
+        val clipA = MainClip(id = "v1a", uri = "file:///a.mp4", displayName = "A", mediaType = MainMediaType.VIDEO, sourceDurationMs = 6_000L, trimStartMs = 0L, trimEndMs = 6_000L)
+        val title = OverlayLayer(id = "t1", type = OverlayType.TEXT, text = "Title", startTimeMs = 1_000L, durationMs = 4_000L)
+        val audio = AudioClip(id = "a1", displayName = "SFX", uri = "file:///sfx.mp3", sourceDurationMs = 5_000L, startTimeMs = 1_000L, trimStartMs = 0L, trimEndMs = 4_000L)
+        val caption = CaptionClip(id = "c1", text = "Sub", startTimeMs = 1_000L, endTimeMs = 5_000L)
+        val fx = FxLayer(id = "fx1", type = FxType.GLOW_BLOOM, startTimeMs = 1_000L, durationMs = 4_000L)
+
+        val timeline = TimelineDocument(
+            mainClips = listOf(clipA),
+            overlays = listOf(title),
+            audioClips = listOf(audio),
+            captions = listOf(caption),
+            fxLayers = listOf(fx),
+            rippleSyncEnabled = true
+        )
+
+        // 1. Positive ripple delta at pivot 1_000ms shifts all unlocked items right by +1_500ms
+        val shifted = MultiTrackSyncEngine.applyV1RippleDelta(timeline, pivotMs = 1_000L, deltaMs = 1_500L)
+        assertEquals(2_500L, shifted.overlays.first().startTimeMs)
+        assertEquals(2_500L, shifted.audioClips.first().startTimeMs)
+        assertEquals(2_500L, shifted.captions.first().startTimeMs)
+        assertEquals(6_500L, shifted.captions.first().endTimeMs)
+        assertEquals(2_500L, shifted.fxLayers.first().startTimeMs)
+
+        // 2. Razor All at 3_000ms cuts all 5 tracks when unlocked
+        val cutAll = MultiTrackSyncEngine.splitAllUnlockedAtPlayhead(timeline, playheadMs = 3_000L)
+        assertEquals(5, cutAll.cutCount)
+        assertEquals(2, cutAll.timeline.mainClips.size)
+        assertEquals(2, cutAll.timeline.overlays.size)
+        assertEquals(2, cutAll.timeline.audioClips.size)
+        assertEquals(2, cutAll.timeline.captions.size)
+        assertEquals(2, cutAll.timeline.fxLayers.size)
+        assertEquals(3_000L, cutAll.timeline.overlays[1].startTimeMs)
+        assertEquals(3_000L, cutAll.timeline.audioClips[1].startTimeMs)
+        assertEquals(3_000L, cutAll.timeline.captions[0].endTimeMs)
+        assertEquals(3_000L, cutAll.timeline.captions[1].startTimeMs)
+
+        // 3. Razor All skips locked audio track (4 cuts instead of 5)
+        val cutLockedAudio = MultiTrackSyncEngine.splitAllUnlockedAtPlayhead(
+            timeline.copy(audioTrackLocked = true),
+            playheadMs = 3_000L
+        )
+        assertEquals(4, cutLockedAudio.cutCount)
+        assertEquals(1, cutLockedAudio.timeline.audioClips.size)
     }
 }

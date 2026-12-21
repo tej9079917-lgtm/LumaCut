@@ -124,10 +124,31 @@ fn render_timeline_toolbar(
                 .fill(ELECTRIC_LIME)
                 .corner_radius(CornerRadius::same(4)),
             )
-            .on_hover_text("Split active clip directly at crimson playhead blade")
+            .on_hover_text("Split active clip directly at crimson playhead blade (S)")
             .clicked()
         {
             state.split_at_playhead();
+        }
+        if ui
+            .small_button(RichText::new("✂ All").color(ELECTRIC_LIME).strong())
+            .on_hover_text("Split ALL unlocked tracks (video, overlays, titles, audio & captions) at playhead (Shift+S)")
+            .clicked()
+        {
+            state.split_all_tracks_at_playhead();
+        }
+        if ui
+            .small_button(RichText::new("⇤ In").color(CHALK_WHITE))
+            .on_hover_text("Ripple trim V1 clip start to playhead (Q)")
+            .clicked()
+        {
+            state.ripple_trim_v1_to_playhead(true);
+        }
+        if ui
+            .small_button(RichText::new("Out ⇥").color(CHALK_WHITE))
+            .on_hover_text("Ripple trim V1 clip end to playhead (W)")
+            .clicked()
+        {
+            state.ripple_trim_v1_to_playhead(false);
         }
         if ui
             .small_button("⧉ Dup")
@@ -138,7 +159,7 @@ fn render_timeline_toolbar(
         }
         if ui
             .small_button(RichText::new("🗑 Del").color(ERROR_CRIMSON))
-            .on_hover_text("Delete Selected (Del)")
+            .on_hover_text("Delete Selected (Del) — ripple-syncs unlocked tracks when Sync is ON")
             .clicked()
         {
             state.delete_selected();
@@ -148,6 +169,48 @@ fn render_timeline_toolbar(
 
         if tab_chip(ui, "🧲 Snap", state.project.magnetic_snap_enabled) {
             state.project.magnetic_snap_enabled = !state.project.magnetic_snap_enabled;
+        }
+        let sync_label = if state.project.ripple_sync_enabled {
+            "🔗 Sync"
+        } else {
+            "⛓ Unlinked"
+        };
+        let sync_btn = egui::Button::new(
+            RichText::new(sync_label)
+                .size(10.5)
+                .strong()
+                .color(if state.project.ripple_sync_enabled {
+                    TRACK_AUDIO_EMERALD
+                } else {
+                    SILVER_MUTED
+                }),
+        )
+        .fill(if state.project.ripple_sync_enabled {
+            Color32::from_rgba_unmultiplied(16, 185, 129, 36)
+        } else {
+            ELEVATED_CTRL
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if state.project.ripple_sync_enabled {
+                TRACK_AUDIO_EMERALD
+            } else {
+                BORDER_HAIRLINE
+            },
+        ))
+        .corner_radius(CornerRadius::same(4));
+        if ui
+            .add(sync_btn)
+            .on_hover_text("Multi-Track Ripple Sync: unlocked overlays, titles, audio & captions follow V1 cuts/trims. Lock individual tracks to pin them.")
+            .clicked()
+        {
+            state.project.ripple_sync_enabled = !state.project.ripple_sync_enabled;
+            state.status_banner = if state.project.ripple_sync_enabled {
+                "Multi-track Ripple Sync ON — unlocked overlays, titles & audio stay synced on cuts"
+                    .to_string()
+            } else {
+                "Multi-track Ripple Sync OFF — V1 edits move independently".to_string()
+            };
         }
         if tab_chip(ui, "🔇 Mute V", state.project.mute_all_imported_videos) {
             state.project.mute_all_imported_videos = !state.project.mute_all_imported_videos;

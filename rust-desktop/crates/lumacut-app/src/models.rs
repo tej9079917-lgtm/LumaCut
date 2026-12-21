@@ -3406,6 +3406,348 @@ impl TimelineSequence {
         }
         active.into_iter().max_by_key(|p| p.clip.track_index)
     }
+
+    /// Computes surviving `(new_start, new_end)` after `[cut_start, cut_end)` is ripple-removed.
+    /// Returns `None` if wholly contained in the deleted interval or shrunk below 150ms.
+    pub fn ripple_remove_range_ms(
+        start: u64,
+        end: u64,
+        cut_start: u64,
+        cut_end: u64,
+    ) -> Option<(u64, u64)> {
+        let removed_dur = cut_end.saturating_sub(cut_start);
+        if removed_dur == 0 {
+            return Some((start, end));
+        }
+        if end <= cut_start {
+            Some((start, end))
+        } else if start >= cut_end {
+            Some((
+                start.saturating_sub(removed_dur),
+                end.saturating_sub(removed_dur),
+            ))
+        } else if start >= cut_start && end <= cut_end {
+            None
+        } else if start < cut_start && end > cut_end {
+            let new_end = end.saturating_sub(removed_dur);
+            if new_end.saturating_sub(start) < 150 {
+                None
+            } else {
+                Some((start, new_end))
+            }
+        } else if start < cut_start && end <= cut_end {
+            if cut_start.saturating_sub(start) < 150 {
+                None
+            } else {
+                Some((start, cut_start))
+            }
+        } else {
+            let remaining = end.saturating_sub(cut_end);
+            if remaining < 150 {
+                None
+            } else {
+                Some((cut_start, cut_start.saturating_add(remaining)))
+            }
+        }
+    }
+
+    fn shift_ms_signed(val: u64, delta_ms: i64) -> u64 {
+        if delta_ms >= 0 {
+            val.saturating_add(delta_ms as u64)
+        } else {
+            val.saturating_sub((-delta_ms) as u64)
+        }
+    }
+
+    /// Keeps unlocked V2+ video overlays, titles, audio clips, subtitles, and chapter markers
+    /// synchronized when a V1 spine range `[cut_start, cut_end)` is ripple-deleted.
+    pub fn apply_v1_ripple_remove(&mut self, cut_start: u64, cut_end: u64) {
+        let removed_dur = cut_end.saturating_sub(cut_start);
+        if removed_dur == 0 {
+            return;
+        }
+
+        // 1. Unlocked V2+ video overlay clips
+        let locked_v = self.locked_video_tracks.clone();
+        let mut next_video = Vec::with_capacity(self.video_clips.len());
+        for mut c in self.video_clips.drain(..) {
+            if c.track_index == 0 || locked_v.contains(&c.track_index) {
+                next_video.push(c);
+                continue;
+            }
+            let st = c.start_time_ms;
+            let en = st.saturating_add(c.duration_ms());
+            if let Some((ns, ne)) = Self::ripple_remove_range_ms(st, en, cut_start, cut_end) {
+                let speed = c.speed.clamp(0.25, 4.0) as f64;
+                if st >= cut_start && st < cut_end {
+                    let trim_in_timeline = cut_end.saturating_sub(st);
+                    let src_shift = ((trim_in_timeline as f64) * speed).round() as u64;
+                    c.trim_start_ms = c
+                        .trim_start_ms
+                        .saturating_add(src_shift)
+                        .min(c.trim_end_ms.saturating_sub(100));
+                }
+                let new_dur_ms = ne.saturating_sub(ns).max(150);
+                let desired_src_dur = ((new_dur_ms as f64) * speed).round() as u64;
+                c.trim_end_ms = c
+                    .trim_start_ms
+                    .saturating_add(desired_src_dur)
+                    .min(c.source_duration_ms.max(c.trim_start_ms + 100));
+                c.start_time_ms = ns;
+                next_video.push(c);
+            }
+        }
+        self.video_clips = next_video;
+
+        // 2. Unlocked Title / Outro Overlays
+        let locked_t = self.locked_title_tracks.clone();
+        let mut next_titles = Vec::with_capacity(self.text_overlays.len());
+        for mut ov in self.text_overlays.drain(..) {
+            if locked_t.contains(&ov.track_index) {
+                next_titles.push(ov);
+                continue;
+            }
+            let st = ov.start_time_ms;
+            let en = st.saturating_add(ov.duration_ms);
+            if let Some((ns, ne)) = Self::ripple_remove_range_ms(st, en, cut_start, cut_end) {
+                ov.start_time_ms = ns;
+                ov.duration_ms = ne.saturating_sub(ns).max(150);
+                next_titles.push(ov);
+            }
+        }
+        self.text_overlays = next_titles;
+
+        // 3. Unlocked Audio Clips
+        let locked_a_flags: Vec<bool> = self.audio_channels.iter().map(|ch| ch.locked).collect();
+        let mut next_audio = Vec::with_capacity(self.audio_clips.len());
+        for mut ac in self.audio_clips.drain(..) {
+            if locked_a_flags.get(ac.track_index).copied().unwrap_or(false) {
+                next_audio.push(ac);
+                continue;
+            }
+            let st = ac.start_time_ms;
+            let en = st.saturating_add(ac.duration_ms);
+            if let Some((ns, ne)) = Self::ripple_remove_range_ms(st, en, cut_start, cut_end) {
+                ac.start_time_ms = ns;
+                ac.duration_ms = ne.saturating_sub(ns).max(150);
+                next_audio.push(ac);
+            }
+        }
+        self.audio_clips = next_audio;
+
+        // 4. Unlocked Subtitle Cues
+        let locked_s = self.locked_subtitle_tracks.clone();
+        let mut next_subs = Vec::with_capacity(self.subtitle_cues.len());
+        for mut cue in self.subtitle_cues.drain(..) {
+            if locked_s.contains(&cue.track_index) {
+                next_subs.push(cue);
+                continue;
+            }
+            if let Some((ns, ne)) =
+                Self::ripple_remove_range_ms(cue.start_ms, cue.end_ms, cut_start, cut_end)
+            {
+                cue.start_ms = ns;
+                cue.end_ms = ne.max(ns + 150);
+                next_subs.push(cue);
+            }
+        }
+        self.subtitle_cues = next_subs;
+
+        // 5. Chapter Markers
+        let mut next_markers = Vec::with_capacity(self.chapter_markers.len());
+        for mut m in self.chapter_markers.drain(..) {
+            if m.time_ms >= cut_start && m.time_ms < cut_end {
+                continue;
+            }
+            if m.time_ms >= cut_end {
+                m.time_ms = m.time_ms.saturating_sub(removed_dur);
+            }
+            next_markers.push(m);
+        }
+        self.chapter_markers = next_markers;
+    }
+
+    /// Shifts all unlocked downstream V2+ overlays, titles, audio clips, subtitles, and markers
+    /// starting at or after `pivot_ms` by `delta_ms` so V1 trims and insertions stay synced.
+    pub fn apply_v1_ripple_delta(&mut self, pivot_ms: u64, delta_ms: i64) {
+        if delta_ms == 0 {
+            return;
+        }
+        let threshold = pivot_ms.saturating_sub(10);
+
+        let locked_v = self.locked_video_tracks.clone();
+        for c in &mut self.video_clips {
+            if c.track_index > 0
+                && !locked_v.contains(&c.track_index)
+                && c.start_time_ms >= threshold
+            {
+                c.start_time_ms = Self::shift_ms_signed(c.start_time_ms, delta_ms);
+            }
+        }
+
+        let locked_t = self.locked_title_tracks.clone();
+        for ov in &mut self.text_overlays {
+            if !locked_t.contains(&ov.track_index) && ov.start_time_ms >= threshold {
+                ov.start_time_ms = Self::shift_ms_signed(ov.start_time_ms, delta_ms);
+            }
+        }
+
+        let locked_a_flags: Vec<bool> = self.audio_channels.iter().map(|ch| ch.locked).collect();
+        for ac in &mut self.audio_clips {
+            if !locked_a_flags.get(ac.track_index).copied().unwrap_or(false)
+                && ac.start_time_ms >= threshold
+            {
+                ac.start_time_ms = Self::shift_ms_signed(ac.start_time_ms, delta_ms);
+            }
+        }
+
+        let locked_s = self.locked_subtitle_tracks.clone();
+        for cue in &mut self.subtitle_cues {
+            if !locked_s.contains(&cue.track_index) && cue.start_ms >= threshold {
+                let dur = cue.end_ms.saturating_sub(cue.start_ms);
+                cue.start_ms = Self::shift_ms_signed(cue.start_ms, delta_ms);
+                cue.end_ms = cue.start_ms.saturating_add(dur);
+            }
+        }
+
+        for m in &mut self.chapter_markers {
+            if m.time_ms >= threshold {
+                m.time_ms = Self::shift_ms_signed(m.time_ms, delta_ms);
+            }
+        }
+    }
+
+    /// One-tap Razor All Unlocked Tracks: splits every unlocked video clip (V1..Vn), title overlay,
+    /// audio clip, and subtitle cue crossing `cut_ms`. Returns `(total_cuts, right_v1_clip_id)`.
+    pub fn split_all_unlocked_at(&mut self, cut_ms: u64) -> (usize, Option<String>) {
+        let min_piece = 150u64;
+        let mut cuts = 0usize;
+        let mut right_v1_id: Option<String> = None;
+
+        // 1. Unlocked Video Clips (V1..Vn)
+        let placed = self.placed_video_clips();
+        let locked_v = self.locked_video_tracks.clone();
+        let video_hits: Vec<PlacedClip> = placed
+            .into_iter()
+            .filter(|p| {
+                !locked_v.contains(&p.clip.track_index)
+                    && cut_ms > p.start_ms + min_piece
+                    && cut_ms + min_piece < p.end_ms
+            })
+            .collect();
+
+        for hit in video_hits {
+            if let Some(pos) = self.video_clips.iter().position(|c| c.id == hit.clip.id) {
+                let local_ms = cut_ms.saturating_sub(hit.start_ms);
+                let speed = hit.clip.speed.clamp(0.25, 4.0) as f64;
+                let src_off = ((local_ms as f64) * speed).round() as u64;
+                let split_src = hit
+                    .clip
+                    .trim_start_ms
+                    .saturating_add(src_off)
+                    .clamp(
+                        hit.clip.trim_start_ms + 100,
+                        hit.clip.trim_end_ms.saturating_sub(100),
+                    );
+                let mut right = self.video_clips[pos].clone();
+                right.id = new_id();
+                right.trim_start_ms = split_src;
+                if right.track_index > 0 {
+                    right.start_time_ms = cut_ms;
+                }
+                right.keyframes = self.video_clips[pos]
+                    .keyframes
+                    .iter()
+                    .filter(|k| k.time_offset_ms > local_ms)
+                    .map(|k| {
+                        let mut nk = k.clone();
+                        nk.id = new_id();
+                        nk.time_offset_ms = nk.time_offset_ms.saturating_sub(local_ms);
+                        nk
+                    })
+                    .collect();
+                self.video_clips[pos]
+                    .keyframes
+                    .retain(|k| k.time_offset_ms <= local_ms);
+                self.video_clips[pos].trim_end_ms = split_src;
+                if right.track_index == 0 {
+                    right_v1_id = Some(right.id.clone());
+                }
+                self.video_clips.insert(pos + 1, right);
+                cuts += 1;
+            }
+        }
+
+        // 2. Unlocked Title Overlays
+        let locked_t = self.locked_title_tracks.clone();
+        let mut next_titles = Vec::with_capacity(self.text_overlays.len() + 2);
+        for ov in self.text_overlays.drain(..) {
+            let en = ov.start_time_ms.saturating_add(ov.duration_ms);
+            if !locked_t.contains(&ov.track_index)
+                && cut_ms > ov.start_time_ms + min_piece
+                && cut_ms + min_piece < en
+            {
+                let mut left = ov.clone();
+                left.duration_ms = cut_ms.saturating_sub(ov.start_time_ms);
+                let mut right = ov;
+                right.id = new_id();
+                right.start_time_ms = cut_ms;
+                right.duration_ms = en.saturating_sub(cut_ms);
+                next_titles.push(left);
+                next_titles.push(right);
+                cuts += 1;
+            } else {
+                next_titles.push(ov);
+            }
+        }
+        self.text_overlays = next_titles;
+
+        // 3. Unlocked Audio Clips
+        let locked_a_flags: Vec<bool> = self.audio_channels.iter().map(|ch| ch.locked).collect();
+        let mut next_audio = Vec::with_capacity(self.audio_clips.len() + 2);
+        for ac in self.audio_clips.drain(..) {
+            let en = ac.start_time_ms.saturating_add(ac.duration_ms);
+            let is_locked = locked_a_flags.get(ac.track_index).copied().unwrap_or(false);
+            if !is_locked && cut_ms > ac.start_time_ms + min_piece && cut_ms + min_piece < en {
+                let mut left = ac.clone();
+                left.duration_ms = cut_ms.saturating_sub(ac.start_time_ms);
+                let mut right = ac;
+                right.id = new_id();
+                right.start_time_ms = cut_ms;
+                right.duration_ms = en.saturating_sub(cut_ms);
+                next_audio.push(left);
+                next_audio.push(right);
+                cuts += 1;
+            } else {
+                next_audio.push(ac);
+            }
+        }
+        self.audio_clips = next_audio;
+
+        // 4. Unlocked Subtitle Cues
+        let locked_s = self.locked_subtitle_tracks.clone();
+        let mut next_subs = Vec::with_capacity(self.subtitle_cues.len() + 2);
+        for cue in self.subtitle_cues.drain(..) {
+            if !locked_s.contains(&cue.track_index)
+                && cut_ms > cue.start_ms + min_piece
+                && cut_ms + min_piece < cue.end_ms
+            {
+                let mut left = cue.clone();
+                left.end_ms = cut_ms;
+                let mut right = cue;
+                right.id = new_id();
+                right.start_ms = cut_ms;
+                next_subs.push(left);
+                next_subs.push(right);
+                cuts += 1;
+            } else {
+                next_subs.push(cue);
+            }
+        }
+        self.subtitle_cues = next_subs;
+
+        (cuts, right_v1_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3425,6 +3767,8 @@ pub struct ProjectDocument {
     pub active_sequence_index: usize,
     #[serde(rename = "magneticSnapEnabled", default = "default_true")]
     pub magnetic_snap_enabled: bool,
+    #[serde(rename = "rippleSyncEnabled", default = "default_true")]
+    pub ripple_sync_enabled: bool,
     #[serde(rename = "muteAllImportedVideos", default)]
     pub mute_all_imported_videos: bool,
     #[serde(default)]
@@ -3461,6 +3805,7 @@ impl Default for ProjectDocument {
             sequences: vec![TimelineSequence::new("Timeline 1")],
             active_sequence_index: 0,
             magnetic_snap_enabled: true,
+            ripple_sync_enabled: true,
             mute_all_imported_videos: false,
             watermark: BrandWatermarkConfig::default(),
             logo_overlay: StandaloneLogoConfig::default(),
@@ -4036,5 +4381,66 @@ mod tests {
             let filters = graph.compile_vf();
             assert_eq!(filters.len(), tpl.len());
         }
+    }
+
+    #[test]
+    fn multitrack_ripple_sync_keeps_unlocked_tracks_aligned_and_respects_locks() {
+        let mut seq = TimelineSequence::new("Sync Test");
+        let mut t1 = TextOverlay::default();
+        t1.track_index = 0;
+        t1.start_time_ms = 6_000;
+        t1.duration_ms = 2_000;
+        let mut t_locked = TextOverlay::default();
+        t_locked.track_index = 1;
+        t_locked.start_time_ms = 6_000;
+        t_locked.duration_ms = 2_000;
+        seq.text_overlays = vec![t1, t_locked];
+        seq.locked_title_tracks = vec![1];
+
+        let mut cue = SubtitleCue::default();
+        cue.start_ms = 5_500;
+        cue.end_ms = 7_500;
+        seq.subtitle_cues = vec![cue];
+
+        seq.audio_clips = vec![AudioClip {
+            id: "a1".to_string(),
+            file_path: "vo.wav".to_string(),
+            display_name: "VO".to_string(),
+            track_index: 0,
+            start_time_ms: 6_000,
+            duration_ms: 3_000,
+            volume: 1.0,
+            is_muted: false,
+            fade_in_ms: 0,
+            fade_out_ms: 0,
+            pan: 0.0,
+            pitch_semitones: 0.0,
+            fade_curve: EasingCurve::Linear,
+            auto_ducking: false,
+            eq_bass_db: 0.0,
+            eq_mid_db: 0.0,
+            eq_treble_db: 0.0,
+        }];
+        seq.chapter_markers = vec![ChapterMarker {
+            id: "m1".to_string(),
+            time_ms: 6_500,
+            label: "Act 2".to_string(),
+        }];
+
+        // Delete 2,000ms V1 segment [2_000..4_000) -> unlocked items shift left by 2,000ms
+        seq.apply_v1_ripple_remove(2_000, 4_000);
+        assert_eq!(seq.text_overlays[0].start_time_ms, 4_000);
+        assert_eq!(seq.text_overlays[1].start_time_ms, 6_000); // Locked track stays put!
+        assert_eq!(seq.subtitle_cues[0].start_ms, 3_500);
+        assert_eq!(seq.subtitle_cues[0].end_ms, 5_500);
+        assert_eq!(seq.audio_clips[0].start_time_ms, 4_000);
+        assert_eq!(seq.chapter_markers[0].time_ms, 4_500);
+
+        // Split all unlocked tracks at 4_500ms -> splits unlocked title, subtitle, and audio; skips locked title!
+        let (cuts, _) = seq.split_all_unlocked_at(4_500);
+        assert_eq!(cuts, 3);
+        assert_eq!(seq.text_overlays.len(), 3); // 2 from split unlocked title + 1 untouched locked title
+        assert_eq!(seq.subtitle_cues.len(), 2);
+        assert_eq!(seq.audio_clips.len(), 2);
     }
 }

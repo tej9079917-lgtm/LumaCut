@@ -2176,9 +2176,126 @@ impl LumaCutState {
         self.split_at_time(self.playhead_ms);
     }
 
+    /// One-tap Razor All Unlocked Tracks at the current playhead with full Undo support.
+    pub fn split_all_tracks_at_playhead(&mut self) {
+        let cut_ms = self.playhead_ms;
+        let prev_v1_id = self.active_mpv_clip_id.clone();
+        self.push_undo_snapshot();
+        let (cuts, right_v1_id) = self.project.active_seq_mut().split_all_unlocked_at(cut_ms);
+        if cuts == 0 {
+            self.undo_stack.pop();
+            self.status_banner = "Move playhead inside unlocked clips to cut all tracks".to_string();
+            return;
+        }
+        if let Some(ref rid) = right_v1_id {
+            if prev_v1_id.is_some() {
+                if let Some(placed) = self
+                    .project
+                    .active_seq()
+                    .placed_video_clips()
+                    .into_iter()
+                    .find(|p| &p.clip.id == rid)
+                {
+                    self.active_mpv_clip_id = Some(rid.clone());
+                    self.active_mpv_clip_start_ms = placed.start_ms;
+                    self.active_mpv_trim_start_ms = placed.clip.trim_start_ms;
+                    self.active_mpv_clip_speed = placed.clip.speed.clamp(0.25, 4.0);
+                }
+            }
+            self.selection = Selection::Video(rid.clone());
+        }
+        self.status_banner = format!(
+            "Cut {cuts} unlocked track{} at playhead",
+            if cuts == 1 { "" } else { "s" }
+        );
+    }
+
+    /// One-tap Ripple Trim In (`trim_start = true`) or Trim Out (`trim_start = false`) of the
+    /// active V1 clip to the playhead, keeping all unlocked overlays, titles, audio, and captions synced.
+    pub fn ripple_trim_v1_to_playhead(&mut self, trim_start: bool) {
+        let playhead = self.playhead_ms;
+        let placed = self.project.active_seq().placed_video_clips();
+        let locked = self.project.active_seq().locked_video_tracks.clone();
+        if locked.contains(&0) {
+            self.status_banner = "Unlock V1 Video track to trim".to_string();
+            return;
+        }
+        let target = match &self.selection {
+            Selection::Video(id) => placed
+                .iter()
+                .find(|p| p.clip.track_index == 0 && &p.clip.id == id)
+                .cloned(),
+            _ => None,
+        }
+        .or_else(|| {
+            placed
+                .into_iter()
+                .find(|p| p.clip.track_index == 0 && playhead >= p.start_ms && playhead <= p.end_ms)
+        });
+
+        let Some(hit) = target else {
+            self.status_banner = "Place playhead inside a V1 clip to ripple-trim".to_string();
+            return;
+        };
+        if playhead <= hit.start_ms + 150 || playhead >= hit.end_ms.saturating_sub(150) {
+            self.status_banner = "Move playhead inside the clip to trim".to_string();
+            return;
+        }
+
+        self.push_undo_snapshot();
+        let sync_on = self.project.ripple_sync_enabled;
+        let speed = hit.clip.speed.clamp(0.25, 4.0) as f64;
+        let seq = self.project.active_seq_mut();
+        let trimmed = if let Some(c) = seq.video_clips.iter_mut().find(|c| c.id == hit.clip.id) {
+            if trim_start {
+                let cut_dur = playhead.saturating_sub(hit.start_ms);
+                let src_delta = ((cut_dur as f64) * speed).round() as u64;
+                c.trim_start_ms = c
+                    .trim_start_ms
+                    .saturating_add(src_delta)
+                    .min(c.trim_end_ms.saturating_sub(150));
+            } else {
+                let cut_dur = hit.end_ms.saturating_sub(playhead);
+                let src_delta = ((cut_dur as f64) * speed).round() as u64;
+                c.trim_end_ms = c
+                    .trim_end_ms
+                    .saturating_sub(src_delta)
+                    .max(c.trim_start_ms.saturating_add(150));
+            }
+            true
+        } else {
+            false
+        };
+        if trimmed {
+            if trim_start {
+                if sync_on {
+                    seq.apply_v1_ripple_remove(hit.start_ms, playhead);
+                }
+                self.playhead_ms = hit.start_ms;
+                self.status_banner = if sync_on {
+                    "Ripple-trimmed In to playhead (synced)".to_string()
+                } else {
+                    "Trimmed In-point to playhead".to_string()
+                };
+            } else {
+                if sync_on {
+                    seq.apply_v1_ripple_remove(playhead, hit.end_ms);
+                }
+                self.status_banner = if sync_on {
+                    "Ripple-trimmed Out to playhead (synced)".to_string()
+                } else {
+                    "Trimmed Out-point to playhead".to_string()
+                };
+            }
+        }
+        self.clamp_playhead();
+    }
+
     pub fn duplicate_selected(&mut self) {
         match self.selection.clone() {
             Selection::Video(id) => {
+                let placed = self.project.active_seq().placed_video_clips();
+                let placed_hit = placed.into_iter().find(|p| p.clip.id == id);
                 if let Some(idx) = self
                     .project
                     .active_seq()
@@ -2187,15 +2304,28 @@ impl LumaCutState {
                     .position(|c| c.id == id)
                 {
                     self.push_undo_snapshot();
+                    let sync_on = self.project.ripple_sync_enabled;
                     let mut dup = self.project.active_seq().video_clips[idx].clone();
+                    let dup_dur = dup.duration_ms();
+                    let is_v1 = dup.track_index == 0;
                     dup.id = new_id();
-                    if dup.track_index > 0 {
-                        dup.start_time_ms += dup.duration_ms();
+                    if !is_v1 {
+                        dup.start_time_ms += dup_dur;
                     }
                     let new_sel = dup.id.clone();
-                    self.project.active_seq_mut().video_clips.insert(idx + 1, dup);
+                    let seq = self.project.active_seq_mut();
+                    seq.video_clips.insert(idx + 1, dup);
+                    if is_v1 && sync_on {
+                        if let Some(ph) = placed_hit {
+                            seq.apply_v1_ripple_delta(ph.end_ms, dup_dur as i64);
+                        }
+                    }
                     self.selection = Selection::Video(new_sel);
-                    self.status_banner = "Duplicated video clip".to_string();
+                    self.status_banner = if is_v1 && sync_on {
+                        "Duplicated clip & synced downstream tracks".to_string()
+                    } else {
+                        "Duplicated video clip".to_string()
+                    };
                 }
             }
             Selection::Text(id) => {
@@ -2241,19 +2371,88 @@ impl LumaCutState {
     pub fn delete_selected(&mut self) {
         match self.selection.clone() {
             Selection::Video(id) => {
+                let placed_hit = self
+                    .project
+                    .active_seq()
+                    .placed_video_clips()
+                    .into_iter()
+                    .find(|p| p.clip.id == id);
+                if let Some(ref hit) = placed_hit {
+                    if self
+                        .project
+                        .active_seq()
+                        .locked_video_tracks
+                        .contains(&hit.clip.track_index)
+                    {
+                        self.status_banner = format!(
+                            "Unlock V{} track to delete clip",
+                            hit.clip.track_index + 1
+                        );
+                        return;
+                    }
+                }
                 self.push_undo_snapshot();
-                self.project.active_seq_mut().video_clips.retain(|c| c.id != id);
+                let sync_on = self.project.ripple_sync_enabled;
+                let seq = self.project.active_seq_mut();
+                seq.video_clips.retain(|c| c.id != id);
+                let mut synced = false;
+                if sync_on {
+                    if let Some(hit) = placed_hit {
+                        if hit.clip.track_index == 0 {
+                            seq.apply_v1_ripple_remove(hit.start_ms, hit.end_ms);
+                            synced = true;
+                        }
+                    }
+                }
                 self.selection = Selection::None;
                 self.clamp_playhead();
-                self.status_banner = "Deleted video clip".to_string();
+                self.status_banner = if synced {
+                    "Ripple-deleted clip & kept tracks in sync".to_string()
+                } else {
+                    "Deleted video clip".to_string()
+                };
             }
             Selection::Text(id) => {
+                let locked_t = self.project.active_seq().locked_title_tracks.clone();
+                if let Some(t) = self
+                    .project
+                    .active_seq()
+                    .text_overlays
+                    .iter()
+                    .find(|t| t.id == id)
+                {
+                    if locked_t.contains(&t.track_index) {
+                        self.status_banner =
+                            format!("Unlock T{} track to delete title", t.track_index + 1);
+                        return;
+                    }
+                }
                 self.push_undo_snapshot();
                 self.project.active_seq_mut().text_overlays.retain(|t| t.id != id);
                 self.selection = Selection::None;
                 self.status_banner = "Deleted title overlay".to_string();
             }
             Selection::Audio(id) => {
+                if let Some(ac) = self
+                    .project
+                    .active_seq()
+                    .audio_clips
+                    .iter()
+                    .find(|a| a.id == id)
+                {
+                    let is_locked = self
+                        .project
+                        .active_seq()
+                        .audio_channels
+                        .get(ac.track_index)
+                        .map(|ch| ch.locked)
+                        .unwrap_or(false);
+                    if is_locked {
+                        self.status_banner =
+                            format!("Unlock A{} track to delete audio", ac.track_index + 1);
+                        return;
+                    }
+                }
                 self.push_undo_snapshot();
                 self.project.active_seq_mut().audio_clips.retain(|a| a.id != id);
                 self.selection = Selection::None;
