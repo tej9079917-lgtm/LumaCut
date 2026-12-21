@@ -3627,7 +3627,7 @@ impl TimelineSequence {
         // 1. Unlocked Video Clips (V1..Vn)
         let placed = self.placed_video_clips();
         let locked_v = self.locked_video_tracks.clone();
-        let video_hits: Vec<PlacedClip> = placed
+        let video_hits: Vec<PlacedVideoClip> = placed
             .into_iter()
             .filter(|p| {
                 !locked_v.contains(&p.clip.track_index)
