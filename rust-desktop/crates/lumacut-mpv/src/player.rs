@@ -1,8 +1,8 @@
 use crate::ffi::{
     MpvHandle, MpvOpenglFbo, MpvOpenglInitParams, MpvRenderContext, MpvRenderParam, MpvVtable,
-    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_RENDER_PARAM_API_TYPE, MPV_RENDER_PARAM_FLIP_Y,
-    MPV_RENDER_PARAM_INVALID, MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-    MPV_RENDER_UPDATE_FRAME,
+    MPV_FORMAT_DOUBLE, MPV_FORMAT_FLAG, MPV_RENDER_PARAM_API_TYPE,
+    MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME, MPV_RENDER_PARAM_FLIP_Y, MPV_RENDER_PARAM_INVALID,
+    MPV_RENDER_PARAM_OPENGL_FBO, MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, MPV_RENDER_UPDATE_FRAME,
 };
 use crate::gl_bridge::{mpv_gl_get_proc_address, GlProcLoader, OffscreenFbo};
 use eframe::egui;
@@ -16,10 +16,12 @@ use std::time::Instant;
 /// Windows GPU hardware video decoding priority profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HwAccelProfile {
-    /// Direct3D 11 (`d3d11va`) first, cascading through Vulkan, D3D11/Vulkan/DXVA2 copy-back, and CPU.
+    /// Automatic GPU copy-back (`d3d11va-copy` -> `dxva2-copy` -> `vulkan-copy`) tuned for smooth OpenGL interop.
     Direct3D11Priority,
-    /// Vulkan Video (`vulkan`) first, cascading through Direct3D 11, GPU copy-back, and CPU.
+    /// Vulkan copy-back first, cascading through Direct3D 11 copy-back and zero-copy fallbacks.
     VulkanPriority,
+    /// Strict zero-copy Direct3D 11 -> Vulkan interop (opt-in for drivers with native GL interop).
+    ZeroCopyD3d11,
     /// Multi-threaded CPU software decoding (diagnostic fallback for broken GPU drivers).
     SoftwareCpu,
 }
@@ -31,31 +33,36 @@ impl Default for HwAccelProfile {
 }
 
 impl HwAccelProfile {
-    pub const ALL: [HwAccelProfile; 3] = [
+    pub const ALL: [HwAccelProfile; 4] = [
         HwAccelProfile::Direct3D11Priority,
         HwAccelProfile::VulkanPriority,
+        HwAccelProfile::ZeroCopyD3d11,
         HwAccelProfile::SoftwareCpu,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            HwAccelProfile::Direct3D11Priority => "Direct3D 11 -> Vulkan (Recommended)",
-            HwAccelProfile::VulkanPriority => "Vulkan -> Direct3D 11",
+            HwAccelProfile::Direct3D11Priority => "GPU Copy-Back (Recommended)",
+            HwAccelProfile::VulkanPriority => "Vulkan Copy-Back -> D3D11",
+            HwAccelProfile::ZeroCopyD3d11 => "Zero-Copy D3D11 -> Vulkan (Experimental)",
             HwAccelProfile::SoftwareCpu => "Software CPU Only",
         }
     }
 
-    /// Returns the exact libmpv `hwdec` cascade list tuned for Windows OpenGL interop
-    /// (`d3d11va` zero-copy + `vulkan` + GPU copy-back fallbacks so high-bitrate clips stay off CPU).
+    /// Returns the exact libmpv `hwdec` cascade list tuned for Windows OpenGL (`egui_glow`) hosts.
+    /// Defaults to GPU copy-back + PBO uploads to avoid stalling WGL drivers without ANGLE.
     pub fn mpv_hwdec_string(self) -> &'static str {
         #[cfg(windows)]
         {
             match self {
                 HwAccelProfile::Direct3D11Priority => {
-                    "d3d11va,vulkan,d3d11va-copy,vulkan-copy,dxva2-copy,auto-safe"
+                    "d3d11va-copy,dxva2-copy,vulkan-copy,auto-copy-safe,auto-safe"
                 }
                 HwAccelProfile::VulkanPriority => {
-                    "vulkan,d3d11va,vulkan-copy,d3d11va-copy,dxva2-copy,auto-safe"
+                    "vulkan-copy,d3d11va-copy,dxva2-copy,vulkan,d3d11va,auto-safe"
+                }
+                HwAccelProfile::ZeroCopyD3d11 => {
+                    "d3d11va,vulkan,d3d11va-copy,vulkan-copy,dxva2-copy,auto-safe"
                 }
                 HwAccelProfile::SoftwareCpu => "no",
             }
@@ -63,21 +70,45 @@ impl HwAccelProfile {
         #[cfg(not(windows))]
         {
             match self {
-                HwAccelProfile::Direct3D11Priority => "auto-safe",
-                HwAccelProfile::VulkanPriority => "vulkan,auto-safe",
+                HwAccelProfile::Direct3D11Priority => "auto-copy-safe,auto-safe",
+                HwAccelProfile::VulkanPriority => "vulkan-copy,vulkan,auto-safe",
+                HwAccelProfile::ZeroCopyD3d11 => "auto-safe",
                 HwAccelProfile::SoftwareCpu => "no",
             }
         }
     }
 }
 
-/// Real-time hardware decoder diagnostics sampled non-blockingly from `libmpv`.
-#[derive(Debug, Clone, Default)]
+/// Real-time hardware decoder & frame-timing diagnostics sampled non-blockingly from `libmpv`.
+#[derive(Debug, Clone)]
 pub struct MpvTelemetry {
     pub active_hwdec: String,
     pub estimated_fps: f64,
     pub video_bitrate_mbps: f64,
     pub dropped_frames: i64,
+    pub recent_drops: i64,
+    pub ui_frame_ms: f64,
+    pub render_ms: f64,
+    pub preview_scale: f32,
+    pub fx_light_mode: bool,
+    pub using_proxy: bool,
+}
+
+impl Default for MpvTelemetry {
+    fn default() -> Self {
+        Self {
+            active_hwdec: String::new(),
+            estimated_fps: 0.0,
+            video_bitrate_mbps: 0.0,
+            dropped_frames: 0,
+            recent_drops: 0,
+            ui_frame_ms: 0.0,
+            render_ms: 0.0,
+            preview_scale: 1.0,
+            fx_light_mode: false,
+            using_proxy: false,
+        }
+    }
 }
 
 impl MpvTelemetry {
@@ -96,6 +127,58 @@ impl MpvTelemetry {
         } else {
             format!("GPU {dec}")
         }
+    }
+
+    /// Compact live frame-timing pill for the studio header & monitor bar.
+    pub fn timing_badge(&self) -> String {
+        let dec = match self.active_hwdec.as_str() {
+            "" => return "GPU Ready".to_string(),
+            "no" => "CPU".to_string(),
+            other => other.to_ascii_uppercase(),
+        };
+        let mut parts = Vec::<String>::with_capacity(5);
+        parts.push(dec);
+        if self.estimated_fps > 0.5 {
+            parts.push(format!("{:.0} fps", self.estimated_fps));
+        }
+        if self.render_ms > 0.05 {
+            parts.push(format!("{:.1}ms", self.render_ms));
+        }
+        if self.dropped_frames > 0 {
+            parts.push(format!("{} drop", self.dropped_frames));
+        }
+        let scale_pct = (self.preview_scale.clamp(0.5, 1.0) * 100.0).round() as u32;
+        if scale_pct < 100 {
+            parts.push(format!("{scale_pct}%"));
+        }
+        if self.using_proxy {
+            parts.push("PXY".to_string());
+        }
+        if self.fx_light_mode {
+            parts.push("LiteFX".to_string());
+        }
+        parts.join(" • ")
+    }
+
+    pub fn tooltip_summary(
+        &self,
+        source_dll: &str,
+        profile_label: &str,
+        ffmpeg_label: &str,
+    ) -> String {
+        let scale_pct = (self.preview_scale.clamp(0.5, 1.0) * 100.0).round() as u32;
+        format!(
+            "DLL: {source_dll}\nProfile: {profile_label}\nDecoder: {}\nFPS: {:.1}  |  Bitrate: {:.1} Mbps\nRender pass: {:.2} ms  |  UI frame: {:.1} ms\nDropped frames: {} (recent: {})\nPreview scale: {scale_pct}%  |  Proxy: {}  |  FX: {}\nFFmpeg: {ffmpeg_label}",
+            if self.active_hwdec.is_empty() { "standby" } else { &self.active_hwdec },
+            self.estimated_fps,
+            self.video_bitrate_mbps,
+            self.render_ms,
+            self.ui_frame_ms,
+            self.dropped_frames.max(0),
+            self.recent_drops.max(0),
+            if self.using_proxy { "720p Active" } else { "Master" },
+            if self.fx_light_mode { "Light (Playing)" } else { "Full (WYSIWYG)" },
+        )
     }
 }
 
@@ -159,6 +242,8 @@ pub struct MpvGpuPlayer {
     pub telemetry: MpvTelemetry,
     last_visuals: MpvVisualParams,
     last_telemetry_poll: Instant,
+    last_dropped_frames: i64,
+    preview_scale: f32,
     pending_start_seek: Option<f64>,
     load_wall: Instant,
     destroyed: bool,
@@ -184,26 +269,29 @@ impl MpvGpuPlayer {
             }
         };
 
-        // Core embedded render mode + Windows Direct3D 11 / Vulkan hardware decode cascade
+        // Core embedded render mode + Windows GPU copy-back cascade tuned for OpenGL interop
         set_opt("vo", "libmpv");
         set_opt("hwdec", hw_profile.mpv_hwdec_string());
         set_opt("hwdec-codecs", "all");
-        set_opt("vd-lavc-dr", "yes");
+        let use_dr = matches!(hw_profile, HwAccelProfile::ZeroCopyD3d11);
+        set_opt("vd-lavc-dr", if use_dr { "yes" } else { "no" });
+        set_opt("opengl-pbo", "yes");
 
-        // High-bitrate 4K/60fps streaming cache, smooth frame pacing & multi-threaded fallback
+        // Smooth frame pacing, non-stalling drop recovery & multi-threaded fallback
         set_opt("keep-open", "yes");
         set_opt("idle", "yes");
         set_opt("hr-seek", "yes");
         set_opt("hr-seek-framedrop", "yes");
-        set_opt("framedrop", "vo");
+        set_opt("framedrop", "decoder+vo");
+        set_opt("video-latency-hacks", "yes");
         set_opt("vd-lavc-threads", "0");
         set_opt("video-sync", "audio");
-        set_opt("audio-buffer", "0.2");
+        set_opt("audio-buffer", "0.15");
         set_opt("opengl-waitvsync", "no");
         set_opt("cache", "yes");
-        set_opt("demuxer-max-bytes", "256MiB");
-        set_opt("demuxer-max-back-bytes", "64MiB");
-        set_opt("demuxer-readahead-secs", "4");
+        set_opt("demuxer-max-bytes", "192MiB");
+        set_opt("demuxer-max-back-bytes", "48MiB");
+        set_opt("demuxer-readahead-secs", "3");
 
         // Clean headless embedding (no mpv OSD or key hijack)
         set_opt("osd-level", "0");
@@ -276,6 +364,8 @@ impl MpvGpuPlayer {
             telemetry: MpvTelemetry::default(),
             last_visuals: MpvVisualParams::default(),
             last_telemetry_poll: Instant::now(),
+            last_dropped_frames: 0,
+            preview_scale: 1.0,
             pending_start_seek: None,
             load_wall: Instant::now(),
             destroyed: false,
@@ -289,7 +379,37 @@ impl MpvGpuPlayer {
         }
         self.hw_profile = profile;
         self.set_string_prop("hwdec", profile.mpv_hwdec_string());
+        let use_dr = matches!(profile, HwAccelProfile::ZeroCopyD3d11);
+        self.set_string_prop("vd-lavc-dr", if use_dr { "yes" } else { "no" });
+        self.last_dropped_frames = 0;
         self.needs_redraw.store(true, Ordering::Release);
+    }
+
+    /// Updates adaptive offscreen preview FBO scale factor (`0.5..=1.0`).
+    pub fn set_preview_scale(&mut self, scale: f32) {
+        let clamped = scale.clamp(0.5, 1.0);
+        if (self.preview_scale - clamped).abs() > 0.01 {
+            self.preview_scale = clamped;
+            self.telemetry.preview_scale = clamped;
+            self.needs_redraw.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn record_ui_frame_ms(&mut self, frame_ms: f64) {
+        if !frame_ms.is_finite() || frame_ms <= 0.0 {
+            return;
+        }
+        let clamped = frame_ms.min(250.0);
+        if self.telemetry.ui_frame_ms <= 0.01 {
+            self.telemetry.ui_frame_ms = clamped;
+        } else {
+            self.telemetry.ui_frame_ms = self.telemetry.ui_frame_ms * 0.8 + clamped * 0.2;
+        }
+    }
+
+    pub fn set_playback_mode_flags(&mut self, fx_light_mode: bool, using_proxy: bool) {
+        self.telemetry.fx_light_mode = fx_light_mode;
+        self.telemetry.using_proxy = using_proxy;
     }
 
     pub fn load_file(&mut self, path: &str, start_secs: f64, paused: bool) {
@@ -318,17 +438,21 @@ impl MpvGpuPlayer {
             c_replace.as_ptr(),
             std::ptr::null(),
         ];
+        // Async load prevents UI stalls when switching clips or crossing cuts.
         unsafe {
-            (self.vtable.command)(self.handle, args.as_ptr());
+            (self.vtable.command_async)(self.handle, 0, args.as_ptr());
         }
         self.loaded_path = Some(path.to_string());
         self.load_wall = Instant::now();
+        self.last_dropped_frames = 0;
+        self.telemetry.dropped_frames = 0;
+        self.telemetry.recent_drops = 0;
         self.needs_redraw.store(true, Ordering::Release);
     }
 
     /// Verifies after async `loadfile` finishes opening that libmpv actually landed at
     /// the requested cut/trim start offset (guarding against demuxers that ignore `start`).
-    pub fn settle_pending_seek(&mut self) {
+    pub fn settle_pending_seek(&mut self, current_time_pos: Option<f64>) {
         let Some(target) = self.pending_start_seek else {
             return;
         };
@@ -336,7 +460,7 @@ impl MpvGpuPlayer {
             self.pending_start_seek = None;
             return;
         }
-        if let Some(cur) = self.time_pos_seconds() {
+        if let Some(cur) = current_time_pos {
             if (cur - target).abs() > 0.30 {
                 self.seek_seconds(target, true);
             }
@@ -356,7 +480,14 @@ impl MpvGpuPlayer {
         }
         self.loaded_path = None;
         self.pending_start_seek = None;
-        self.telemetry = MpvTelemetry::default();
+        self.last_dropped_frames = 0;
+        let prev_ui_ms = self.telemetry.ui_frame_ms;
+        let prev_scale = self.preview_scale;
+        self.telemetry = MpvTelemetry {
+            ui_frame_ms: prev_ui_ms,
+            preview_scale: prev_scale,
+            ..Default::default()
+        };
     }
 
     pub fn set_paused(&mut self, paused: bool) {
@@ -402,12 +533,13 @@ impl MpvGpuPlayer {
     }
 
     /// Samples active hardware decoder, live FPS, bitrate, and dropped frames at ~4 Hz.
-    pub fn refresh_telemetry(&mut self) {
+    /// Returns `Some(recent_drops)` when a fresh sample window completed.
+    pub fn refresh_telemetry(&mut self) -> Option<i64> {
         if self.destroyed || self.loaded_path.is_none() {
-            return;
+            return None;
         }
         if self.last_telemetry_poll.elapsed().as_millis() < 250 {
-            return;
+            return None;
         }
         self.last_telemetry_poll = Instant::now();
         self.telemetry.active_hwdec = self
@@ -423,10 +555,17 @@ impl MpvGpuPlayer {
             .get_double(self.handle, "video-bitrate")
             .unwrap_or(0.0);
         self.telemetry.video_bitrate_mbps = (bps / 1_000_000.0).max(0.0);
-        self.telemetry.dropped_frames = self
+        let drops = self
             .vtable
             .get_i64(self.handle, "frame-drop-count")
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(0);
+        let recent = (drops - self.last_dropped_frames).max(0);
+        self.last_dropped_frames = drops;
+        self.telemetry.dropped_frames = drops;
+        self.telemetry.recent_drops = recent;
+        self.telemetry.preview_scale = self.preview_scale;
+        Some(recent)
     }
 
     pub fn apply_visuals(&mut self, next: MpvVisualParams) {
@@ -498,10 +637,9 @@ impl MpvGpuPlayer {
         }
     }
 
-    /// Frame-paced OpenGL render step invoked inside `egui_glow::CallbackFn`.
-    /// Calls `mpv_render_context_update()` first so GPU decode frames are only re-drawn
-    /// into the offscreen FBO when a fresh frame is ready or the preview rect resized,
-    /// then blits cleanly onto `egui`'s active framebuffer.
+    /// Non-blocking, frame-paced OpenGL render step invoked inside `egui_glow::CallbackFn`.
+    /// Sets `MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME = 0` so libmpv never stalls the UI thread,
+    /// scales the offscreen FBO by `self.preview_scale`, and blits linearly onto `egui`'s target.
     pub fn render_into_viewport(
         &mut self,
         gl: &glow::Context,
@@ -514,8 +652,12 @@ impl MpvGpuPlayer {
         if self.destroyed || dst_w <= 2 || dst_h <= 2 || self.loaded_path.is_none() {
             return;
         }
+        let render_start = Instant::now();
+        let scale = self.preview_scale.clamp(0.5, 1.0);
+        let fbo_w = (((dst_w as f32) * scale).round() as i32 / 2 * 2).max(64);
+        let fbo_h = (((dst_h as f32) * scale).round() as i32 / 2 * 2).max(64);
         unsafe {
-            let (fbo_opt, resized) = OffscreenFbo::ensure_size(gl, self.fbo.take(), dst_w, dst_h);
+            let (fbo_opt, resized) = OffscreenFbo::ensure_size(gl, self.fbo.take(), fbo_w, fbo_h);
             let Some(fbo) = fbo_opt else {
                 return;
             };
@@ -533,8 +675,10 @@ impl MpvGpuPlayer {
                     internal_format: 0,
                 };
                 // OpenGL FBOs place (0,0) at bottom-left whereas decoded video frames are top-down;
-                // FLIP_Y = 1 instructs libmpv to render upright for glBlitFramebuffer onto egui.
+                // FLIP_Y = 1 renders upright for glBlitFramebuffer onto egui.
                 let mut flip_y: c_int = 1;
+                // Non-blocking presentation prevents libmpv from stalling the entire egui UI thread!
+                let mut block_for_target_time: c_int = 0;
                 let mut params = [
                     MpvRenderParam {
                         param_type: MPV_RENDER_PARAM_OPENGL_FBO,
@@ -543,6 +687,10 @@ impl MpvGpuPlayer {
                     MpvRenderParam {
                         param_type: MPV_RENDER_PARAM_FLIP_Y,
                         data: (&mut flip_y as *mut c_int) as *mut c_void,
+                    },
+                    MpvRenderParam {
+                        param_type: MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME,
+                        data: (&mut block_for_target_time as *mut c_int) as *mut c_void,
                     },
                     MpvRenderParam {
                         param_type: MPV_RENDER_PARAM_INVALID,
@@ -571,9 +719,15 @@ impl MpvGpuPlayer {
             );
             // Always restore egui's active framebuffer before returning
             gl.bind_framebuffer(glow::FRAMEBUFFER, intermediate_fbo);
-            if has_new_video_frame {
+            if should_draw_frame {
                 if let Some(report_swap) = self.vtable.render_context_report_swap {
                     report_swap(self.render_ctx);
+                }
+                let elapsed_ms = render_start.elapsed().as_secs_f64() * 1000.0;
+                if self.telemetry.render_ms <= 0.01 {
+                    self.telemetry.render_ms = elapsed_ms;
+                } else {
+                    self.telemetry.render_ms = self.telemetry.render_ms * 0.8 + elapsed_ms * 0.2;
                 }
             }
 

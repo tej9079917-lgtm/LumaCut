@@ -15,13 +15,14 @@ use eframe::egui::{self, Key};
 use eframe::glow;
 use lumacut_mpv::{MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct LumaCutApp {
     state: LumaCutState,
     ffmpeg: FfmpegService,
     mpv: Arc<Mutex<Option<MpvGpuPlayer>>>,
     mpv_error: Option<String>,
+    last_frame_start: Instant,
 }
 
 impl LumaCutApp {
@@ -44,6 +45,7 @@ impl LumaCutApp {
             ffmpeg,
             mpv: Arc::new(Mutex::new(mpv_player)),
             mpv_error,
+            last_frame_start: Instant::now(),
         }
     }
 
@@ -238,15 +240,31 @@ impl eframe::App for LumaCutApp {
         self.handle_shortcuts(ctx);
 
         // 4. Synchronize timeline playhead with libmpv's hardware audio/video clock & sample telemetry
+        let now = Instant::now();
+        let ui_frame_ms = now.duration_since(self.last_frame_start).as_secs_f64() * 1000.0;
+        self.last_frame_start = now;
+
         let mut mpv_source: Option<String> = None;
         let mut mpv_telemetry: Option<MpvTelemetry> = None;
+        let mut auto_proxy_to_queue: Option<String> = None;
+        let ffmpeg_available = self.ffmpeg.paths.available;
         if let Ok(mut guard) = self.mpv.lock() {
             self.state.tick_playback(guard.as_mut());
             if let Some(ref mut player) = *guard {
-                player.refresh_telemetry();
+                player.record_ui_frame_ms(ui_frame_ms);
+                if let Some(recent_drops) = player.refresh_telemetry() {
+                    auto_proxy_to_queue = self.state.update_playback_governor(
+                        player,
+                        recent_drops,
+                        ffmpeg_available,
+                    );
+                }
                 mpv_source = Some(player.source_label.clone());
                 mpv_telemetry = Some(player.telemetry.clone());
             }
+        }
+        if let Some(src_path) = auto_proxy_to_queue {
+            self.ffmpeg.generate_proxy_720p_async(src_path);
         }
 
         let any_rendering = self
@@ -263,8 +281,8 @@ impl eframe::App for LumaCutApp {
             || self.state.ai_key_test_busy
             || self.state.ai_models_fetching
         {
-            // 33ms fallback UI clock while libmpv's wakeup callback drives smooth native video frame repaints
-            ctx.request_repaint_after(Duration::from_millis(33));
+            // 40ms fallback UI clock while libmpv's wakeup callback drives native video frame repaints
+            ctx.request_repaint_after(Duration::from_millis(40));
         }
 
         // 4b. Full-screen Welcome Back Project Hub (opens on launch or via Projects button)

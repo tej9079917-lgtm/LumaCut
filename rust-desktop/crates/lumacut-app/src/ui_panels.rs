@@ -30,6 +30,25 @@ use eframe::egui_glow;
 use lumacut_mpv::{HwAccelProfile, MpvGpuPlayer, MpvTelemetry};
 use std::sync::{Arc, Mutex};
 
+fn telemetry_badge_colors(t: &MpvTelemetry) -> (Color32, Color32) {
+    if t.recent_drops >= 2 || t.dropped_frames > 10 {
+        (
+            ERROR_CRIMSON,
+            Color32::from_rgba_unmultiplied(0xEF, 0x44, 0x44, 28),
+        )
+    } else if t.preview_scale < 0.99 || t.fx_light_mode || t.active_hwdec == "no" {
+        (
+            TRACK_TITLE_AMBER,
+            Color32::from_rgba_unmultiplied(0xF5, 0x9E, 0x0B, 28),
+        )
+    } else {
+        (
+            TRACK_AUDIO_EMERALD,
+            Color32::from_rgba_unmultiplied(0x2D, 0x9A, 0x6F, 28),
+        )
+    }
+}
+
 /// Top DaVinci-inspired Broadcast Chrome Bar shared across all 7 workspaces.
 pub fn render_top_header(
     ui: &mut egui::Ui,
@@ -132,32 +151,22 @@ pub fn render_top_header(
                 }
 
                 if let Some(src) = mpv_source {
-                    let (badge_txt, fg) = if let Some(t) = mpv_telemetry {
-                        let col = if t.dropped_frames > 10 {
-                            ERROR_CRIMSON
-                        } else {
-                            TRACK_OVERLAY_CYAN
-                        };
-                        (t.short_badge(), col)
+                    let (badge_txt, fg, bg) = if let Some(t) = mpv_telemetry {
+                        let (fg, bg) = telemetry_badge_colors(t);
+                        (t.timing_badge(), fg, bg)
                     } else {
-                        ("GPU libmpv".to_string(), TRACK_OVERLAY_CYAN)
+                        (
+                            "GPU libmpv".to_string(),
+                            TRACK_OVERLAY_CYAN,
+                            Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 24),
+                        )
                     };
                     let tip = if let Some(t) = mpv_telemetry {
-                        format!(
-                            "DLL: {src}\nProfile: {}\nBitrate: {:.1} Mbps\nFFmpeg: {ffmpeg_label}",
-                            state.settings.hw_accel_profile.label(),
-                            t.video_bitrate_mbps
-                        )
+                        t.tooltip_summary(src, state.settings.hw_accel_profile.label(), ffmpeg_label)
                     } else {
                         format!("Loaded: {src}\nFFmpeg: {ffmpeg_label}")
                     };
-                    pill_badge(
-                        ui,
-                        &badge_txt,
-                        fg,
-                        Color32::from_rgba_unmultiplied(0x06, 0xB6, 0xD4, 24),
-                    )
-                    .on_hover_text(tip);
+                    pill_badge(ui, &badge_txt, fg, bg).on_hover_text(tip);
                 } else {
                     pill_badge(
                         ui,
@@ -330,6 +339,30 @@ pub fn render_center_preview_card(
                                 .size(10.5),
                         );
                     }
+                    let (fg, bg) = telemetry_badge_colors(t);
+                    let scale_pct = (t.preview_scale.clamp(0.5, 1.0) * 100.0).round() as u32;
+                    let tip = format!(
+                        "Decoder: {} ({})\nFPS: {:.1}  |  Bitrate: {:.1} Mbps\nRender pass: {:.2} ms  |  UI frame: {:.1} ms\nDropped frames: {} (recent: {})\nPreview scale: {scale_pct}%  |  Proxy: {}  |  FX: {}",
+                        if t.active_hwdec.is_empty() {
+                            "standby"
+                        } else {
+                            &t.active_hwdec
+                        },
+                        state.settings.hw_accel_profile.label(),
+                        t.estimated_fps,
+                        t.video_bitrate_mbps,
+                        t.render_ms,
+                        t.ui_frame_ms,
+                        t.dropped_frames.max(0),
+                        t.recent_drops.max(0),
+                        if t.using_proxy { "720p Active" } else { "Master" },
+                        if t.fx_light_mode {
+                            "Light (Playing)"
+                        } else {
+                            "Full (WYSIWYG)"
+                        },
+                    );
+                    pill_badge(ui, &t.timing_badge(), fg, bg).on_hover_text(tip);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for aspect in AspectRatio::ALL.iter().rev() {

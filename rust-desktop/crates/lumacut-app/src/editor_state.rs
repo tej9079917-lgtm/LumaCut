@@ -254,6 +254,9 @@ pub struct LumaCutState {
     pub active_mpv_clip_start_ms: u64,
     pub active_mpv_trim_start_ms: u64,
     pub active_mpv_clip_speed: f32,
+    pub playback_governor: AdaptivePlaybackGovernor,
+    last_vf_fingerprint: Option<u64>,
+    last_vf_chain: String,
     last_wall_tick: Instant,
     last_seek_wall: Instant,
     last_mpv_load_wall: Instant,
@@ -398,6 +401,9 @@ impl LumaCutState {
             active_mpv_clip_start_ms: 0,
             active_mpv_trim_start_ms: 0,
             active_mpv_clip_speed: 1.0,
+            playback_governor: AdaptivePlaybackGovernor::new(),
+            last_vf_fingerprint: None,
+            last_vf_chain: String::new(),
             last_wall_tick: Instant::now(),
             last_seek_wall: Instant::now(),
             last_mpv_load_wall: Instant::now(),
@@ -2910,6 +2916,7 @@ impl LumaCutState {
     pub fn scrub_to(&mut self, raw_ms: u64, allow_snap: bool, mpv: Option<&mut MpvGpuPlayer>) {
         self.is_playing = false;
         self.shuttle_rate = 1.0;
+        self.playback_governor.on_paused();
         let max_ms = self.project.active_seq().total_duration_ms();
         let mut target = raw_ms.min(max_ms);
         self.snap_guide_label = None;
@@ -2937,6 +2944,7 @@ impl LumaCutState {
 
         self.playhead_ms = target.min(max_ms);
         if let Some(player) = mpv {
+            player.set_preview_scale(1.0);
             player.set_paused(true);
             self.sync_mpv_to_playhead(player, true);
         }
@@ -2951,8 +2959,11 @@ impl LumaCutState {
         if self.is_playing {
             self.is_playing = false;
             self.shuttle_rate = 1.0;
+            self.playback_governor.on_paused();
             if let Some(player) = mpv {
+                player.set_preview_scale(1.0);
                 player.set_paused(true);
+                self.sync_mpv_to_playhead(player, false);
             }
         } else {
             if self.playhead_ms >= max_ms.saturating_sub(40) {
@@ -2967,6 +2978,47 @@ impl LumaCutState {
         }
     }
 
+    /// Processes a fresh telemetry sample from `libmpv` and returns a source clip path
+    /// that should have a background 720p editing proxy generated automatically.
+    pub fn update_playback_governor(
+        &mut self,
+        player: &mut MpvGpuPlayer,
+        recent_drops: i64,
+        ffmpeg_available: bool,
+    ) -> Option<String> {
+        let (target_scale, wants_proxy) = self.playback_governor.on_telemetry_sample(
+            self.is_playing,
+            recent_drops,
+            player.telemetry.render_ms,
+        );
+        player.set_preview_scale(target_scale);
+        if !wants_proxy || !ffmpeg_available {
+            return None;
+        }
+        let active_id = self.active_mpv_clip_id.as_deref()?;
+        let clip = self
+            .project
+            .active_seq()
+            .video_clips
+            .iter()
+            .find(|c| c.id == active_id)?;
+        if clip.proxy_file_path.is_some() || self.proxy_generating.contains(&clip.file_path) {
+            return None;
+        }
+        if !self.playback_governor.mark_auto_proxy_requested(&clip.file_path) {
+            return None;
+        }
+        // Automatically enable proxy playback when lag triggers auto-proxy generation.
+        self.settings.use_proxies_for_preview = true;
+        self.proxy_generating.insert(clip.file_path.clone());
+        self.status_banner = format!(
+            "Adaptive smoothing active ({}% preview) • Building 720p proxy for '{}'…",
+            (target_scale * 100.0).round() as u32,
+            clip.display_name
+        );
+        Some(clip.file_path.clone())
+    }
+
     pub fn tick_playback(&mut self, mpv: Option<&mut MpvGpuPlayer>) {
         let now = Instant::now();
         let dt_ms = now.duration_since(self.last_wall_tick).as_millis().min(100) as u64;
@@ -2975,15 +3027,19 @@ impl LumaCutState {
         let total_ms = self.project.active_seq().total_duration_ms();
         if !self.is_playing {
             if let Some(player) = mpv {
-                self.sync_mpv_to_playhead(player, false);
+                let sampled = player.time_pos_seconds();
+                self.sync_mpv_to_playhead_inner(player, false, sampled);
             }
             return;
         }
         if total_ms == 0 {
             self.is_playing = false;
+            self.playback_governor.on_paused();
             return;
         }
 
+        // Single synchronous libmpv clock read per frame (eliminates double lock contention).
+        let sampled_mpv_secs = mpv.as_ref().and_then(|player| player.time_pos_seconds());
         let mut advanced_from_mpv = false;
         let past_grace = self.last_mpv_load_wall.elapsed().as_millis() >= 260
             && self.last_seek_wall.elapsed().as_millis() >= 180;
@@ -2993,7 +3049,7 @@ impl LumaCutState {
                 && !player.is_paused
                 && (self.shuttle_rate - 1.0).abs() < 0.05
             {
-                if let Some(mpv_sec) = player.time_pos_seconds() {
+                if let Some(mpv_sec) = sampled_mpv_secs {
                     let mpv_ms = (mpv_sec * 1000.0).round() as u64;
                     if mpv_ms >= self.active_mpv_trim_start_ms {
                         let speed = self.active_mpv_clip_speed.clamp(0.25, 4.0) as f64;
@@ -3003,8 +3059,6 @@ impl LumaCutState {
                         let candidate = self.active_mpv_clip_start_ms + local;
                         let behind = self.playhead_ms.saturating_sub(candidate);
                         let ahead = candidate.saturating_sub(self.playhead_ms);
-                        // Lock tightly to libmpv's real hardware clock within [-280ms, +2000ms]
-                        // so a single slow UI frame can never push playhead ahead into a drift-seek loop.
                         if behind <= 280 && ahead < 2_000 {
                             self.playhead_ms = candidate.min(total_ms);
                             advanced_from_mpv = true;
@@ -3024,32 +3078,50 @@ impl LumaCutState {
             self.playhead_ms = total_ms;
             self.is_playing = false;
             self.shuttle_rate = 1.0;
+            self.playback_governor.on_paused();
             if let Some(player) = mpv {
+                player.set_preview_scale(1.0);
                 player.set_paused(true);
+                self.sync_mpv_to_playhead_inner(player, false, sampled_mpv_secs);
             }
             return;
         }
         if self.playhead_ms == 0 && self.shuttle_rate < 0.0 {
             self.is_playing = false;
             self.shuttle_rate = 1.0;
+            self.playback_governor.on_paused();
             if let Some(player) = mpv {
+                player.set_preview_scale(1.0);
                 player.set_paused(true);
+                self.sync_mpv_to_playhead_inner(player, false, sampled_mpv_secs);
             }
             return;
         }
 
         if let Some(player) = mpv {
-            self.sync_mpv_to_playhead(player, false);
+            self.sync_mpv_to_playhead_inner(player, false, sampled_mpv_secs);
         }
     }
 
     pub fn sync_mpv_to_playhead(&mut self, player: &mut MpvGpuPlayer, force_seek: bool) {
-        player.settle_pending_seek();
+        let sampled = player.time_pos_seconds();
+        self.sync_mpv_to_playhead_inner(player, force_seek, sampled);
+    }
+
+    fn sync_mpv_to_playhead_inner(
+        &mut self,
+        player: &mut MpvGpuPlayer,
+        force_seek: bool,
+        current_mpv_secs: Option<f64>,
+    ) {
+        player.settle_pending_seek(current_mpv_secs);
         let hit = self.project.active_seq().topmost_video_at(self.playhead_ms);
         let Some(placed) = hit else {
             if self.active_mpv_clip_id.is_some() {
                 player.stop_playback();
                 self.active_mpv_clip_id = None;
+                self.last_vf_fingerprint = None;
+                self.last_vf_chain.clear();
             }
             return;
         };
@@ -3058,6 +3130,11 @@ impl LumaCutState {
         let path = clip
             .playable_path(self.settings.use_proxies_for_preview)
             .to_string();
+        let using_proxy = clip
+            .proxy_file_path
+            .as_deref()
+            .map(|p| p == path.as_str())
+            .unwrap_or(false);
         let clip_speed = clip.speed.clamp(0.25, 4.0);
         let local_ms = self.playhead_ms.saturating_sub(placed.start_ms);
         let src_offset_ms = clip.trim_start_ms
@@ -3066,7 +3143,6 @@ impl LumaCutState {
 
         let same_file = player.loaded_path.as_deref() == Some(path.as_str());
         let same_clip = self.active_mpv_clip_id.as_deref() == Some(clip.id.as_str());
-        let current_mpv_secs = player.time_pos_seconds();
         let allow_drift_seek = self.last_mpv_load_wall.elapsed().as_millis() >= 1_200
             && self.last_seek_wall.elapsed().as_millis() >= 1_800;
 
@@ -3080,6 +3156,10 @@ impl LumaCutState {
             src_secs,
         );
 
+        if !same_clip {
+            self.playback_governor.on_clip_change();
+        }
+
         // Always keep active clip clock metadata aligned to the current placed clip
         self.active_mpv_clip_id = Some(clip.id.clone());
         self.active_mpv_clip_start_ms = placed.start_ms;
@@ -3091,6 +3171,7 @@ impl LumaCutState {
                 player.load_file(&path, target_secs, !self.is_playing);
                 self.last_mpv_load_wall = Instant::now();
                 self.last_seek_wall = Instant::now();
+                self.last_vf_fingerprint = None;
             }
             ClipPlaybackAction::SeekOnly(target_secs) => {
                 if !same_clip || !force_seek || self.last_seek_wall.elapsed().as_millis() >= 25 {
@@ -3101,59 +3182,17 @@ impl LumaCutState {
             ClipPlaybackAction::KeepPlaying => {}
         }
 
-        let eval = evaluate_clip_transform(clip, local_ms);
-        let mut vf_parts = Vec::<String>::new();
-        if clip.flip_h {
-            vf_parts.push("hflip".to_string());
-        }
-        if clip.flip_v {
-            vf_parts.push("vflip".to_string());
-        }
-        if let Some(ck_vf) = clip.build_chroma_key_vf() {
-            vf_parts.push(format!("lavfi=[{ck_vf}]"));
-        }
-        if let Some(ref preview_fx_id) = self.preview_effect_id {
-            if let Some(fx) = find_effect(Some(preview_fx_id.as_str())) {
-                vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
-            }
-        } else if !clip.effect_bypass {
-            if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
-                vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
-            }
-        }
-        if clip.sharpen_amount > 0.03 {
-            let amt = (clip.sharpen_amount * 2.2).clamp(0.1, 2.5);
-            vf_parts.push(format!("lavfi=[unsharp=5:5:{amt:.2}:5:5:0.0]"));
-        }
-        if clip.blur_amount > 0.03 {
-            let sigma = (clip.blur_amount * 14.0).clamp(0.4, 16.0);
-            vf_parts.push(format!("lavfi=[gblur=sigma={sigma:.2}]"));
-        }
-        if clip.vignette_amount > 0.03 {
-            let ang = (0.3 + clip.vignette_amount * 1.1).clamp(0.25, 1.45);
-            vf_parts.push(format!("lavfi=[vignette=angle={ang:.2}]"));
-        }
-        if clip.temperature.abs() > 0.03 || clip.tint.abs() > 0.03 {
-            let rs = (clip.temperature * 0.14).clamp(-0.6, 0.6);
-            let bs = (-clip.temperature * 0.14).clamp(-0.6, 0.6);
-            let gm = (-clip.tint * 0.14).clamp(-0.6, 0.6);
-            vf_parts.push(format!(
-                "lavfi=[colorbalance=rs={rs:.3}:bs={bs:.3}:gm={gm:.3}]"
-            ));
-        }
-        // Live Color Grading Node Graph preview (unless Before/After Compare Split is toggled)
-        if !clip.color_graph.compare_split {
-            let color_vf = clip.color_graph.compile_vf();
-            if !color_vf.is_empty() {
-                vf_parts.push(format!("lavfi=[{}]", color_vf.join(",")));
-            }
-        }
-        // Live Fusion VFX Node Graph preview
-        let vfx_vf = clip.vfx_graph.compile_vf();
-        if !vfx_vf.is_empty() {
-            vf_parts.push(format!("lavfi=[{}]", vfx_vf.join(",")));
+        // Dual-mode playback quality: lightweight GPU-native FX while playing (zero CPU lavfi stalls),
+        // full WYSIWYG FX/color/VFX node graph whenever paused or scrubbing.
+        let fx_light_mode = self.is_playing && self.preview_effect_id.is_none();
+        let vf_fp = clip_vf_fingerprint(clip, self.preview_effect_id.as_deref(), fx_light_mode);
+        if self.last_vf_fingerprint != Some(vf_fp) {
+            self.last_vf_chain =
+                compile_live_vf_chain(clip, self.preview_effect_id.as_deref(), fx_light_mode);
+            self.last_vf_fingerprint = Some(vf_fp);
         }
 
+        let eval = evaluate_clip_transform(clip, local_ms);
         let seq = self.project.active_seq();
         let master_lin = 10.0_f32.powf(seq.master_gain_db.clamp(-48.0, 12.0) / 20.0);
         let ch0_lin = seq
@@ -3168,6 +3207,7 @@ impl LumaCutState {
             })
             .unwrap_or(1.0);
 
+        player.set_playback_mode_flags(fx_light_mode, using_proxy);
         let visuals = MpvVisualParams {
             speed: (clip.speed * self.shuttle_rate.abs()).clamp(0.25, 4.0),
             muted: self.project.mute_all_imported_videos || clip.is_muted || seq.master_muted,
@@ -3176,7 +3216,7 @@ impl LumaCutState {
             brightness: (clip.brightness * 100.0).round() as i32,
             contrast: ((clip.contrast - 1.0) * 100.0).round() as i32,
             saturation: ((clip.saturation - 1.0) * 100.0).round() as i32,
-            vf_chain: vf_parts.join(","),
+            vf_chain: self.last_vf_chain.clone(),
         };
         player.apply_visuals(visuals);
         player.set_paused(!self.is_playing);
@@ -3317,6 +3357,262 @@ pub fn plan_clip_playback_action(
     ClipPlaybackAction::KeepPlaying
 }
 
+/// Adaptive playback quality & lag-recovery governor.
+/// Keeps full 100% WYSIWYG FX/resolution when paused, and during active playback steps down
+/// preview FBO scale (`1.0 -> 0.75 -> 0.5`) and requests a 720p proxy on sustained frame drops.
+#[derive(Debug, Clone)]
+pub struct AdaptivePlaybackGovernor {
+    pub preview_scale: f32,
+    smooth_windows: u32,
+    drop_windows: u32,
+    last_scale_change: Instant,
+    auto_proxied_paths: HashSet<String>,
+}
+
+impl Default for AdaptivePlaybackGovernor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdaptivePlaybackGovernor {
+    pub fn new() -> Self {
+        Self {
+            preview_scale: 1.0,
+            smooth_windows: 0,
+            drop_windows: 0,
+            last_scale_change: Instant::now(),
+            auto_proxied_paths: HashSet::new(),
+        }
+    }
+
+    pub fn on_paused(&mut self) {
+        self.preview_scale = 1.0;
+        self.smooth_windows = 0;
+        self.drop_windows = 0;
+    }
+
+    pub fn on_clip_change(&mut self) {
+        self.smooth_windows = 0;
+        self.drop_windows = 0;
+    }
+
+    pub fn mark_auto_proxy_requested(&mut self, source_path: &str) -> bool {
+        self.auto_proxied_paths.insert(source_path.to_string())
+    }
+
+    /// Evaluates one ~250ms telemetry window. Returns `(target_preview_scale, should_request_proxy)`.
+    pub fn on_telemetry_sample(
+        &mut self,
+        is_playing: bool,
+        recent_drops: i64,
+        render_ms: f64,
+    ) -> (f32, bool) {
+        if !is_playing {
+            self.on_paused();
+            return (1.0, false);
+        }
+        let lagging = recent_drops >= 2 || render_ms >= 24.0;
+        let smooth = recent_drops == 0 && render_ms < 14.0;
+        let elapsed_ms = self.last_scale_change.elapsed().as_millis();
+
+        if lagging {
+            self.drop_windows = self.drop_windows.saturating_add(1);
+            self.smooth_windows = 0;
+            if self.drop_windows >= 2 && elapsed_ms >= 600 {
+                let next_scale = if self.preview_scale > 0.80 {
+                    0.75
+                } else {
+                    0.5
+                };
+                self.preview_scale = next_scale;
+                self.drop_windows = 0;
+                self.last_scale_change = Instant::now();
+                return (self.preview_scale, true);
+            }
+            return (self.preview_scale, false);
+        }
+
+        if smooth {
+            self.smooth_windows = self.smooth_windows.saturating_add(1);
+            self.drop_windows = 0;
+            if self.smooth_windows >= 16 && self.preview_scale < 0.99 && elapsed_ms >= 2_000 {
+                let next_scale = if self.preview_scale < 0.70 {
+                    0.75
+                } else {
+                    1.0
+                };
+                self.preview_scale = next_scale;
+                self.smooth_windows = 0;
+                self.last_scale_change = Instant::now();
+            }
+        } else {
+            self.drop_windows = 0;
+            self.smooth_windows = 0;
+        }
+        (self.preview_scale, false)
+    }
+
+    #[cfg(test)]
+    fn force_cooldown_elapsed(&mut self, ago: std::time::Duration) {
+        if let Some(t) = Instant::now().checked_sub(ago) {
+            self.last_scale_change = t;
+        }
+    }
+}
+
+/// Computes a fast stack-only fingerprint of clip visual filter inputs so unchanged clips
+/// never reallocate or rebuild `lavfi` strings on every frame.
+fn clip_vf_fingerprint(
+    clip: &VideoClip,
+    preview_effect_id: Option<&str>,
+    light_mode: bool,
+) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    clip.id.hash(&mut h);
+    light_mode.hash(&mut h);
+    clip.flip_h.hash(&mut h);
+    clip.flip_v.hash(&mut h);
+    if !light_mode {
+        preview_effect_id.hash(&mut h);
+        clip.effect_bypass.hash(&mut h);
+        clip.effect_id.hash(&mut h);
+        clip.chroma_key_enabled.hash(&mut h);
+        clip.chroma_key_color_hex.hash(&mut h);
+        clip.chroma_key_similarity.to_bits().hash(&mut h);
+        clip.chroma_key_blend.to_bits().hash(&mut h);
+        clip.chroma_spill_suppress.hash(&mut h);
+        clip.chroma_key_spill.to_bits().hash(&mut h);
+        clip.sharpen_amount.to_bits().hash(&mut h);
+        clip.blur_amount.to_bits().hash(&mut h);
+        clip.vignette_amount.to_bits().hash(&mut h);
+        clip.temperature.to_bits().hash(&mut h);
+        clip.tint.to_bits().hash(&mut h);
+        clip.color_graph.bypass_all.hash(&mut h);
+        clip.color_graph.compare_split.hash(&mut h);
+        clip.color_graph.nodes.len().hash(&mut h);
+        for n in &clip.color_graph.nodes {
+            n.enabled.hash(&mut h);
+            n.exposure.to_bits().hash(&mut h);
+            n.contrast.to_bits().hash(&mut h);
+            n.saturation.to_bits().hash(&mut h);
+            n.temperature.to_bits().hash(&mut h);
+            n.tint.to_bits().hash(&mut h);
+            n.shadows.to_bits().hash(&mut h);
+            n.highlights.to_bits().hash(&mut h);
+            n.vibrance.to_bits().hash(&mut h);
+            n.dehaze.to_bits().hash(&mut h);
+            n.clarity.to_bits().hash(&mut h);
+            n.vignette_strength.to_bits().hash(&mut h);
+            n.split_shadow_hue.to_bits().hash(&mut h);
+            n.split_shadow_amt.to_bits().hash(&mut h);
+            n.split_highlight_hue.to_bits().hash(&mut h);
+            n.split_highlight_amt.to_bits().hash(&mut h);
+            std::mem::discriminant(&n.window_shape).hash(&mut h);
+            n.window_feather.to_bits().hash(&mut h);
+            n.window_invert.hash(&mut h);
+            n.lut_path.hash(&mut h);
+            n.lut_strength.to_bits().hash(&mut h);
+            for v in n.lift_rgb {
+                v.to_bits().hash(&mut h);
+            }
+            for v in n.gamma_rgb {
+                v.to_bits().hash(&mut h);
+            }
+            for v in n.gain_rgb {
+                v.to_bits().hash(&mut h);
+            }
+            for v in n.offset_rgb {
+                v.to_bits().hash(&mut h);
+            }
+            for v in n.master_curve {
+                v.to_bits().hash(&mut h);
+            }
+            for band in n.hsl_bands {
+                for v in band {
+                    v.to_bits().hash(&mut h);
+                }
+            }
+        }
+        clip.vfx_graph.nodes.len().hash(&mut h);
+        clip.vfx_graph.connections.len().hash(&mut h);
+        for n in &clip.vfx_graph.nodes {
+            n.enabled.hash(&mut h);
+            n.amount.to_bits().hash(&mut h);
+            n.secondary.to_bits().hash(&mut h);
+            n.text_param.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+/// Builds the live `libmpv` video filter chain.
+/// When `light_mode` is true (active playback), skips heavy CPU-bound `lavfi` filters so frames
+/// stay smooth while GPU-native brightness/contrast/saturation/rotation/speed remain active.
+pub fn compile_live_vf_chain(
+    clip: &VideoClip,
+    preview_effect_id: Option<&str>,
+    light_mode: bool,
+) -> String {
+    let mut vf_parts = Vec::<String>::new();
+    if clip.flip_h {
+        vf_parts.push("hflip".to_string());
+    }
+    if clip.flip_v {
+        vf_parts.push("vflip".to_string());
+    }
+    if light_mode {
+        return vf_parts.join(",");
+    }
+    if let Some(ck_vf) = clip.build_chroma_key_vf() {
+        vf_parts.push(format!("lavfi=[{ck_vf}]"));
+    }
+    if let Some(fx_id) = preview_effect_id {
+        if let Some(fx) = find_effect(Some(fx_id)) {
+            vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
+        }
+    } else if !clip.effect_bypass {
+        if let Some(fx) = find_effect(clip.effect_id.as_deref()) {
+            vf_parts.push(format!("lavfi=[{}]", fx.ffmpeg_vf));
+        }
+    }
+    if clip.sharpen_amount > 0.03 {
+        let amt = (clip.sharpen_amount * 2.2).clamp(0.1, 2.5);
+        vf_parts.push(format!("lavfi=[unsharp=5:5:{amt:.2}:5:5:0.0]"));
+    }
+    if clip.blur_amount > 0.03 {
+        let sigma = (clip.blur_amount * 14.0).clamp(0.4, 16.0);
+        vf_parts.push(format!("lavfi=[gblur=sigma={sigma:.2}]"));
+    }
+    if clip.vignette_amount > 0.03 {
+        let ang = (0.3 + clip.vignette_amount * 1.1).clamp(0.25, 1.45);
+        vf_parts.push(format!("lavfi=[vignette=angle={ang:.2}]"));
+    }
+    if clip.temperature.abs() > 0.03 || clip.tint.abs() > 0.03 {
+        let rs = (clip.temperature * 0.14).clamp(-0.6, 0.6);
+        let bs = (-clip.temperature * 0.14).clamp(-0.6, 0.6);
+        let gm = (-clip.tint * 0.14).clamp(-0.6, 0.6);
+        vf_parts.push(format!(
+            "lavfi=[colorbalance=rs={rs:.3}:bs={bs:.3}:gm={gm:.3}]"
+        ));
+    }
+    // Live Color Grading Node Graph preview (unless Before/After Compare Split is toggled)
+    if !clip.color_graph.compare_split {
+        let color_vf = clip.color_graph.compile_vf();
+        if !color_vf.is_empty() {
+            vf_parts.push(format!("lavfi=[{}]", color_vf.join(",")));
+        }
+    }
+    // Live Fusion VFX Node Graph preview
+    let vfx_vf = clip.vfx_graph.compile_vf();
+    if !vfx_vf.is_empty() {
+        vf_parts.push(format!("lavfi=[{}]", vfx_vf.join(",")));
+    }
+    vf_parts.join(",")
+}
+
 #[cfg(test)]
 mod playback_sync_tests {
     use super::*;
@@ -3373,6 +3669,118 @@ mod playback_sync_tests {
             plan_clip_playback_action(true, true, true, false, true, Some(4.5), 3.0),
             ClipPlaybackAction::SeekOnly(3.0)
         );
+    }
+
+    #[test]
+    fn adaptive_governor_scales_down_on_drops_and_restores_on_pause() {
+        let mut gov = AdaptivePlaybackGovernor::new();
+        gov.force_cooldown_elapsed(std::time::Duration::from_secs(2));
+
+        // First lagging sample does not immediately thrash resolution
+        let (s1, p1) = gov.on_telemetry_sample(true, 4, 28.0);
+        assert_eq!(s1, 1.0);
+        assert!(!p1);
+
+        // Second sustained lagging sample steps to 75% and requests auto-proxy
+        let (s2, p2) = gov.on_telemetry_sample(true, 5, 30.0);
+        assert!((s2 - 0.75).abs() < 0.01);
+        assert!(p2);
+
+        // Auto-proxy request dedupes per source path
+        assert!(gov.mark_auto_proxy_requested("clip_4k.mp4"));
+        assert!(!gov.mark_auto_proxy_requested("clip_4k.mp4"));
+
+        // Further lag after cooldown steps down to 50%
+        gov.force_cooldown_elapsed(std::time::Duration::from_secs(2));
+        gov.on_telemetry_sample(true, 3, 26.0);
+        let (s3, p3) = gov.on_telemetry_sample(true, 3, 26.0);
+        assert!((s3 - 0.5).abs() < 0.01);
+        assert!(p3);
+
+        // Pausing immediately restores crisp 100% full-resolution inspection
+        let (s_paused, p_paused) = gov.on_telemetry_sample(false, 0, 0.0);
+        assert_eq!(s_paused, 1.0);
+        assert!(!p_paused);
+    }
+
+    #[test]
+    fn light_fx_mode_skips_cpu_lavfi_while_keeping_flip_and_full_mode_preserves_all() {
+        let clip = VideoClip {
+            id: "test_clip".to_string(),
+            file_path: "sample.mp4".to_string(),
+            proxy_file_path: None,
+            display_name: "Sample".to_string(),
+            source_duration_ms: 5_000,
+            trim_start_ms: 0,
+            trim_end_ms: 5_000,
+            track_index: 0,
+            start_time_ms: 0,
+            speed: 1.0,
+            volume: 1.0,
+            is_muted: false,
+            scale: 1.0,
+            opacity: 1.0,
+            rotation_deg: 0.0,
+            offset_x_norm: 0.5,
+            offset_y_norm: 0.5,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            effect_id: None,
+            transition_id: None,
+            transition_duration_ms: 600,
+            chroma_key_enabled: false,
+            chroma_key_color_hex: "#00FF00".to_string(),
+            chroma_key_similarity: 0.28,
+            is_reversed: false,
+            flip_h: true,
+            flip_v: false,
+            is_freeze_frame: false,
+            voice_cleanup: false,
+            width: 1920,
+            height: 1080,
+            has_audio_stream: true,
+            keyframes: Vec::new(),
+            crop_left: 0.0,
+            crop_right: 0.0,
+            crop_top: 0.0,
+            crop_bottom: 0.0,
+            anchor_x: 0.5,
+            anchor_y: 0.5,
+            composite_mode: CompositeMode::Normal,
+            stabilize_enabled: false,
+            color_graph: ColorGradeGraph::default(),
+            vfx_graph: VfxNodeGraph::default(),
+            crop_feather: 0.0,
+            vignette_amount: 0.5,
+            sharpen_amount: 0.4,
+            blur_amount: 0.6,
+            temperature: 0.0,
+            tint: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            chroma_key_blend: 0.12,
+            chroma_spill_suppress: false,
+            chroma_key_spill: 0.45,
+            incoming_transition_id: None,
+            transition_curve: EasingCurve::EaseInOut,
+            retime_optical_flow: false,
+            effect_intensity: 1.0,
+            effect_bypass: false,
+            audio_pan: 0.0,
+            audio_pitch_semitones: 0.0,
+            audio_ducking: false,
+        };
+
+        let light = compile_live_vf_chain(&clip, None, true);
+        assert_eq!(light, "hflip");
+        assert!(!light.contains("lavfi"));
+
+        let full = compile_live_vf_chain(&clip, None, false);
+        assert!(full.contains("hflip"));
+        assert!(full.contains("gblur"));
+        assert!(full.contains("vignette"));
+        assert!(full.contains("unsharp"));
     }
 }
 
