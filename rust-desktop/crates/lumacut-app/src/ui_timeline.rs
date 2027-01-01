@@ -1,6 +1,8 @@
-use crate::editor_state::{LumaCutState, Selection};
+use crate::catalog::find_transition;
+use crate::editor_state::{InspectorTab, LumaCutState, Selection};
 use crate::models::{
-    evaluate_clip_transform, format_timecode, EasingCurve, EditTool, KeyframeProperty,
+    evaluate_clip_transform, format_timecode, resolve_opening_transition,
+    resolve_v1_seam_transition, EasingCurve, EditTool, KeyframeProperty,
 };
 use crate::theme::{
     audio_track_color, studio_card_frame, video_track_color, BORDER_HAIRLINE, CHALK_WHITE,
@@ -952,6 +954,7 @@ fn render_centered_multitrack_canvas(
                         None
                     };
                     let mut hit_selection: Option<Selection> = None;
+                    let mut hit_transition_seam: Option<(String, String)> = None;
                     let mut blade_cut_ms: Option<u64> = None;
 
                     // Video Tracks (V2..V1)
@@ -1054,7 +1057,23 @@ fn render_centered_multitrack_canvas(
                                 if placed.clip.color_graph.has_active_grade() {
                                     tag.push_str(" • CLR");
                                 }
-                                if placed.clip.transition_id.is_some() {
+                                if v_idx == 0 {
+                                    if resolve_opening_transition(&placed.clip).is_some()
+                                        && placed_videos
+                                            .iter()
+                                            .find(|p| p.clip.track_index == 0)
+                                            .map(|p| p.clip.id == placed.clip.id)
+                                            .unwrap_or(false)
+                                    {
+                                        tag.push_str(" • IN");
+                                    }
+                                    if placed.clip.incoming_transition_id.is_some() {
+                                        tag.push_str(" • IN*");
+                                    }
+                                    if placed.clip.transition_id.is_some() {
+                                        tag.push_str(" • TR");
+                                    }
+                                } else if placed.clip.transition_id.is_some() {
                                     tag.push_str(" • TR");
                                 }
                                 painter.text(
@@ -1076,6 +1095,87 @@ fn render_centered_multitrack_canvas(
                                         ELECTRIC_LIME,
                                         Stroke::new(1.0_f32, ON_LIME),
                                     );
+                                }
+                            }
+                        }
+
+                        // Clickable V1 Opening IN badge & Cut-Seam Transition Diamonds
+                        if v_idx == 0 {
+                            let v1_placed: Vec<_> = placed_videos
+                                .iter()
+                                .filter(|p| p.clip.track_index == 0)
+                                .collect();
+                            if let Some(first) = v1_placed.first() {
+                                let open_spec = resolve_opening_transition(&first.clip);
+                                let ox = time_to_x(first.start_ms) + 6.0;
+                                if ox >= canvas_rect.left() - 10.0 && ox <= canvas_rect.right() + 10.0 {
+                                    let badge_pos = Pos2::new(ox, row_y + video_row_h * 0.5);
+                                    let hit_rect = Rect::from_center_size(badge_pos, Vec2::new(16.0, 20.0));
+                                    let has_open = open_spec.is_some();
+                                    if has_open || state.selection == Selection::Video(first.clip.id.clone()) {
+                                        draw_diamond(
+                                            &painter,
+                                            badge_pos,
+                                            if has_open { 6.0 } else { 4.5 },
+                                            if has_open { TRACK_OVERLAY_CYAN } else { Color32::from_rgb(0x28, 0x2C, 0x34) },
+                                            Stroke::new(1.1_f32, if has_open { CHALK_WHITE } else { SILVER_MUTED }),
+                                        );
+                                        if let Some(cp) = clicked_pos {
+                                            if hit_rect.contains(cp) {
+                                                let msg = if let Some(ref s) = open_spec {
+                                                    let name = find_transition(&s.transition_id)
+                                                        .map(|t| t.name)
+                                                        .unwrap_or(&s.transition_id);
+                                                    format!("Opening Transition: {name} ({}ms, {})", s.duration_ms, s.easing.label())
+                                                } else {
+                                                    format!("Selected opening edge of {}", first.clip.display_name)
+                                                };
+                                                hit_transition_seam = Some((first.clip.id.clone(), msg));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            for pair in v1_placed.windows(2) {
+                                let prev = pair[0];
+                                let next = pair[1];
+                                let seam_x = time_to_x(prev.end_ms);
+                                if seam_x < canvas_rect.left() - 12.0 || seam_x > canvas_rect.right() + 12.0 {
+                                    continue;
+                                }
+                                let resolved = resolve_v1_seam_transition(&prev.clip, &next.clip);
+                                let center = Pos2::new(seam_x, row_y + video_row_h * 0.5);
+                                let hit_rect = Rect::from_center_size(center, Vec2::new(18.0, 24.0));
+                                let (fill, stroke_col, rad) = match &resolved {
+                                    Some(spec) if spec.from_incoming_override => {
+                                        (TRACK_OVERLAY_CYAN, CHALK_WHITE, 6.5)
+                                    }
+                                    Some(_) => (ELECTRIC_LIME, ON_LIME, 6.5),
+                                    None => (Color32::from_rgb(0x26, 0x29, 0x31), SILVER_MUTED, 4.5),
+                                };
+                                draw_diamond(&painter, center, rad, fill, Stroke::new(1.2_f32, stroke_col));
+                                if let Some(cp) = clicked_pos {
+                                    if hit_rect.contains(cp) {
+                                        let target_id = if resolved
+                                            .as_ref()
+                                            .map(|s| s.from_incoming_override)
+                                            .unwrap_or(false)
+                                        {
+                                            next.clip.id.clone()
+                                        } else {
+                                            prev.clip.id.clone()
+                                        };
+                                        let msg = if let Some(ref s) = resolved {
+                                            let name = find_transition(&s.transition_id)
+                                                .map(|t| t.name)
+                                                .unwrap_or(&s.transition_id);
+                                            let tag = if s.from_incoming_override { "IN Override" } else { "Cut" };
+                                            format!("{tag} Transition: {name} ({}ms, {})", s.duration_ms, s.easing.label())
+                                        } else {
+                                            format!("Edit transition between {} → {}", prev.clip.display_name, next.clip.display_name)
+                                        };
+                                        hit_transition_seam = Some((target_id, msg));
+                                    }
                                 }
                             }
                         }
@@ -1253,7 +1353,12 @@ fn render_centered_multitrack_canvas(
                         row_y += audio_row_h;
                     }
 
-                    if let Some(sel) = hit_selection {
+                    if let Some((clip_id, banner)) = hit_transition_seam {
+                        state.selection = Selection::Video(clip_id);
+                        state.show_inspector = true;
+                        state.inspector_tab = InspectorTab::Transition;
+                        state.status_banner = banner;
+                    } else if let Some(sel) = hit_selection {
                         state.selection = sel;
                         if let Some(cut_t) = blade_cut_ms {
                             state.split_at_time(cut_t);

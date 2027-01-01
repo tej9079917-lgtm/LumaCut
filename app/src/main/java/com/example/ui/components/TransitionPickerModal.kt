@@ -78,6 +78,7 @@ import com.example.data.AddOnPackCatalog
 import com.example.model.FeatureHelpTopic
 import com.example.model.MainClip
 import com.example.model.TransitionCategory
+import com.example.model.TransitionEasing
 import com.example.model.TransitionSpec
 import com.example.model.TransitionType
 import com.example.model.TransitionVisualEvaluator
@@ -125,6 +126,9 @@ fun TransitionPickerModal(
     }
     var durationMs by remember(activeSeam?.second?.id, currentSpec.durationMs) {
         mutableStateOf(currentSpec.durationMs.coerceIn(200L, 2000L))
+    }
+    var selectedEasing by remember(activeSeam?.second?.id, currentSpec.easing) {
+        mutableStateOf(currentSpec.easing)
     }
     var activeCategory by remember { mutableStateOf(TransitionCategory.ALL) }
     var searchQuery by remember { mutableStateOf("") }
@@ -273,6 +277,7 @@ fun TransitionPickerModal(
             LiveTransitionPreviewStage(
                 transitionType = previewType,
                 durationMs = durationMs,
+                easing = selectedEasing,
                 isPlaying = isPreviewPlaying,
                 manualProgress = manualProgress,
                 onTogglePlay = { isPreviewPlaying = !isPreviewPlaying },
@@ -496,6 +501,38 @@ fun TransitionPickerModal(
                         ),
                         modifier = Modifier.testTag("transition_modal_duration_slider")
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Easing:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StudioMuted
+                        )
+                        TransitionEasing.entries.forEach { curve ->
+                            val isActive = selectedEasing == curve
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (isActive) CinemaAmber.copy(alpha = 0.22f) else StudioObsidian)
+                                    .border(1.dp, if (isActive) CinemaAmber else StudioBorder, RoundedCornerShape(7.dp))
+                                    .clickable { selectedEasing = curve }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("transition_modal_easing_${curve.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = curve.displayName,
+                                    fontSize = 10.sp,
+                                    color = if (isActive) CinemaAmber else StudioMuted,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -507,7 +544,7 @@ fun TransitionPickerModal(
                 OutlinedButton(
                     onClick = {
                         val seam = activeSeam ?: return@OutlinedButton
-                        val spec = TransitionSpec(previewType, durationMs)
+                        val spec = TransitionSpec(previewType, durationMs, selectedEasing)
                         onApplyTransition(seam.second.id, spec)
                         onPreviewOnTimeline(seam.second.id)
                         onDismiss()
@@ -516,7 +553,7 @@ fun TransitionPickerModal(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(0.95f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("transition_modal_preview_timeline")
                 ) {
                     Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = StudioTeal, modifier = Modifier.size(16.dp))
@@ -526,14 +563,14 @@ fun TransitionPickerModal(
 
                 OutlinedButton(
                     onClick = {
-                        onApplyToAllCuts(TransitionSpec(previewType, durationMs))
+                        onApplyToAllCuts(TransitionSpec(previewType, durationMs, selectedEasing))
                         onDismiss()
                     },
                     enabled = seams.isNotEmpty(),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .weight(0.95f)
-                        .height(46.dp)
+                        .height(48.dp)
                         .testTag("transition_modal_apply_all")
                 ) {
                     Icon(Icons.Rounded.DoneAll, contentDescription = null, tint = CinemaAmber, modifier = Modifier.size(15.dp))
@@ -544,7 +581,7 @@ fun TransitionPickerModal(
                 Button(
                     onClick = {
                         val seam = activeSeam ?: return@Button
-                        onApplyTransition(seam.second.id, TransitionSpec(previewType, durationMs))
+                        onApplyTransition(seam.second.id, TransitionSpec(previewType, durationMs, selectedEasing))
                         onDismiss()
                     },
                     enabled = activeSeam != null,
@@ -571,6 +608,7 @@ fun TransitionPickerModal(
 private fun LiveTransitionPreviewStage(
     transitionType: TransitionType,
     durationMs: Long,
+    easing: TransitionEasing,
     isPlaying: Boolean,
     manualProgress: Float,
     onTogglePlay: () -> Unit,
@@ -592,8 +630,8 @@ private fun LiveTransitionPreviewStage(
         label = "transition_progress"
     )
     val progress = if (isPlaying) animProgress else manualProgress
-    val visual = remember(transitionType, progress) {
-        TransitionVisualEvaluator.evaluate(transitionType, progress)
+    val visual = remember(transitionType, progress, easing) {
+        TransitionVisualEvaluator.evaluate(transitionType, progress, easing = easing)
     }
     val inIncomingHalf = progress >= 0.5f
 

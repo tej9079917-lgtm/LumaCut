@@ -67,7 +67,35 @@ enum class FilterPreset(
     BOLLYWOOD_GOLD("Bollywood Gold", 0xFFEAB308, "pack_filter_travel_creator"),
     DESERT_CINEMA("Desert Cinema", 0xFFEA580C, "pack_filter_travel_creator"),
     EMERALD_FOREST("Emerald Forest", 0xFF047857, "pack_filter_travel_creator"),
-    PASTEL_DREAM("Pastel Dream", 0xFFF472B6, "pack_filter_travel_creator")
+    PASTEL_DREAM("Pastel Dream", 0xFFF472B6, "pack_filter_travel_creator"),
+
+    // Expanded Built-In Film Stocks (4)
+    PORTRA_400("Portra 400", 0xFFE2B184),
+    CINESTILL_800T("CineStill 800T", 0xFF0E7490),
+    ILFORD_HP5("Ilford HP5", 0xFF94A3B8),
+    AGFA_VISTA("Agfa Vista", 0xFFEA580C),
+
+    // Expanded Built-In Travel & Landscapes (4)
+    COASTAL_BREEZE("Coastal Breeze", 0xFF0284C7),
+    ALPINE_CRISP("Alpine Crisp", 0xFF60A5FA),
+    AUTUMN_AMBER("Autumn Amber", 0xFFC2410C),
+    TROPICAL_LUSH("Tropical Lush", 0xFF16A34A),
+
+    // Expanded Built-In Moody & Cinema (4)
+    SILVER_GELATIN("Silver Gelatin", 0xFF52525B),
+    SHADOW_INDIGO("Shadow Indigo", 0xFF312E81),
+    CRIMSON_DUSK("Crimson Dusk", 0xFF9F1239),
+    AMBER_NOIR("Amber Noir", 0xFF78350F),
+
+    // Expanded Built-In Wedding & Skin-Safe (3)
+    WEDDING_AIRY("Wedding Airy", 0xFFFDE68A),
+    SOFT_IVORY("Soft Ivory", 0xFFF5E6D3),
+    SKIN_WARMTH("Skin Warmth", 0xFFE8A87C),
+
+    // Expanded Built-In Retro & Stylised (3)
+    SUPER_8_WARM("Super 8", 0xFFB45309),
+    POLAROID_600("Polaroid 600", 0xFFCA8A04),
+    FADED_CYANOTYPE("Cyanotype", 0xFF155E75)
 }
 
 enum class TransitionCategory(val label: String) {
@@ -182,7 +210,17 @@ enum class CanvasGradientPreset(
     SUNSET_GOLD("Sunset Gold", 0xFF5A2A0C, 0xFF160B18),
     VELVET_DUSK("Velvet Dusk", 0xFF2B133D, 0xFF0F172A),
     POLAR_ICE("Polar Ice", 0xFF112A46, 0xFF0A141F),
-    CARBON_MESH("Carbon", 0xFF262B36, 0xFF0C0E12)
+    CARBON_MESH("Carbon", 0xFF262B36, 0xFF0C0E12),
+    CYBER_AURORA("Cyber Aurora", 0xFF0F766E, 0xFF1E1B4B),
+    NEON_HORIZON("Neon Horizon", 0xFF9D174D, 0xFF0F172A),
+    FOREST_MIST("Forest Mist", 0xFF064E3B, 0xFF0A1210),
+    ROYAL_INDIGO("Royal Indigo", 0xFF312E81, 0xFF090D16),
+    TERRACOTTA_WARM("Terracotta", 0xFF7C2D12, 0xFF1C100C),
+    CHAMPAGNE_DUSK("Champagne", 0xFF78350F, 0xFF27272A),
+    DEEP_OCEAN("Deep Ocean", 0xFF0C4A6E, 0xFF020617),
+    PLUM_VELVET("Plum Velvet", 0xFF581C87, 0xFF180A20),
+    OBSIDIAN_AMBER("Studio Amber", 0xFF451A03, 0xFF0A0A0C),
+    SLATE_FROST("Slate Frost", 0xFF334155, 0xFF0F172A)
 }
 
 @JsonClass(generateAdapter = true)
@@ -279,7 +317,15 @@ enum class CaptionAnimationPreset(val displayName: String, val subtitle: String)
     NONE("None", "Clean static"),
     POP_IN("Pop-In", "Elastic punch"),
     ACTIVE_WORD_HIGHLIGHT("Word Pop", "Active word highlight"),
-    SLIDE_UP("Slide Up", "Smooth rise")
+    SLIDE_UP("Slide Up", "Smooth rise"),
+    WORD_GLOW("Word Glow", "Bright accent glow"),
+    KARAOKE_FILL("Karaoke Fill", "Progressive word sweep"),
+    BOX_POP("Box Pop", "Snappy boxed word"),
+    TYPE_REVEAL("Type Reveal", "Typewriter cadence"),
+    SLIDE_RISE("Slide Rise", "Float-in line"),
+    SHAKE_HYPE("Shake Hype", "Energetic punch"),
+    SOFT_FADE("Soft Fade", "Gentle cinema fade"),
+    CINEMA_SUB("Cinema Sub", "Classic subtle fade")
 }
 
 enum class SubtitleTransitionType(val displayName: String, val badge: String) {
@@ -419,7 +465,29 @@ enum class TextMotionPreset(
     SLIDE_LEFT("Slide In", "Lateral glide", 750L),
     POP_SPRING("Bounce Pop", "Spring scale", 800L),
     TRACKING_EXPAND("Cinema Spread", "Wide tracking", 1100L),
-    KINETIC_PULSE("Kinetic Pulse", "Snap & swing", 900L)
+    KINETIC_PULSE("Kinetic Pulse", "Snap & swing", 900L),
+    GLITCH_REVEAL("Glitch Reveal", "Digital jitter", 850L),
+    WAVE_FLOAT("Wave Float", "Gentle drift", 1200L),
+    BOUNCE_DROP("Bounce Drop", "Gravity hop", 900L),
+    BLUR_FOCUS("Focus Reveal", "Soft settle", 950L),
+    FLIP_3D("3D Flip", "Dynamic twist", 800L),
+    CINEMATIC_ZOOM("Cinema Zoom", "Hero scale-out", 1300L),
+    STAMP_SLAM("Stamp Slam", "Impact punch", 550L),
+    NEON_FLICKER("Neon Flicker", "Electric pulse", 950L),
+    WHIP_IN("Whip In", "Fast sweep", 600L),
+    SPLIT_MASK("Split Reveal", "Center unfold", 850L),
+    RUBBER_BAND("Rubber Band", "Elastic stretch snap", 750L),
+    ROTATE_DROP("Spin Drop", "Swinging drop-in", 850L),
+    SWING_HINGE("Hinge Swing", "Pendulum settle", 950L),
+    ELASTIC_SLIDE_RIGHT("Elastic Slide R", "Right overshoot", 800L),
+    ZOOM_OUT_SLAM("Hero Drop", "Massive pull-back", 650L),
+    SHUTTER_WIPE("Shutter Wipe", "Tight tracking snap", 700L),
+    HEARTBEAT_POP("Heartbeat", "Double rhythmic thump", 950L),
+    TILT_STOMP("Tilt Stomp", "Angled impact slam", 650L),
+    RIPPLE_CASCADE("Cascade Wave", "Floating letter wave", 1100L),
+    FLASH_REVEAL("Flash Pop", "Strobe impact cut", 550L),
+    CURTAIN_SPREAD("Curtain Spread", "Symmetrical reveal", 900L),
+    SPIRAL_IN("Spiral Entry", "Twirl zoom settle", 900L)
 }
 
 @JsonClass(generateAdapter = true)
@@ -526,11 +594,127 @@ data class ColorAdjustments(
     }
 }
 
+enum class TransitionEasing(val displayName: String) {
+    LINEAR("Linear"),
+    EASE_IN("Ease In"),
+    EASE_OUT("Ease Out"),
+    EASE_IN_OUT("Ease In/Out"),
+    BEZIER("Smooth Bezier"),
+    OVERSHOOT("Overshoot"),
+    BOUNCE("Bounce");
+
+    fun evaluate(rawT: Float): Float {
+        val t = rawT.coerceIn(0f, 1f)
+        return when (this) {
+            LINEAR -> t
+            EASE_IN -> t * t * t
+            EASE_OUT -> {
+                val inv = 1f - t
+                1f - inv * inv * inv
+            }
+            EASE_IN_OUT -> t * t * (3f - 2f * t)
+            BEZIER -> t * t * t * (t * (t * 6f - 15f) + 10f)
+            OVERSHOOT -> {
+                val c1 = 1.70158f
+                val c3 = c1 + 1f
+                val u = t - 1f
+                1f + c3 * u * u * u + c1 * u * u
+            }
+            BOUNCE -> {
+                val n1 = 7.5625f
+                val d1 = 2.75f
+                when {
+                    t < 1f / d1 -> n1 * t * t
+                    t < 2f / d1 -> {
+                        val u = t - 1.5f / d1
+                        n1 * u * u + 0.75f
+                    }
+                    t < 2.5f / d1 -> {
+                        val u = t - 2.25f / d1
+                        n1 * u * u + 0.9375f
+                    }
+                    else -> {
+                        val u = t - 2.625f / d1
+                        n1 * u * u + 0.984375f
+                    }
+                }
+            }
+        }
+    }
+}
+
 @JsonClass(generateAdapter = true)
 data class TransitionSpec(
     val type: TransitionType = TransitionType.NONE,
-    val durationMs: Long = 600L
+    val durationMs: Long = 600L,
+    val easing: TransitionEasing = TransitionEasing.EASE_IN_OUT
 )
+
+/**
+ * Safely clamps a requested transition duration so neither adjacent clip collapses
+ * or allows overlapping incoming/outgoing transitions to collide.
+ */
+fun clampTransitionDurationMs(requestedMs: Long, clipAMs: Long, clipBMs: Long): Long {
+    val shortest = minOf(clipAMs, clipBMs).coerceAtLeast(0L)
+    if (shortest < 220L || requestedMs <= 0L) return 0L
+    val maxSafe = ((shortest * 0.45).toLong()).coerceAtLeast(100L)
+    return requestedMs.coerceIn(100L, maxSafe)
+}
+
+/**
+ * Resolved transition for a cut seam between consecutive clips or Clip 0 opening.
+ */
+data class ResolvedTransitionSpec(
+    val spec: TransitionSpec,
+    val clampedDurationMs: Long,
+    val fromIncomingOverride: Boolean = false
+)
+
+/**
+ * Resolves the active transition between [prevClip] and [nextClip].
+ * A non-NONE [MainClip.incomingTransition] on [nextClip] takes precedence over
+ * [prevClip.transitionToNext].
+ */
+fun resolveSeamTransition(prevClip: MainClip, nextClip: MainClip): ResolvedTransitionSpec? {
+    val incoming = nextClip.incomingTransition
+    if (incoming.type != TransitionType.NONE && incoming.durationMs > 0L) {
+        val dur = clampTransitionDurationMs(incoming.durationMs, prevClip.durationMs, nextClip.durationMs)
+        if (dur > 0L) {
+            return ResolvedTransitionSpec(
+                spec = incoming.copy(durationMs = dur),
+                clampedDurationMs = dur,
+                fromIncomingOverride = true
+            )
+        }
+    }
+    val outgoing = prevClip.transitionToNext
+    if (outgoing.type != TransitionType.NONE && outgoing.durationMs > 0L) {
+        val dur = clampTransitionDurationMs(outgoing.durationMs, prevClip.durationMs, nextClip.durationMs)
+        if (dur > 0L) {
+            return ResolvedTransitionSpec(
+                spec = outgoing.copy(durationMs = dur),
+                clampedDurationMs = dur,
+                fromIncomingOverride = false
+            )
+        }
+    }
+    return null
+}
+
+/**
+ * Resolves an opening incoming transition on the very first clip (Clip 0).
+ */
+fun resolveOpeningTransition(firstClip: MainClip): ResolvedTransitionSpec? {
+    val incoming = firstClip.incomingTransition
+    if (incoming.type == TransitionType.NONE || incoming.durationMs <= 0L) return null
+    val dur = clampTransitionDurationMs(incoming.durationMs, firstClip.durationMs, firstClip.durationMs)
+    if (dur <= 0L) return null
+    return ResolvedTransitionSpec(
+        spec = incoming.copy(durationMs = dur),
+        clampedDurationMs = dur,
+        fromIncomingOverride = true
+    )
+}
 
 enum class VoiceEffectPreset(
     val displayName: String,
@@ -544,7 +728,15 @@ enum class VoiceEffectPreset(
     RADIO("Radio", 1.0f, "Walkie-talkie"),
     ECHO_HALL("Echo Hall", 1.0f, "Studio hall delay"),
     MONSTER("Monster", 0.58f, "Ultra-deep growl"),
-    STUDIO_CLARITY("Broadcast", 1.02f, "Warm studio mic")
+    STUDIO_CLARITY("Broadcast", 1.02f, "Warm studio mic"),
+    PODCAST_WARM("Podcast Warm", 0.98f, "Rich close-mic"),
+    DE_MUDDY("De-Muddy", 1.0f, "Crisp vocal cut"),
+    TELEPHONE("Telephone", 1.0f, "Vintage landline"),
+    MEGAPHONE("Megaphone", 1.0f, "Stadium bullhorn"),
+    STADIUM_ECHO("Stadium", 1.0f, "Wide arena slap"),
+    UNDERWATER("Underwater", 0.92f, "Muffled submerge"),
+    CRISP_ASMR("Crisp ASMR", 1.0f, "Airy bright voice"),
+    LOFI_TAPE("Lo-Fi Tape", 0.96f, "Warm vinyl dust")
 }
 
 enum class FxType(val displayName: String, val badge: String) {
@@ -559,7 +751,19 @@ enum class FxType(val displayName: String, val badge: String) {
     LENS_DISTORTION("Fisheye", "Optic Warp"),
     CAMERA_SHAKE("Cam Shake", "Handheld"),
     KALEIDOSCOPE("Kaleido", "Mirror Prism"),
-    DUOTONE_HALFTONE("Duotone", "Ink Print")
+    DUOTONE_HALFTONE("Duotone", "Ink Print"),
+    FILM_BURN("Film Burn", "Amber Flash"),
+    HALATION("Halation", "Red Edge Glow"),
+    CRT_SCANLINES("CRT Lines", "Retro Monitor"),
+    NIGHT_VISION("Night Vis", "Green Scope"),
+    THERMAL("Thermal", "Heat Map"),
+    RADIAL_BLUR("Zoom Blur", "Action Spin"),
+    PRISM_SPLIT("Prism", "Glass Refract"),
+    SHARPEN_CRISP("Sharpen", "Detail Pop"),
+    SEPIA_NOIR_FX("Silver Ink", "Archival Tone"),
+    BLUEPRINT("Blueprint", "Cyan Edge"),
+    NEGATIVE("Negative", "Film Invert"),
+    STARLIGHT("Starlight", "Soft Sparkle")
 }
 
 enum class FxShape(val displayName: String) {
@@ -827,6 +1031,7 @@ data class MainClip(
     val filterIntensity: Float = 1f,
     val colorAdjustments: ColorAdjustments = ColorAdjustments(),
     val transitionToNext: TransitionSpec = TransitionSpec(),
+    val incomingTransition: TransitionSpec = TransitionSpec(),
     val thumbnailPath: String? = null,
     val playbackSpeed: Float = 1.0f,        // 0.25f .. 4.0f
     val pitchShiftSemitones: Float = 0f,    // -12f .. +12f
@@ -968,10 +1173,13 @@ data class ClipTimeRange(
 )
 
 data class ActiveTransitionWindow(
-    val fromClip: MainClip,
+    val fromClip: MainClip?, // null for Clip 0 opening transition
     val toClip: MainClip,
     val transition: TransitionSpec,
-    val progress: Float // 0f..1f across the transition seam
+    val progress: Float, // linear 0f..1f across the transition window
+    val easedProgress: Float = transition.easing.evaluate(progress),
+    val isOpening: Boolean = false,
+    val fromIncomingOverride: Boolean = false
 )
 
 enum class SplitScreenLayout(val displayName: String, val subtitle: String) {
@@ -1096,19 +1304,47 @@ data class TimelineDocument(
 
     fun activeTransitionAt(timeMs: Long): ActiveTransitionWindow? {
         val ranges = mainClipRanges()
+        if (ranges.isEmpty()) return null
+        // 1. Opening incoming transition on Clip 0
+        val first = ranges.first()
+        val opening = resolveOpeningTransition(first.clip)
+        if (opening != null) {
+            val windowStart = first.startMs
+            val windowEnd = first.startMs + opening.clampedDurationMs
+            if (timeMs in windowStart..windowEnd && windowEnd > windowStart) {
+                val raw = ((timeMs - windowStart).toFloat() / (windowEnd - windowStart).toFloat()).coerceIn(0f, 1f)
+                return ActiveTransitionWindow(
+                    fromClip = null,
+                    toClip = first.clip,
+                    transition = opening.spec,
+                    progress = raw,
+                    easedProgress = opening.spec.easing.evaluate(raw),
+                    isOpening = true,
+                    fromIncomingOverride = true
+                )
+            }
+        }
+        // 2. Seam transitions between adjacent clips (incoming override wins over outgoing)
         for (i in 0 until ranges.size - 1) {
             val current = ranges[i]
             val next = ranges[i + 1]
-            val spec = current.clip.transitionToNext
-            if (spec.type == TransitionType.NONE || spec.durationMs <= 0L) continue
-            val half = (spec.durationMs / 2L).coerceAtMost(minOf(current.clip.durationMs, next.clip.durationMs) / 2L)
+            val resolved = resolveSeamTransition(current.clip, next.clip) ?: continue
+            val half = resolved.clampedDurationMs / 2L
             if (half <= 0L) continue
             val seam = current.endMs
             val windowStart = seam - half
             val windowEnd = seam + half
-            if (timeMs in windowStart..windowEnd) {
-                val progress = ((timeMs - windowStart).toFloat() / (windowEnd - windowStart).toFloat()).coerceIn(0f, 1f)
-                return ActiveTransitionWindow(current.clip, next.clip, spec, progress)
+            if (timeMs in windowStart..windowEnd && windowEnd > windowStart) {
+                val raw = ((timeMs - windowStart).toFloat() / (windowEnd - windowStart).toFloat()).coerceIn(0f, 1f)
+                return ActiveTransitionWindow(
+                    fromClip = current.clip,
+                    toClip = next.clip,
+                    transition = resolved.spec,
+                    progress = raw,
+                    easedProgress = resolved.spec.easing.evaluate(raw),
+                    isOpening = false,
+                    fromIncomingOverride = resolved.fromIncomingOverride
+                )
             }
         }
         return null

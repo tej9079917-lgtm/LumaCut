@@ -1,8 +1,10 @@
 use crate::catalog::find_effect;
 use crate::models::{
-    evaluate_clip_transform, AiProviderKind, ContainerFormat, EncoderMode, EvaluatedTransform,
+    evaluate_clip_transform, resolve_opening_transition, resolve_v1_seam_transition,
+    AiProviderKind, ContainerFormat, EasingCurve, EncoderMode, EvaluatedTransform,
     LogoEntrancePreset, MediaAsset, MediaKind, OutroExitMotion, OutroMotion, ProjectDocument,
-    RenderJob, RenderRangeMode, SubtitleCue, TextOverlay, VideoClip, VideoCodec, WatermarkPosition,
+    RenderJob, RenderRangeMode, ResolvedTransitionSpec, SubtitleCue, TextOverlay, VideoClip,
+    VideoCodec, WatermarkPosition,
 };
 use crate::theme::find_system_unicode_font_path;
 use sha2::{Digest, Sha256};
@@ -670,22 +672,21 @@ pub fn build_render_ffmpeg_args(
 
     let mut input_idx = 0usize;
     let mut filter_parts = Vec::<String>::new();
-    let mut v1_labels = Vec::<(String, u64, Option<String>, u64)>::new();
+    let mut v1_labels = Vec::<(String, u64)>::new();
     let mut audio_mix_labels = Vec::<String>::new();
 
-    // Pre-compute exact xfade-adjusted V1 audio start times & crossfade durations so V1 audio
-    // stays frame-locked to video across every transition cut.
-    let v1_xfade_specs: Vec<(u64, Option<String>, u64)> = v1_clips
-        .iter()
-        .map(|p| {
-            (
-                p.clip.duration_ms(),
-                p.clip.transition_id.clone(),
-                p.clip.transition_duration_ms,
-            )
-        })
+    // Resolve opening incoming transition (Clip 0) and exact seam transitions (Clip i -> Clip i+1)
+    // using the same single-source-of-truth resolver as live preview (eliminates off-by-one shifts).
+    let v1_opening = v1_clips
+        .first()
+        .and_then(|p| resolve_opening_transition(&p.clip));
+    let v1_seams: Vec<Option<ResolvedTransitionSpec>> = v1_clips
+        .windows(2)
+        .map(|w| resolve_v1_seam_transition(&w[0].clip, &w[1].clip))
         .collect();
-    let v1_audio_schedule = compute_xfade_audio_schedule(&v1_xfade_specs);
+    let v1_durations_ms: Vec<u64> = v1_clips.iter().map(|p| p.clip.duration_ms()).collect();
+    let v1_audio_schedule =
+        compute_xfade_audio_schedule(&v1_durations_ms, &v1_seams, v1_opening.as_ref());
 
     for (clip_i, p) in v1_clips.iter().enumerate() {
         let c = &p.clip;
@@ -713,7 +714,7 @@ pub fn build_render_ffmpeg_args(
 
         let eval = evaluate_clip_transform(c, 0);
         let mut vf = vec![format!(
-            "scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps}"
+            "scale={out_w}:{out_h}:force_original_aspect_ratio=decrease,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={fps},settb=AVTB"
         )];
         if (c.speed - 1.0).abs() > 0.02 {
             vf.push(format!("setpts=PTS/{:.3}", c.speed.clamp(0.25, 4.0)));
@@ -788,16 +789,25 @@ pub fn build_render_ffmpeg_args(
         // Compile Color Node Graph & VFX Node Graph directly into export!
         vf.extend(c.color_graph.compile_vf());
         vf.extend(c.vfx_graph.compile_vf());
+        // Apply first-clip opening incoming transition (e.g. Fade In / Dip from White)
+        if clip_i == 0 {
+            if let Some(ref op) = v1_opening {
+                if lookup_xfade_name(&op.transition_id).is_some() {
+                    let d_s = (op.duration_ms as f64 / 1000.0)
+                        .clamp(0.10, ((c.duration_ms() as f64 / 1000.0) * 0.45).max(0.10));
+                    if op.transition_id == "tr_fadewhite" || op.transition_id == "tr_fadefast" {
+                        vf.push(format!("fade=t=in:st=0:d={d_s:.3}:c=white"));
+                    } else {
+                        vf.push(format!("fade=t=in:st=0:d={d_s:.3}"));
+                    }
+                }
+            }
+        }
         vf.push("format=yuv420p".to_string());
 
         let v_lbl = format!("vbase{idx}");
         filter_parts.push(format!("[{idx}:v]{}[{v_lbl}]", vf.join(",")));
-        v1_labels.push((
-            v_lbl,
-            c.duration_ms(),
-            c.transition_id.clone(),
-            c.transition_duration_ms,
-        ));
+        v1_labels.push((v_lbl, c.duration_ms()));
 
         if c.has_audio_stream && !c.is_muted && !doc.mute_all_imported_videos && !seq.master_muted {
             let mut af = vec![format!("volume={:.2}", c.volume.clamp(0.0, 2.0))];
@@ -847,24 +857,28 @@ pub fn build_render_ffmpeg_args(
     } else {
         let mut acc_lbl = v1_labels[0].0.clone();
         let mut acc_dur_s = v1_labels[0].1 as f64 / 1000.0;
-        for (step, (next_lbl, next_dur_ms, tr_id, tr_dur_ms)) in
-            v1_labels.iter().skip(1).enumerate()
-        {
+        for (step, seam_opt) in v1_seams.iter().enumerate() {
+            let (ref next_lbl, next_dur_ms) = v1_labels[step + 1];
+            let next_dur_s = next_dur_ms as f64 / 1000.0;
             let out_lbl = format!("vx{step}");
-            if let Some(tr_name) = tr_id.as_deref().and_then(lookup_xfade_name) {
-                let d_s = ((*tr_dur_ms as f64) / 1000.0)
-                    .clamp(0.15, (acc_dur_s * 0.45).max(0.15));
-                let offset_s = (acc_dur_s - d_s).max(0.0);
-                filter_parts.push(format!(
-                    "[{acc_lbl}][{next_lbl}]xfade=transition={tr_name}:duration={d_s:.3}:offset={offset_s:.3}[{out_lbl}]"
-                ));
-                acc_dur_s += (*next_dur_ms as f64 / 1000.0) - d_s;
-            } else {
-                filter_parts.push(format!(
-                    "[{acc_lbl}][{next_lbl}]concat=n=2:v=1:a=0[{out_lbl}]"
-                ));
-                acc_dur_s += *next_dur_ms as f64 / 1000.0;
+            if let Some(seam) = seam_opt {
+                if let Some(tr_name) = lookup_xfade_name(&seam.transition_id) {
+                    let max_d = (acc_dur_s.min(next_dur_s) * 0.45).max(0.0);
+                    if max_d >= 0.10 {
+                        let d_s = (seam.duration_ms as f64 / 1000.0).clamp(0.10, max_d);
+                        let offset_s = (acc_dur_s - d_s).max(0.0);
+                        let xf = format_xfade_filter(tr_name, d_s, offset_s, seam.easing);
+                        filter_parts.push(format!("[{acc_lbl}][{next_lbl}]{xf}[{out_lbl}]"));
+                        acc_dur_s += next_dur_s - d_s;
+                        acc_lbl = out_lbl;
+                        continue;
+                    }
+                }
             }
+            filter_parts.push(format!(
+                "[{acc_lbl}][{next_lbl}]concat=n=2:v=1:a=0[{out_lbl}]"
+            ));
+            acc_dur_s += next_dur_s;
             acc_lbl = out_lbl;
         }
         acc_lbl
@@ -1779,36 +1793,84 @@ pub fn build_atempo_chain(speed: f32) -> Vec<String> {
     chain
 }
 
-/// Computes `(effective_start_ms, fade_in_ms, fade_out_ms)` for each V1 clip accounting for
-/// `xfade` transition overlaps so V1 audio never drifts out of sync after transitions.
+/// Formats an FFmpeg `xfade` filter string, baking easing polynomials into `fade` transitions
+/// via `transition=custom` while preserving native shapes on all 49 named presets.
+pub fn format_xfade_filter(
+    xfade_name: &str,
+    duration_s: f64,
+    offset_s: f64,
+    easing: EasingCurve,
+) -> String {
+    if xfade_name == "fade" {
+        let expr = match easing {
+            EasingCurve::Linear => Some("A*(1-P)+B*P"),
+            EasingCurve::EaseIn => Some("A*(1-P*P*P)+B*P*P*P"),
+            EasingCurve::EaseOut => Some("A*pow(1-P,3)+B*(1-pow(1-P,3))"),
+            EasingCurve::EaseInOut | EasingCurve::Bezier => {
+                Some("A*(1-P*P*(3-2*P))+B*P*P*(3-2*P)")
+            }
+            EasingCurve::Overshoot | EasingCurve::Bounce => None,
+        };
+        if let Some(e) = expr {
+            return format!(
+                "xfade=transition=custom:duration={duration_s:.3}:offset={offset_s:.3}:expr='{e}'"
+            );
+        }
+    }
+    format!("xfade=transition={xfade_name}:duration={duration_s:.3}:offset={offset_s:.3}")
+}
+
+/// Computes `(effective_start_ms, fade_in_ms, fade_out_ms)` for each V1 clip from exact
+/// seam-indexed transitions (`seams.len() == durations_ms.len().saturating_sub(1)`) and an
+/// optional Clip 0 opening transition, keeping V1 audio frame-locked to `xfade`.
 pub fn compute_xfade_audio_schedule(
-    clips: &[(u64, Option<String>, u64)],
+    durations_ms: &[u64],
+    seams: &[Option<ResolvedTransitionSpec>],
+    opening: Option<&ResolvedTransitionSpec>,
 ) -> Vec<(u64, u64, u64)> {
-    if clips.is_empty() {
+    if durations_ms.is_empty() {
         return Vec::new();
     }
-    let mut starts_ms = vec![0u64; clips.len()];
-    let mut fade_in_ms = vec![0u64; clips.len()];
-    let mut fade_out_ms = vec![0u64; clips.len()];
+    let mut starts_ms = vec![0u64; durations_ms.len()];
+    let mut fade_in_ms = vec![0u64; durations_ms.len()];
+    let mut fade_out_ms = vec![0u64; durations_ms.len()];
 
-    let mut acc_dur_s = clips[0].0 as f64 / 1000.0;
-    for i in 1..clips.len() {
-        let (next_dur_ms, ref tr_id, tr_dur_ms) = clips[i];
-        if tr_id.as_deref().and_then(lookup_xfade_name).is_some() {
-            let d_s = ((tr_dur_ms as f64) / 1000.0).clamp(0.15, (acc_dur_s * 0.45).max(0.15));
-            let offset_s = (acc_dur_s - d_s).max(0.0);
-            let d_ms = (d_s * 1000.0).round() as u64;
-            starts_ms[i] = (offset_s * 1000.0).round() as u64;
-            fade_out_ms[i - 1] = d_ms;
-            fade_in_ms[i] = d_ms;
-            acc_dur_s += (next_dur_ms as f64 / 1000.0) - d_s;
-        } else {
-            starts_ms[i] = (acc_dur_s * 1000.0).round() as u64;
-            acc_dur_s += next_dur_ms as f64 / 1000.0;
+    if let Some(op) = opening {
+        if lookup_xfade_name(&op.transition_id).is_some() {
+            let max_op = ((durations_ms[0] as f64) * 0.45).round() as u64;
+            if max_op >= 100 {
+                fade_in_ms[0] = op.duration_ms.clamp(100, max_op);
+            }
         }
     }
 
-    (0..clips.len())
+    let mut acc_dur_s = durations_ms[0] as f64 / 1000.0;
+    for i in 1..durations_ms.len() {
+        let next_dur_s = durations_ms[i] as f64 / 1000.0;
+        let seam_opt = seams.get(i - 1).and_then(|o| o.as_ref());
+        let mut applied = false;
+        if let Some(seam) = seam_opt {
+            if lookup_xfade_name(&seam.transition_id).is_some() {
+                let max_d = acc_dur_s.min(next_dur_s) * 0.45;
+                if max_d >= 0.10 {
+                    let d_s = (seam.duration_ms as f64 / 1000.0).clamp(0.10, max_d);
+                    let offset_s = (acc_dur_s - d_s).max(0.0);
+                    let d_ms = (d_s * 1000.0).round() as u64;
+                    starts_ms[i] = (offset_s * 1000.0).round() as u64;
+                    fade_out_ms[i - 1] = d_ms;
+                    fade_in_ms[i] = d_ms;
+                    acc_dur_s += next_dur_s - d_s;
+                    applied = true;
+                }
+            }
+        }
+        if !applied {
+            starts_ms[i] = (acc_dur_s * 1000.0).round() as u64;
+            acc_dur_s += next_dur_s;
+        }
+    }
+
+    (0..durations_ms.len())
         .map(|i| (starts_ms[i], fade_in_ms[i], fade_out_ms[i]))
         .collect()
 }
@@ -2058,15 +2120,44 @@ mod tests {
 
     #[test]
     fn xfade_audio_schedule_keeps_clips_synced_across_transitions() {
-        let sched = compute_xfade_audio_schedule(&[
-            (5_000, None, 0),
-            (4_000, Some("tr_fade".to_string()), 1_000),
-            (3_000, None, 0),
-        ]);
+        let opening = ResolvedTransitionSpec {
+            transition_id: "tr_fadeblack".to_string(),
+            duration_ms: 500,
+            easing: EasingCurve::EaseOut,
+            from_incoming_override: true,
+        };
+        let seams = vec![
+            Some(ResolvedTransitionSpec {
+                transition_id: "tr_fade".to_string(),
+                duration_ms: 1_000,
+                easing: EasingCurve::EaseInOut,
+                from_incoming_override: false,
+            }),
+            None,
+        ];
+        let sched = compute_xfade_audio_schedule(&[5_000, 4_000, 3_000], &seams, Some(&opening));
         assert_eq!(sched.len(), 3);
-        assert_eq!(sched[0], (0, 0, 1_000));
+        assert_eq!(sched[0], (0, 500, 1_000));
         assert_eq!(sched[1], (4_000, 1_000, 0));
         assert_eq!(sched[2], (8_000, 0, 0));
+
+        // Short incoming clip clamps overlap safely to <= 45% of its length
+        let short_seams = vec![Some(ResolvedTransitionSpec {
+            transition_id: "tr_wipeleft".to_string(),
+            duration_ms: 2_000,
+            easing: EasingCurve::Linear,
+            from_incoming_override: false,
+        })];
+        let short_sched = compute_xfade_audio_schedule(&[5_000, 1_000], &short_seams, None);
+        assert_eq!(short_sched[0], (0, 0, 450));
+        assert_eq!(short_sched[1], (4_550, 450, 0));
+
+        // Fade easing compiles into custom xfade expression while named wipes stay native
+        let custom = format_xfade_filter("fade", 0.8, 4.2, EasingCurve::EaseIn);
+        assert!(custom.contains("transition=custom"));
+        assert!(custom.contains("P*P*P"));
+        let wipe = format_xfade_filter("wipeleft", 0.6, 3.4, EasingCurve::EaseOut);
+        assert_eq!(wipe, "xfade=transition=wipeleft:duration=0.600:offset=3.400");
     }
 
     #[test]

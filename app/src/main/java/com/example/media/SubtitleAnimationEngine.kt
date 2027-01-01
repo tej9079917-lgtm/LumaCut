@@ -95,8 +95,16 @@ object SubtitleAnimationEngine {
         // Legacy fallback if entranceAnimation is NONE and user picked POP_IN/SLIDE_UP
         val effectiveIn = if (caption.entranceAnimation == SubtitleTransitionType.NONE) {
             when (caption.animationPreset) {
-                CaptionAnimationPreset.POP_IN -> SubtitleTransitionType.POP
+                CaptionAnimationPreset.POP_IN,
+                CaptionAnimationPreset.BOX_POP -> SubtitleTransitionType.POP
                 CaptionAnimationPreset.SLIDE_UP -> SubtitleTransitionType.SLIDE_UP
+                CaptionAnimationPreset.SLIDE_RISE -> SubtitleTransitionType.WAVE_RISE
+                CaptionAnimationPreset.TYPE_REVEAL -> SubtitleTransitionType.TYPEWRITER
+                CaptionAnimationPreset.SHAKE_HYPE -> SubtitleTransitionType.GLITCH_RGB
+                CaptionAnimationPreset.SOFT_FADE,
+                CaptionAnimationPreset.CINEMA_SUB -> SubtitleTransitionType.FADE
+                CaptionAnimationPreset.WORD_GLOW -> SubtitleTransitionType.ZOOM_IN
+                CaptionAnimationPreset.KARAOKE_FILL -> SubtitleTransitionType.FADE
                 else -> SubtitleTransitionType.NONE
             }
         } else {

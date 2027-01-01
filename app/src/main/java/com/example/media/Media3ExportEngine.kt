@@ -57,8 +57,11 @@ import com.example.model.StudioFont
 import com.example.model.TextMotionEvaluator
 import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
+import com.example.model.TransitionEasing
 import com.example.model.TransitionType
 import com.example.model.VoiceEffectPreset
+import com.example.model.resolveOpeningTransition
+import com.example.model.resolveSeamTransition
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -349,8 +352,32 @@ class Media3ExportEngine(private val context: Context) {
 
         val mainEditedItems = ranges.mapIndexed { idx, range ->
             val clip = range.clip
-            val incomingTransition = if (idx > 0) ranges[idx - 1].clip.transitionToNext else null
-            val outgoingTransition = if (idx < ranges.lastIndex) clip.transitionToNext else null
+            val incomingResolved = if (idx == 0) {
+                resolveOpeningTransition(clip)
+            } else {
+                resolveSeamTransition(ranges[idx - 1].clip, clip)
+            }
+            val outgoingResolved = if (idx < ranges.lastIndex) {
+                resolveSeamTransition(clip, ranges[idx + 1].clip)
+            } else {
+                null
+            }
+            val incomingTransition = incomingResolved?.spec
+            val outgoingTransition = outgoingResolved?.spec
+            val rawInUs = when {
+                incomingResolved == null -> 0L
+                idx == 0 -> incomingResolved.clampedDurationMs * 1000L
+                else -> (incomingResolved.clampedDurationMs / 2L) * 1000L
+            }
+            val rawOutUs = if (outgoingResolved == null) {
+                0L
+            } else {
+                (outgoingResolved.clampedDurationMs / 2L) * 1000L
+            }
+            val clipDurUs = clip.durationMs * 1000L
+            val maxHalfUs = (clipDurUs * 0.48).toLong().coerceAtLeast(0L)
+            val safeIncomingDurUs = rawInUs.coerceIn(0L, if (idx == 0 && outgoingResolved == null) clipDurUs else maxHalfUs)
+            val safeOutgoingDurUs = rawOutUs.coerceIn(0L, maxHalfUs)
 
             val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.uri))
             if (clip.mediaType == MainMediaType.VIDEO) {
@@ -396,6 +423,8 @@ class Media3ExportEngine(private val context: Context) {
                 isColorTransition(inType) ||
                 isColorTransition(outType)
 
+            val inEasing = incomingTransition?.easing ?: TransitionEasing.EASE_IN_OUT
+            val outEasing = outgoingTransition?.easing ?: TransitionEasing.EASE_IN_OUT
             if (needsColorOrFade) {
                 val primaryOnly = clip.colorAdjustments.copy(
                     highlights = 0f,
@@ -417,11 +446,13 @@ class Media3ExportEngine(private val context: Context) {
                     TransitionAndGradeRgbMatrix(
                         clip = clip,
                         baseGl4x4 = baseGl4x4,
-                        clipDurationUs = clip.durationMs * 1000L,
+                        clipDurationUs = clipDurUs,
                         incomingType = inType,
-                        incomingDurUs = ((incomingTransition?.durationMs ?: 0L) / 2L) * 1000L,
+                        incomingDurUs = safeIncomingDurUs,
+                        incomingEasing = inEasing,
                         outgoingType = outType,
-                        outgoingDurUs = ((outgoingTransition?.durationMs ?: 0L) / 2L) * 1000L
+                        outgoingDurUs = safeOutgoingDurUs,
+                        outgoingEasing = outEasing
                     )
                 )
             }
@@ -433,19 +464,17 @@ class Media3ExportEngine(private val context: Context) {
 
             // 3. Geometric & Cinema FX transition motion (incoming & outgoing seams)
             if (isMotionTransition(inType) || isMotionTransition(outType)) {
-                val inHalfUs = if (isMotionTransition(inType)) {
-                    ((incomingTransition?.durationMs ?: 600L) / 2L).coerceAtLeast(150L) * 1000L
-                } else 0L
-                val outHalfUs = if (isMotionTransition(outType)) {
-                    ((outgoingTransition?.durationMs ?: 600L) / 2L).coerceAtLeast(150L) * 1000L
-                } else 0L
+                val inHalfUs = if (isMotionTransition(inType)) safeIncomingDurUs else 0L
+                val outHalfUs = if (isMotionTransition(outType)) safeOutgoingDurUs else 0L
                 videoEffects.add(
                     createMotionTransitionEffect(
-                        clipDurationUs = clip.durationMs * 1000L,
+                        clipDurationUs = clipDurUs,
                         incomingType = inType,
                         incomingDurUs = inHalfUs,
+                        incomingEasing = inEasing,
                         outgoingType = outType,
-                        outgoingDurUs = outHalfUs
+                        outgoingDurUs = outHalfUs,
+                        outgoingEasing = outEasing
                     )
                 )
             }
@@ -830,13 +859,15 @@ class Media3ExportEngine(private val context: Context) {
         clipDurationUs: Long,
         incomingType: TransitionType,
         incomingDurUs: Long,
+        incomingEasing: TransitionEasing,
         outgoingType: TransitionType,
-        outgoingDurUs: Long
+        outgoingDurUs: Long,
+        outgoingEasing: TransitionEasing
     ): MatrixTransformation = MatrixTransformation { presentationTimeUs ->
         val matrix = Matrix()
         if (incomingDurUs > 0L && presentationTimeUs < incomingDurUs) {
             val t = (presentationTimeUs.toFloat() / incomingDurUs.toFloat()).coerceIn(0f, 1f)
-            val eased = 1f - (1f - t) * (1f - t) * (1f - t)
+            val eased = incomingEasing.evaluate(t)
             val inv = 1f - eased
             when (incomingType) {
                 TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> matrix.postTranslate(inv * 2f, 0f)
@@ -940,7 +971,7 @@ class Media3ExportEngine(private val context: Context) {
             val remaining = (clipDurationUs - presentationTimeUs).coerceAtLeast(0L)
             if (remaining < outgoingDurUs) {
                 val p = (1f - remaining.toFloat() / outgoingDurUs.toFloat()).coerceIn(0f, 1f)
-                val eased = p * p * p
+                val eased = outgoingEasing.evaluate(p)
                 when (outgoingType) {
                     TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> matrix.postTranslate(-eased * 1.35f, 0f)
                     TransitionType.SLIDE_RIGHT, TransitionType.PUSH_RIGHT -> matrix.postTranslate(eased * 1.35f, 0f)
@@ -1066,8 +1097,10 @@ class Media3ExportEngine(private val context: Context) {
         private val clipDurationUs: Long,
         private val incomingType: TransitionType,
         private val incomingDurUs: Long,
+        private val incomingEasing: TransitionEasing,
         private val outgoingType: TransitionType,
-        private val outgoingDurUs: Long
+        private val outgoingDurUs: Long,
+        private val outgoingEasing: TransitionEasing
     ) : RgbMatrix {
         override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
             val localMs = (presentationTimeUs / 1000L).coerceIn(0L, clip.durationMs)
@@ -1083,12 +1116,14 @@ class Media3ExportEngine(private val context: Context) {
                 val s = seamStrength.coerceIn(0f, 1f)
                 when (type) {
                     TransitionType.CROSSFADE,
-                    TransitionType.DIP_TO_BLACK,
+                    TransitionType.DIP_TO_BLACK -> {
+                        dimFactor = minOf(dimFactor, 1f - s)
+                    }
                     TransitionType.IRIS_CIRCLE,
                     TransitionType.DIAMOND_WIPE,
                     TransitionType.HEART_WIPE,
                     TransitionType.STARBURST_WIPE -> {
-                        dimFactor = minOf(dimFactor, 1f - s)
+                        dimFactor = minOf(dimFactor, 1f - 0.35f * s)
                     }
                     TransitionType.DIP_TO_WHITE,
                     TransitionType.LUMA_FADE,
@@ -1136,7 +1171,7 @@ class Media3ExportEngine(private val context: Context) {
                     TransitionType.CROSS_BLUR,
                     TransitionType.WHIP_PAN,
                     TransitionType.WHIP_PAN_UP -> {
-                        dimFactor = minOf(dimFactor, 1f - 0.35f * s)
+                        dimFactor = minOf(dimFactor, 1f - 0.20f * s)
                     }
                     else -> Unit
                 }
@@ -1144,14 +1179,16 @@ class Media3ExportEngine(private val context: Context) {
 
             if (incomingDurUs > 0L && presentationTimeUs < incomingDurUs) {
                 val t = (presentationTimeUs.toFloat() / incomingDurUs.toFloat()).coerceIn(0f, 1f)
-                applySeamColor(incomingType, seamStrength = 1f - t, phase = t)
+                val eased = incomingEasing.evaluate(t).coerceIn(0f, 1f)
+                applySeamColor(incomingType, seamStrength = 1f - eased, phase = t)
             }
 
             if (outgoingDurUs > 0L && clipDurationUs > 0L) {
                 val remaining = (clipDurationUs - presentationTimeUs).coerceAtLeast(0L)
                 if (remaining < outgoingDurUs) {
-                    val t = (remaining.toFloat() / outgoingDurUs.toFloat()).coerceIn(0f, 1f)
-                    applySeamColor(outgoingType, seamStrength = 1f - t, phase = 1f - t)
+                    val p = (1f - remaining.toFloat() / outgoingDurUs.toFloat()).coerceIn(0f, 1f)
+                    val eased = outgoingEasing.evaluate(p).coerceIn(0f, 1f)
+                    applySeamColor(outgoingType, seamStrength = eased, phase = p)
                 }
             }
 
@@ -1283,7 +1320,11 @@ class Media3ExportEngine(private val context: Context) {
 
         override fun getBitmap(presentationTimeUs: Long): Bitmap {
             val globalTimeMs = clipGlobalStartMs + (presentationTimeUs / 1000L)
-            val targetWordIdx = if (caption.animationPreset == CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT && words.isNotEmpty()) {
+            val wordMode = caption.animationPreset == CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT ||
+                caption.animationPreset == CaptionAnimationPreset.WORD_GLOW ||
+                caption.animationPreset == CaptionAnimationPreset.KARAOKE_FILL ||
+                caption.animationPreset == CaptionAnimationPreset.BOX_POP
+            val targetWordIdx = if (wordMode && words.isNotEmpty()) {
                 val frac = ((globalTimeMs - caption.startTimeMs).toFloat() / caption.durationMs.toFloat()).coerceIn(0f, 0.999f)
                 (frac * words.size).toInt().coerceIn(0, words.lastIndex)
             } else {
@@ -1316,14 +1357,30 @@ class Media3ExportEngine(private val context: Context) {
             var extraY = 0f
 
             when (caption.animationPreset) {
-                CaptionAnimationPreset.POP_IN -> {
+                CaptionAnimationPreset.POP_IN,
+                CaptionAnimationPreset.BOX_POP -> {
                     val ease = 1f - (1f - enterFrac) * (1f - enterFrac)
                     scale = 0.72f + 0.28f * ease
                     alpha = enterFrac
                 }
-                CaptionAnimationPreset.SLIDE_UP -> {
+                CaptionAnimationPreset.SLIDE_UP,
+                CaptionAnimationPreset.SLIDE_RISE -> {
                     val ease = 1f - (1f - enterFrac) * (1f - enterFrac)
                     extraY = (1f - ease) * 0.06f
+                    alpha = enterFrac
+                }
+                CaptionAnimationPreset.SHAKE_HYPE -> {
+                    val ease = 1f - (1f - enterFrac) * (1f - enterFrac)
+                    scale = 0.88f + 0.14f * ease
+                    extraY = kotlin.math.sin(enterFrac * Math.PI * 3.0).toFloat() * (1f - enterFrac) * 0.025f
+                    alpha = enterFrac
+                }
+                CaptionAnimationPreset.SOFT_FADE,
+                CaptionAnimationPreset.CINEMA_SUB -> {
+                    alpha = (elapsedMs / 360f).coerceIn(0f, 1f)
+                }
+                CaptionAnimationPreset.WORD_GLOW -> {
+                    scale = 0.96f + 0.04f * enterFrac
                     alpha = enterFrac
                 }
                 else -> Unit

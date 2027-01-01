@@ -164,6 +164,7 @@ pub struct LumaCutState {
     pub library_tab: LibraryTab,
     pub transition_category: String,
     pub effect_category: String,
+    pub title_category: String,
     pub search_query: String,
     pub inspector_tab: InspectorTab,
     pub selection: Selection,
@@ -323,6 +324,7 @@ impl LumaCutState {
             library_tab: LibraryTab::Transitions,
             transition_category: "All".to_string(),
             effect_category: "All".to_string(),
+            title_category: "All".to_string(),
             search_query: String::new(),
             inspector_tab: InspectorTab::Video,
             selection: Selection::None,
@@ -1768,6 +1770,8 @@ impl LumaCutState {
             chroma_spill_suppress: false,
             chroma_key_spill: 0.45,
             incoming_transition_id: None,
+            incoming_transition_duration_ms: None,
+            incoming_transition_curve: None,
             transition_curve: EasingCurve::EaseInOut,
             retime_optical_flow: false,
             effect_intensity: 1.0,
@@ -2906,6 +2910,104 @@ impl LumaCutState {
             .find(|c| c.id == id)
     }
 
+    /// Sets or clears a clip's outgoing transition with undo snapshot and unsaved tracking.
+    pub fn set_clip_outgoing_transition(&mut self, clip_id: &str, transition_id: Option<String>) {
+        self.push_undo_snapshot();
+        if let Some(c) = self
+            .project
+            .active_seq_mut()
+            .video_clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+        {
+            c.transition_id = transition_id.clone();
+            self.unsaved_changes = true;
+            self.status_banner = match transition_id {
+                Some(ref id) => {
+                    let name = crate::catalog::find_transition(Some(id.as_str()))
+                        .map(|t| t.name)
+                        .unwrap_or("Transition");
+                    format!("Applied outgoing '{}' transition to '{}'", name, c.display_name)
+                }
+                None => format!("Cleared outgoing transition on '{}'", c.display_name),
+            };
+        }
+    }
+
+    /// Sets or clears a clip's incoming (start-of-clip) transition with undo snapshot.
+    pub fn set_clip_incoming_transition(&mut self, clip_id: &str, transition_id: Option<String>) {
+        self.push_undo_snapshot();
+        if let Some(c) = self
+            .project
+            .active_seq_mut()
+            .video_clips
+            .iter_mut()
+            .find(|c| c.id == clip_id)
+        {
+            c.incoming_transition_id = transition_id.clone();
+            self.unsaved_changes = true;
+            self.status_banner = match transition_id {
+                Some(ref id) => {
+                    let name = crate::catalog::find_transition(Some(id.as_str()))
+                        .map(|t| t.name)
+                        .unwrap_or("Transition");
+                    format!("Applied incoming '{}' transition to '{}'", name, c.display_name)
+                }
+                None => format!("Cleared incoming transition on '{}'", c.display_name),
+            };
+        }
+    }
+
+    /// Applies one transition, duration, and easing curve to every V1 seam cut with single-step undo.
+    pub fn apply_transition_to_all_v1_cuts(
+        &mut self,
+        transition_id: &str,
+        duration_ms: u64,
+        curve: EasingCurve,
+    ) {
+        let v1_ids: Vec<String> = self
+            .project
+            .active_seq()
+            .video_clips
+            .iter()
+            .filter(|c| c.track_index == 0)
+            .map(|c| c.id.clone())
+            .collect();
+        if v1_ids.len() < 2 {
+            self.status_banner = "Add at least 2 clips on V1 to apply transitions across cuts".to_string();
+            return;
+        }
+        self.push_undo_snapshot();
+        let seam_count = v1_ids.len() - 1;
+        let seam_ids: HashSet<String> = v1_ids.into_iter().take(seam_count).collect();
+        let clamped_dur = duration_ms.clamp(200, 3_000);
+        for c in &mut self.project.active_seq_mut().video_clips {
+            if c.track_index == 0 && seam_ids.contains(&c.id) {
+                c.transition_id = Some(transition_id.to_string());
+                c.transition_duration_ms = clamped_dur;
+                c.transition_curve = curve;
+            }
+        }
+        self.unsaved_changes = true;
+        let name = crate::catalog::find_transition(Some(transition_id))
+            .map(|t| t.name)
+            .unwrap_or("Transition");
+        self.status_banner = format!("Applied '{name}' ({:.2}s) to all {seam_count} V1 cuts", clamped_dur as f32 / 1000.0);
+    }
+
+    /// Clears all outgoing and incoming transitions across V1 with single-step undo.
+    pub fn clear_all_v1_transitions(&mut self) {
+        self.push_undo_snapshot();
+        for c in &mut self.project.active_seq_mut().video_clips {
+            if c.track_index == 0 {
+                c.transition_id = None;
+                c.incoming_transition_id = None;
+            }
+        }
+        self.unsaved_changes = true;
+        self.status_banner = "Cleared all V1 transitions (hard cuts restored)".to_string();
+    }
+
     pub fn clamp_playhead(&mut self) {
         let max_ms = self.project.active_seq().total_duration_ms();
         if self.playhead_ms > max_ms {
@@ -3763,6 +3865,8 @@ mod playback_sync_tests {
             chroma_spill_suppress: false,
             chroma_key_spill: 0.45,
             incoming_transition_id: None,
+            incoming_transition_duration_ms: None,
+            incoming_transition_curve: None,
             transition_curve: EasingCurve::EaseInOut,
             retime_optical_flow: false,
             effect_intensity: 1.0,

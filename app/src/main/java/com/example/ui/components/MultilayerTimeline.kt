@@ -90,6 +90,8 @@ import com.example.model.TextMotionPreset
 import com.example.model.TimelineDocument
 import com.example.model.TransitionType
 import com.example.model.formatShortDuration
+import com.example.model.resolveOpeningTransition
+import com.example.model.resolveSeamTransition
 import com.example.ui.theme.BorderHairline
 import com.example.ui.theme.ChalkWhite
 import com.example.ui.theme.CinemaAmber
@@ -1389,6 +1391,11 @@ private fun MainTrackRow(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
+                                if (idx == 0 && resolveOpeningTransition(clip) != null) {
+                                    TrackMicroTag("IN", TrackVideoBlue)
+                                } else if (idx > 0 && clip.incomingTransition.type != TransitionType.NONE) {
+                                    TrackMicroTag("IN*", TrackVideoBlue)
+                                }
                                 if (!clip.colorAdjustments.cubeLutPath.isNullOrBlank()) {
                                     TrackMicroTag("LUT", CinemaAmber)
                                 } else if (clip.filterPreset != FilterPreset.ORIGINAL || !clip.colorAdjustments.isDefault) {
@@ -1473,11 +1480,15 @@ private fun MainTrackRow(
 
                 // Tappable Diamond Transition Node between adjacent clips
                 if (idx < ranges.lastIndex) {
-                    val hasTransition = clip.transitionToNext.type != TransitionType.NONE
+                    val nextClip = ranges[idx + 1].clip
+                    val resolved = resolveSeamTransition(clip, nextClip)
+                    val hasTransition = resolved != null
+                    val isIncomingOverride = resolved?.fromIncomingOverride == true
                     val isTransSelected = (selection as? SelectedItem.TransitionItem)?.afterClipId == clip.id
                     Box(
                         modifier = Modifier
                             .padding(horizontal = 2.dp)
+                            .minimumInteractiveComponentSize()
                             .size(28.dp)
                             .clickable { onSelectTransition(clip.id) }
                             .testTag("transition_node_${idx}"),
@@ -1491,13 +1502,19 @@ private fun MainTrackRow(
                                 .background(
                                     when {
                                         isTransSelected -> CinemaAmber
+                                        isIncomingOverride -> TrackVideoBlue
                                         hasTransition -> TransitionGold
                                         else -> InspectorCharcoal
                                     }
                                 )
                                 .border(
                                     1.2.dp,
-                                    if (hasTransition || isTransSelected) CinemaAmber else SilverMuted,
+                                    when {
+                                        isTransSelected -> ChalkWhite
+                                        isIncomingOverride -> ChalkWhite
+                                        hasTransition -> CinemaAmber
+                                        else -> SilverMuted
+                                    },
                                     RoundedCornerShape(3.dp)
                                 )
                         )

@@ -684,7 +684,7 @@ pub fn render_center_preview_card(
             );
         }
 
-        // Transient Live Monitor Preview for hovered/auditioned Transitions, Effects & Titles
+        // Live Monitor Transition Overlay: hover audition OR active timeline opening/seam transition
         let mut live_preview_banner: Option<String> = None;
         if let Some(ref tr_id) = state.preview_transition_id {
             ui.ctx().request_repaint();
@@ -693,67 +693,49 @@ pub fn render_center_preview_card(
                 .unwrap_or("Transition");
             let tr_cat = find_transition(Some(tr_id.as_str()))
                 .map(|t| t.category)
-                .unwrap_or("Dissolve");
+                .unwrap_or("Fade");
             let t_sec = ui.input(|i| i.time);
             let p = ((t_sec % 1.6) / 1.6) as f32;
             let p_smooth = p * p * (3.0 - 2.0 * p);
-            let painter = ui.painter_at(canvas_rect);
-            match tr_cat {
-                "Wipe" | "Slide" => {
-                    let edge_x = canvas_rect.left() + canvas_rect.width() * p_smooth;
-                    let veil = Rect::from_min_max(
-                        Pos2::new(edge_x, canvas_rect.top()),
-                        canvas_rect.max,
-                    );
-                    painter.rect_filled(veil, 0.0, Color32::from_rgba_unmultiplied(12, 16, 24, 130));
-                    painter.line_segment(
-                        [Pos2::new(edge_x, canvas_rect.top()), Pos2::new(edge_x, canvas_rect.bottom())],
-                        Stroke::new(2.5, ELECTRIC_LIME),
-                    );
-                }
-                "Zoom" => {
-                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                    let inset = canvas_rect.width() * 0.14 * (1.0 - peak);
-                    let r = canvas_rect.shrink(inset.min(canvas_rect.height() * 0.35));
-                    painter.rect_stroke(
-                        r,
-                        CornerRadius::same(6),
-                        Stroke::new(2.0, Color32::from_rgba_unmultiplied(212, 255, 0, (210.0 * peak) as u8)),
-                        StrokeKind::Inside,
-                    );
-                    painter.rect_filled(
-                        canvas_rect,
-                        0.0,
-                        Color32::from_rgba_unmultiplied(255, 255, 255, (55.0 * peak) as u8),
-                    );
-                }
-                "Glitch" | "Light" => {
-                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                    for s in 0..6 {
-                        let y0 = canvas_rect.top() + (s as f32 / 6.0) * canvas_rect.height();
-                        let h = canvas_rect.height() / 12.0;
-                        let col = if s % 2 == 0 {
-                            Color32::from_rgba_unmultiplied(0, 229, 255, (110.0 * peak) as u8)
-                        } else {
-                            Color32::from_rgba_unmultiplied(255, 45, 85, (110.0 * peak) as u8)
-                        };
-                        painter.rect_filled(
-                            Rect::from_min_size(Pos2::new(canvas_rect.left(), y0), Vec2::new(canvas_rect.width(), h)),
-                            0.0,
-                            col,
-                        );
-                    }
-                }
-                _ => {
-                    let peak = (1.0 - (p_smooth - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-                    painter.rect_filled(
-                        canvas_rect,
-                        0.0,
-                        Color32::from_rgba_unmultiplied(0, 0, 0, (175.0 * peak) as u8),
-                    );
-                }
-            }
+            render_transition_effect_overlay(
+                &ui.painter_at(canvas_rect),
+                canvas_rect,
+                tr_id,
+                tr_cat,
+                p_smooth,
+                false,
+            );
             live_preview_banner = Some(format!("LIVE PREVIEW • Transition: {tr_name}"));
+        } else if let Some(win) = state.project.active_seq().active_transition_at(ph) {
+            if state.is_playing {
+                ui.ctx().request_repaint();
+            }
+            let tr_name = find_transition(Some(win.transition_id.as_str()))
+                .map(|t| t.name)
+                .unwrap_or("Transition");
+            let tr_cat = find_transition(Some(win.transition_id.as_str()))
+                .map(|t| t.category)
+                .unwrap_or("Fade");
+            render_transition_effect_overlay(
+                &ui.painter_at(canvas_rect),
+                canvas_rect,
+                &win.transition_id,
+                tr_cat,
+                win.eased_progress,
+                win.is_opening,
+            );
+            let kind_lbl = if win.is_opening {
+                "IN"
+            } else if win.from_incoming_override {
+                "IN→CUT"
+            } else {
+                "TR"
+            };
+            live_preview_banner = Some(format!(
+                "{kind_lbl} • {tr_name} ({:.0}% • {})",
+                win.eased_progress * 100.0,
+                win.easing.label()
+            ));
         }
 
         if let Some(preset_idx) = state.preview_title_preset {
@@ -3038,3 +3020,152 @@ pub fn tab_chip(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
     .corner_radius(CornerRadius::same(4));
     ui.add(btn).clicked()
 }
+
+/// Paints a smooth, direction- and easing-aware transition visual over the GPU monitor canvas.
+/// Used for both hovered library auditions and live timeline opening/seam transitions.
+fn render_transition_effect_overlay(
+    painter: &egui::Painter,
+    canvas_rect: Rect,
+    tr_id: &str,
+    tr_cat: &str,
+    progress: f32,
+    is_opening: bool,
+) {
+    let p = progress.clamp(0.0, 1.0);
+    let peak = if is_opening {
+        (1.0 - p).clamp(0.0, 1.0)
+    } else {
+        (1.0 - (p - 0.5).abs() * 2.0).clamp(0.0, 1.0)
+    };
+
+    if is_opening && tr_cat == "Fade" {
+        let col = if tr_id == "tr_fadewhite" || tr_id == "tr_fadefast" {
+            Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * peak) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(0, 0, 0, (255.0 * peak) as u8)
+        };
+        painter.rect_filled(canvas_rect, 0.0, col);
+        return;
+    }
+
+    match tr_cat {
+        "Wipe" | "Slide" => {
+            let reverse = tr_id.contains("left") || tr_id.contains("up");
+            let vertical = tr_id.contains("up") || tr_id.contains("down");
+            if vertical {
+                let frac = if reverse { 1.0 - p } else { p };
+                let edge_y = canvas_rect.top() + canvas_rect.height() * frac;
+                let veil = if reverse {
+                    Rect::from_min_max(canvas_rect.min, Pos2::new(canvas_rect.right(), edge_y))
+                } else {
+                    Rect::from_min_max(Pos2::new(canvas_rect.left(), edge_y), canvas_rect.max)
+                };
+                painter.rect_filled(veil, 0.0, Color32::from_rgba_unmultiplied(10, 12, 18, (185.0 * (0.4 + 0.6 * peak)) as u8));
+                painter.line_segment(
+                    [Pos2::new(canvas_rect.left(), edge_y), Pos2::new(canvas_rect.right(), edge_y)],
+                    Stroke::new(2.5, ELECTRIC_LIME),
+                );
+            } else {
+                let frac = if reverse { 1.0 - p } else { p };
+                let edge_x = canvas_rect.left() + canvas_rect.width() * frac;
+                let veil = if reverse {
+                    Rect::from_min_max(canvas_rect.min, Pos2::new(edge_x, canvas_rect.bottom()))
+                } else {
+                    Rect::from_min_max(Pos2::new(edge_x, canvas_rect.top()), canvas_rect.max)
+                };
+                painter.rect_filled(veil, 0.0, Color32::from_rgba_unmultiplied(10, 12, 18, (185.0 * (0.4 + 0.6 * peak)) as u8));
+                painter.line_segment(
+                    [Pos2::new(edge_x, canvas_rect.top()), Pos2::new(edge_x, canvas_rect.bottom())],
+                    Stroke::new(2.5, ELECTRIC_LIME),
+                );
+            }
+        }
+        "Zoom" => {
+            let inset = canvas_rect.width() * 0.16 * (1.0 - peak);
+            let r = canvas_rect.shrink(inset.min(canvas_rect.height() * 0.36));
+            painter.rect_stroke(
+                r,
+                CornerRadius::same(6),
+                Stroke::new(2.2, Color32::from_rgba_unmultiplied(200, 255, 0, (220.0 * peak) as u8)),
+                StrokeKind::Inside,
+            );
+            painter.rect_filled(
+                canvas_rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(255, 255, 255, (72.0 * peak) as u8),
+            );
+        }
+        "3D & Spin" => {
+            let inset_x = canvas_rect.width() * 0.42 * peak;
+            let card = Rect::from_min_max(
+                Pos2::new(canvas_rect.left() + inset_x, canvas_rect.top()),
+                Pos2::new(canvas_rect.right() - inset_x, canvas_rect.bottom()),
+            );
+            painter.rect_filled(
+                canvas_rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (140.0 * peak) as u8),
+            );
+            painter.rect_stroke(
+                card,
+                CornerRadius::same(4),
+                Stroke::new(2.0, Color32::from_rgba_unmultiplied(6, 182, 212, (220.0 * peak) as u8)),
+                StrokeKind::Inside,
+            );
+        }
+        "Glitch" => {
+            for s in 0..8 {
+                let y0 = canvas_rect.top() + (s as f32 / 8.0) * canvas_rect.height();
+                let h = canvas_rect.height() / 14.0;
+                let shift = ((p * 28.0 + s as f32 * 1.7).sin()) * 22.0 * peak;
+                let col = if s % 2 == 0 {
+                    Color32::from_rgba_unmultiplied(0, 229, 255, (145.0 * peak) as u8)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 45, 85, (145.0 * peak) as u8)
+                };
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(canvas_rect.left() + shift, y0),
+                        Vec2::new(canvas_rect.width(), h),
+                    ),
+                    0.0,
+                    col,
+                );
+            }
+        }
+        "Light & FX" => {
+            let col = if tr_id == "tr_distance" {
+                Color32::from_rgba_unmultiplied(245, 130, 32, (165.0 * peak) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 225, 160, (145.0 * peak) as u8)
+            };
+            painter.rect_filled(canvas_rect, 0.0, col);
+        }
+        "Shape" => {
+            let max_r = (canvas_rect.width().max(canvas_rect.height()) * 0.65).max(16.0);
+            let r = (max_r * (1.0 - peak)).max(6.0);
+            painter.circle_stroke(
+                canvas_rect.center(),
+                r,
+                Stroke::new(3.0, Color32::from_rgba_unmultiplied(200, 255, 0, (215.0 * peak) as u8)),
+            );
+            painter.rect_filled(
+                canvas_rect,
+                0.0,
+                Color32::from_rgba_unmultiplied(0, 0, 0, (130.0 * peak) as u8),
+            );
+        }
+        _ => {
+            // Fade category: black, white, grays, dissolve
+            let col = if tr_id == "tr_fadewhite" || tr_id == "tr_fadefast" {
+                Color32::from_rgba_unmultiplied(255, 255, 255, (230.0 * peak) as u8)
+            } else if tr_id == "tr_fadegrays" {
+                Color32::from_rgba_unmultiplied(128, 132, 140, (210.0 * peak) as u8)
+            } else {
+                Color32::from_rgba_unmultiplied(0, 0, 0, (215.0 * peak) as u8)
+            };
+            painter.rect_filled(canvas_rect, 0.0, col);
+        }
+    }
+}
+

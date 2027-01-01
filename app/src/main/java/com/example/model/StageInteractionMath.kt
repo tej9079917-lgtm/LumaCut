@@ -111,8 +111,95 @@ object TransitionVisualEvaluator {
         return (1f - abs(p - 0.5f) * 2f).coerceIn(0f, 1f)
     }
 
-    fun evaluate(type: TransitionType, rawProgress: Float): TransitionVisualState {
+    fun evaluate(
+        type: TransitionType,
+        rawProgress: Float,
+        easing: TransitionEasing = TransitionEasing.EASE_IN_OUT,
+        isOpening: Boolean = false
+    ): TransitionVisualState {
         val p = rawProgress.coerceIn(0f, 1f)
+        if (type == TransitionType.NONE) return TransitionVisualState()
+
+        val eased = easing.evaluate(p)
+        val clampedE = eased.coerceIn(0f, 1f)
+        if (isOpening) {
+            val inv = (1f - clampedE).coerceIn(0f, 1f)
+            return when (type.category) {
+                TransitionCategory.FADE -> when (type) {
+                    TransitionType.DIP_TO_WHITE,
+                    TransitionType.LUMA_FADE,
+                    TransitionType.FLASH_STROBE -> TransitionVisualState(dipWhiteAlpha = inv)
+                    TransitionType.DIP_TO_GOLD,
+                    TransitionType.CROSS_DISSOLVE_WARM -> TransitionVisualState(dipGoldAlpha = inv * 0.85f, dipBlackAlpha = inv * 0.25f)
+                    else -> TransitionVisualState(dipBlackAlpha = inv)
+                }
+                TransitionCategory.SLIDE -> when (type) {
+                    TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> TransitionVisualState(activeTranslationXFrac = 1f - eased, dipBlackAlpha = inv * 0.2f)
+                    TransitionType.SLIDE_RIGHT, TransitionType.PUSH_RIGHT -> TransitionVisualState(activeTranslationXFrac = -(1f - eased), dipBlackAlpha = inv * 0.2f)
+                    TransitionType.SLIDE_UP, TransitionType.PUSH_UP -> TransitionVisualState(activeTranslationYFrac = 1f - eased, dipBlackAlpha = inv * 0.2f)
+                    else -> TransitionVisualState(activeTranslationYFrac = -(1f - eased), dipBlackAlpha = inv * 0.2f)
+                }
+                TransitionCategory.ZOOM -> {
+                    val s = if (type == TransitionType.ZOOM_OUT) (0.72f + 0.28f * eased) else (1.38f - 0.38f * eased)
+                    val rot = when (type) {
+                        TransitionType.ZOOM_ROTATE_IN -> -inv * 24f
+                        TransitionType.ZOOM_ROTATE_OUT -> inv * 24f
+                        else -> 0f
+                    }
+                    TransitionVisualState(
+                        activeScaleX = s.coerceAtLeast(0.4f),
+                        activeScaleY = s.coerceAtLeast(0.4f),
+                        activeRotationDegrees = rot,
+                        dipBlackAlpha = inv
+                    )
+                }
+                TransitionCategory.WIPE, TransitionCategory.SHAPE -> when (type) {
+                    TransitionType.WIPE_LEFT -> TransitionVisualState(wipeClipStartFrac = inv, wipeClipEndFrac = 1f, dipBlackAlpha = inv * 0.35f)
+                    TransitionType.WIPE_UP -> TransitionVisualState(wipeClipTopFrac = inv, wipeClipBottomFrac = 1f, dipBlackAlpha = inv * 0.35f)
+                    TransitionType.WIPE_DOWN -> TransitionVisualState(wipeClipTopFrac = 0f, wipeClipBottomFrac = clampedE, dipBlackAlpha = inv * 0.35f)
+                    TransitionType.BARN_DOOR_OPEN, TransitionType.SPLIT_HORIZONTAL -> TransitionVisualState(
+                        wipeClipStartFrac = 0.5f - clampedE * 0.5f,
+                        wipeClipEndFrac = 0.5f + clampedE * 0.5f,
+                        dipBlackAlpha = inv * 0.3f
+                    )
+                    TransitionType.BARN_DOOR_CLOSE, TransitionType.SPLIT_VERTICAL -> TransitionVisualState(
+                        wipeClipTopFrac = 0.5f - clampedE * 0.5f,
+                        wipeClipBottomFrac = 0.5f + clampedE * 0.5f,
+                        dipBlackAlpha = inv * 0.3f
+                    )
+                    else -> TransitionVisualState(
+                        wipeClipStartFrac = 0f,
+                        wipeClipEndFrac = clampedE,
+                        shapeRevealProgress = clampedE,
+                        dipBlackAlpha = inv * 0.45f
+                    )
+                }
+                TransitionCategory.SPIN_3D -> TransitionVisualState(
+                    activeRotationDegrees = when (type) {
+                        TransitionType.WHIRL_SPIN_CW -> -inv * 160f
+                        TransitionType.WHIRL_SPIN_CCW -> inv * 160f
+                        else -> 0f
+                    },
+                    activeScaleX = if (type == TransitionType.FLIP_HORIZONTAL) (0.08f + 0.92f * clampedE) else (0.86f + 0.14f * clampedE),
+                    activeScaleY = if (type == TransitionType.FLIP_VERTICAL) (0.08f + 0.92f * clampedE) else 1f,
+                    dipBlackAlpha = inv * 0.85f
+                )
+                TransitionCategory.GLITCH -> TransitionVisualState(
+                    activeTranslationXFrac = ((((p * 16f).toInt() % 5) - 2) * 0.03f * inv),
+                    glitchStrength = inv,
+                    glitchPhase = p,
+                    dipBlackAlpha = inv * 0.7f
+                )
+                else -> TransitionVisualState(
+                    lightLeakStrength = if (type == TransitionType.FILM_BURN) 0f else inv * 0.75f,
+                    filmBurnStrength = if (type == TransitionType.FILM_BURN) inv * 0.85f else 0f,
+                    blurStreakStrength = if (type == TransitionType.DIRECTIONAL_BLUR || type == TransitionType.CROSS_BLUR) inv * 0.7f else 0f,
+                    whipStreakStrength = if (type == TransitionType.WHIP_PAN || type == TransitionType.WHIP_PAN_UP) inv * 0.7f else 0f,
+                    dipBlackAlpha = inv * 0.65f
+                )
+            }
+        }
+
         val inIncomingHalf = p >= 0.5f
         val bell = seamBell(p)
 
@@ -120,7 +207,7 @@ object TransitionVisualEvaluator {
             TransitionType.NONE -> TransitionVisualState()
 
             TransitionType.CROSSFADE -> {
-                val blend = smoothStep(p)
+                val blend = clampedE
                 if (!inIncomingHalf) {
                     TransitionVisualState(
                         activeAlpha = (1f - blend).coerceIn(0f, 1f),
@@ -137,7 +224,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.CROSS_DISSOLVE_WARM -> {
-                val blend = smoothStep(p)
+                val blend = clampedE
                 val b = smoothStep(bell)
                 TransitionVisualState(
                     activeAlpha = if (!inIncomingHalf) (1f - blend) else blend,
@@ -162,7 +249,7 @@ object TransitionVisualEvaluator {
 
             TransitionType.LUMA_FADE -> {
                 val b = smoothStep(bell)
-                val blend = smoothStep(p)
+                val blend = clampedE
                 TransitionVisualState(
                     activeAlpha = if (!inIncomingHalf) (1f - blend * 0.7f) else (0.3f + blend * 0.7f),
                     partnerAlpha = if (!inIncomingHalf) blend * 0.7f else (1f - blend) * 0.7f,
@@ -183,7 +270,7 @@ object TransitionVisualEvaluator {
 
             // Slides & Pushes
             TransitionType.SLIDE_LEFT, TransitionType.PUSH_LEFT -> {
-                val e = easeOutCubic(p)
+                val e = eased
                 val pushFactor = if (type == TransitionType.PUSH_LEFT) 1f else 0.72f
                 if (!inIncomingHalf) {
                     TransitionVisualState(
@@ -203,7 +290,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.SLIDE_RIGHT, TransitionType.PUSH_RIGHT -> {
-                val e = easeOutCubic(p)
+                val e = eased
                 val pushFactor = if (type == TransitionType.PUSH_RIGHT) 1f else 0.72f
                 if (!inIncomingHalf) {
                     TransitionVisualState(
@@ -223,7 +310,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.SLIDE_UP, TransitionType.PUSH_UP -> {
-                val e = easeOutCubic(p)
+                val e = eased
                 val pushFactor = if (type == TransitionType.PUSH_UP) 1f else 0.72f
                 if (!inIncomingHalf) {
                     TransitionVisualState(
@@ -243,7 +330,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.SLIDE_DOWN, TransitionType.PUSH_DOWN -> {
-                val e = easeOutCubic(p)
+                val e = eased
                 val pushFactor = if (type == TransitionType.PUSH_DOWN) 1f else 0.72f
                 if (!inIncomingHalf) {
                     TransitionVisualState(
@@ -430,7 +517,7 @@ object TransitionVisualEvaluator {
 
             // Wipes (Horizontal, Vertical, Barn Door, Split, Diagonal)
             TransitionType.WIPE_RIGHT -> {
-                val e = smoothStep(p)
+                val e = clampedE
                 if (!inIncomingHalf) {
                     TransitionVisualState(
                         wipeClipStartFrac = e,
@@ -449,7 +536,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.WIPE_LEFT -> {
-                val e = smoothStep(p)
+                val e = clampedE
                 if (!inIncomingHalf) {
                     TransitionVisualState(
                         wipeClipStartFrac = 0f,
@@ -468,7 +555,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.WIPE_UP -> {
-                val e = smoothStep(p)
+                val e = clampedE
                 if (!inIncomingHalf) {
                     TransitionVisualState(
                         wipeClipTopFrac = 0f,
@@ -487,7 +574,7 @@ object TransitionVisualEvaluator {
             }
 
             TransitionType.WIPE_DOWN -> {
-                val e = smoothStep(p)
+                val e = clampedE
                 if (!inIncomingHalf) {
                     TransitionVisualState(
                         wipeClipTopFrac = e,

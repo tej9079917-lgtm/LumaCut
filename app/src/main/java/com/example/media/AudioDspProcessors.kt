@@ -119,6 +119,46 @@ object VoiceDspMath {
                 val compressed = tanh((sample * 1.35f).toDouble()).toFloat()
                 (compressed * 0.92f + (sample - lpState) * 0.18f).coerceIn(-1f, 1f)
             }
+            VoiceEffectPreset.PODCAST_WARM -> {
+                // Rich close-mic warmth + gentle leveling
+                val lowBoost = lpState * 0.34f
+                tanh(((sample + lowBoost) * 1.28f).toDouble()).toFloat() * 0.94f
+            }
+            VoiceEffectPreset.DE_MUDDY -> {
+                // High-pass cut below ~250Hz + bright clarity tilt
+                val cleaned = sample - hpState * 0.85f
+                (cleaned * 1.12f + (sample - lpState) * 0.22f).coerceIn(-1f, 1f)
+            }
+            VoiceEffectPreset.TELEPHONE -> {
+                // Tight POTS bandpass (300Hz–3kHz feel) + subtle carbon grit
+                val band = (lpState - hpState) * 1.65f
+                tanh((band * 1.85f).toDouble()).toFloat() * 0.84f
+            }
+            VoiceEffectPreset.MEGAPHONE -> {
+                // Aggressive midrange horn projection + overdrive saturation
+                val horn = (sample - hpState * 0.9f) * 1.5f + (lpState - hpState) * 0.8f
+                tanh((horn * 2.8f).toDouble()).toFloat() * 0.82f
+            }
+            VoiceEffectPreset.STADIUM_ECHO -> {
+                // Long slapback arena echo with slight low-pass darkening
+                (sample * 0.78f + delaySample * 0.56f).coerceIn(-1f, 1f)
+            }
+            VoiceEffectPreset.UNDERWATER -> {
+                // Deep low-pass submersion + subtle wobble modulation
+                val wobble = 0.85f + 0.15f * sin(2.0 * PI * 2.4 * sampleIndex / sr).toFloat()
+                (lpState * 1.35f * wobble).coerceIn(-1f, 1f)
+            }
+            VoiceEffectPreset.CRISP_ASMR -> {
+                // Airy high-frequency shelf boost + soft peak control
+                val air = sample - lpState
+                tanh(((sample + air * 0.65f) * 1.15f).toDouble()).toFloat()
+            }
+            VoiceEffectPreset.LOFI_TAPE -> {
+                // Tape saturation + subtle 12-bit step & wow wobble
+                val wow = 0.94f + 0.06f * sin(2.0 * PI * 1.8 * sampleIndex / sr).toFloat()
+                val sat = tanh((sample * wow * 1.4f + lpState * 0.15f).toDouble()).toFloat()
+                (kotlin.math.round(sat * 64f) / 64f).coerceIn(-1f, 1f)
+            }
         }
     }
 }
@@ -266,6 +306,7 @@ class VoiceEffectAudioProcessor(
         lpState = FloatArray(ch)
         delayFrames = when (preset) {
             VoiceEffectPreset.ECHO_HALL -> (sr * 0.24f).toInt().coerceAtLeast(64)
+            VoiceEffectPreset.STADIUM_ECHO -> (sr * 0.42f).toInt().coerceAtLeast(64)
             VoiceEffectPreset.ROBOT -> (sr * 0.014f).toInt().coerceAtLeast(32)
             VoiceEffectPreset.MONSTER -> (sr * 0.028f).toInt().coerceAtLeast(32)
             else -> 64
@@ -318,8 +359,9 @@ class VoiceEffectAudioProcessor(
                     lpState = lpState[c]
                 )
 
-                delayBuffer[bufIdx] = if (preset == VoiceEffectPreset.ECHO_HALL) {
-                    (x + delayed * 0.38f).coerceIn(-1f, 1f)
+                delayBuffer[bufIdx] = if (preset == VoiceEffectPreset.ECHO_HALL || preset == VoiceEffectPreset.STADIUM_ECHO) {
+                    val fb = if (preset == VoiceEffectPreset.STADIUM_ECHO) 0.48f else 0.38f
+                    (x + delayed * fb).coerceIn(-1f, 1f)
                 } else {
                     x
                 }

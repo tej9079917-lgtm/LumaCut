@@ -1,6 +1,6 @@
 use crate::catalog::{
-    find_effect, find_transition, EFFECTS_60, EFFECT_CATEGORIES, OUTRO_TEMPLATES, TRANSITIONS_50,
-    TRANSITION_CATEGORIES,
+    find_effect, find_transition, AUDIO_PRESETS_16, EFFECTS_60, EFFECT_CATEGORIES, OUTRO_TEMPLATES,
+    TRANSITIONS_50, TRANSITION_CATEGORIES,
 };
 use crate::editor_state::{
     InspectorTab, LibraryTab, LumaCutState, MediaSortMode, RightDockMode, Selection,
@@ -12,7 +12,7 @@ use crate::models::{
     LogoFrameShape, MediaAsset, MediaKind, OutroBgStyle, OutroExitMotion, OutroFontStyle,
     OutroIconKind, OutroMotion, OutroPlatform, SubtitleCue, SubtitleKeyframe,
     SubtitleTransitionKind, TextAppearEffect, TextOverlay, VideoClip, WatermarkPosition,
-    TITLE_PRESET_LABELS,
+    TITLE_PRESET_CATEGORIES, TITLE_PRESET_CAT_OF, TITLE_PRESET_LABELS,
 };
 use crate::subtitles::{format_srt, parse_subtitles};
 use crate::theme::{
@@ -733,13 +733,13 @@ fn render_right_dock_library(
         ) {
             state.library_tab = LibraryTab::Transitions;
         }
-        if tab_chip(ui, "Effects (60)", state.library_tab == LibraryTab::Effects) {
+        if tab_chip(ui, "Effects (96)", state.library_tab == LibraryTab::Effects) {
             state.library_tab = LibraryTab::Effects;
         }
-        if tab_chip(ui, "Titles", state.library_tab == LibraryTab::Text) {
+        if tab_chip(ui, "Titles (40)", state.library_tab == LibraryTab::Text) {
             state.library_tab = LibraryTab::Text;
         }
-        if tab_chip(ui, "Outros (YT/IG)", state.library_tab == LibraryTab::Outros) {
+        if tab_chip(ui, "Outros (14)", state.library_tab == LibraryTab::Outros) {
             state.library_tab = LibraryTab::Outros;
         }
         if tab_chip(ui, "Logo", state.library_tab == LibraryTab::Logo) {
@@ -755,7 +755,18 @@ fn render_right_dock_library(
     let anim_t = ui.input(|i| i.time);
 
     match state.library_tab {
-        LibraryTab::Transitions | LibraryTab::Media | LibraryTab::Audio => {
+        LibraryTab::Media | LibraryTab::Audio => {
+            ui.label(
+                RichText::new(if state.library_tab == LibraryTab::Media {
+                    "Browse and import video/image clips from the left Media Pool panel."
+                } else {
+                    "Browse audio tracks, SFX, and voiceover clips from the Audio workspace or Media Pool."
+                })
+                .color(SILVER_MUTED)
+                .size(11.0),
+            );
+        }
+        LibraryTab::Transitions => {
             ui.add(
                 egui::TextEdit::singleline(&mut state.search_query)
                     .desired_width(ui.available_width())
@@ -772,18 +783,46 @@ fn render_right_dock_library(
             ui.add_space(4.0);
 
             let q = state.search_query.to_ascii_lowercase();
+            let selected_clip_id = state.selected_video_id();
             let active_tr = state
                 .selected_video_clip()
                 .and_then(|c| c.transition_id.clone());
+            let active_dur = state
+                .selected_video_clip()
+                .map(|c| c.transition_duration_ms)
+                .unwrap_or(600);
+            let active_curve = state
+                .selected_video_clip()
+                .map(|c| c.transition_curve)
+                .unwrap_or(EasingCurve::EaseInOut);
+
+            let mut clear_selected = false;
+            let mut clear_all = false;
+            let mut apply_id: Option<(String, String)> = None;
+            let mut apply_all_id: Option<String> = None;
 
             egui::ScrollArea::vertical()
                 .id_salt("right_lib_transitions")
                 .show(ui, |ui| {
-                    if ui.small_button("None (Hard Cut)").clicked() {
-                        if let Some(c) = state.selected_video_clip_mut() {
-                            c.transition_id = None;
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("None (Hard Cut)").clicked() {
+                            clear_selected = true;
                         }
-                    }
+                        if ui
+                            .small_button(RichText::new("Clear All").color(ERROR_CRIMSON))
+                            .clicked()
+                        {
+                            clear_all = true;
+                        }
+                        if let Some(ref cur_id) = active_tr {
+                            if ui
+                                .small_button(RichText::new("Apply to All Cuts").color(ELECTRIC_LIME))
+                                .clicked()
+                            {
+                                apply_all_id = Some(cur_id.clone());
+                            }
+                        }
+                    });
                     ui.add_space(4.0);
                     let phase = ((anim_t % 1.8) / 1.8) as f32;
                     for tr in TRANSITIONS_50 {
@@ -861,25 +900,39 @@ fn render_right_dock_library(
                         );
 
                         if resp.clicked() {
-                            if let Some(c) = state.selected_video_clip_mut() {
-                                c.transition_id = Some(tr.id.to_string());
-                                state.unsaved_changes = true;
-                                state.status_banner =
-                                    format!("Applied '{}' transition to selected clip", tr.name);
-                            } else {
-                                state.status_banner =
-                                    "Select a video clip on the timeline first".to_string();
-                            }
+                            apply_id = Some((tr.id.to_string(), tr.name.to_string()));
                         }
                         ui.add_space(3.0);
                     }
                 });
+
+            if clear_selected {
+                if let Some(id) = selected_clip_id.as_deref() {
+                    state.set_clip_outgoing_transition(id, None);
+                } else {
+                    state.status_banner = "Select a video clip on the timeline first".to_string();
+                }
+            }
+            if clear_all {
+                state.clear_all_v1_transitions();
+            }
+            if let Some((tr_id, tr_name)) = apply_id {
+                if let Some(id) = selected_clip_id.as_deref() {
+                    state.set_clip_outgoing_transition(id, Some(tr_id));
+                    state.status_banner = format!("Applied '{tr_name}' transition to selected clip");
+                } else {
+                    state.status_banner = "Select a video clip on the timeline first".to_string();
+                }
+            }
+            if let Some(tr_id) = apply_all_id {
+                state.apply_transition_to_all_v1_cuts(&tr_id, active_dur, active_curve);
+            }
         }
         LibraryTab::Effects => {
             ui.add(
                 egui::TextEdit::singleline(&mut state.search_query)
                     .desired_width(ui.available_width())
-                    .hint_text("Search 60 live GPU effects (hover to preview)…"),
+                    .hint_text("Search 96 live GPU effects (hover to preview)…"),
             );
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -1169,14 +1222,40 @@ fn render_right_dock_library(
                     ui.add_space(6.0);
 
                     ui.label(
-                        RichText::new("Animated Title Presets (Hover to Live-Preview)")
+                        RichText::new("Animated Title Presets (40 • Hover to Preview)")
                             .strong()
                             .color(ELECTRIC_LIME)
                             .size(11.0),
                     );
                     ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut state.search_query)
+                            .desired_width(ui.available_width())
+                            .hint_text("Search titles & end cards…"),
+                    );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for cat in TITLE_PRESET_CATEGORIES {
+                            if tab_chip(ui, cat, state.title_category == *cat) {
+                                state.title_category = (*cat).to_string();
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let title_q = state.search_query.to_ascii_lowercase();
 
                     for (idx, (preset_name, preset_desc)) in TITLE_PRESET_LABELS.iter().enumerate() {
+                        let cat = TITLE_PRESET_CAT_OF.get(idx).copied().unwrap_or("Broadcast");
+                        if state.title_category != "All" && cat != state.title_category {
+                            continue;
+                        }
+                        if !title_q.is_empty()
+                            && !preset_name.to_ascii_lowercase().contains(&title_q)
+                            && !preset_desc.to_ascii_lowercase().contains(&title_q)
+                            && !cat.to_ascii_lowercase().contains(&title_q)
+                        {
+                            continue;
+                        }
                         let (card_rect, resp) = ui.allocate_exact_size(
                             Vec2::new(ui.available_width().max(120.0), 66.0),
                             egui::Sense::click(),
@@ -1208,6 +1287,50 @@ fn render_right_dock_library(
                         } else {
                             demo_dur / 2
                         };
+                        if cat == "Motion GFX" {
+                            let phase_f = if hovered { (anim_t * 3.2) as f32 } else { 0.9_f32 };
+                            let bar_h = stage_r.height() * (0.30 + 0.70 * phase_f.sin().abs());
+                            let bar_top = stage_r.center().y - bar_h * 0.5;
+                            let bar_color = Color32::from_rgb(0x38, 0xBD, 0xF8);
+                            p.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(stage_r.left() + 1.0, bar_top),
+                                    Pos2::new(stage_r.left() + 4.0, bar_top + bar_h),
+                                ),
+                                CornerRadius::same(2),
+                                bar_color,
+                            );
+                            let sweep_w = stage_r.width() * (0.20 + 0.80 * ((phase_f * 0.5).sin().abs()));
+                            p.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(stage_r.left() + 1.0, stage_r.bottom() - 2.0),
+                                    Pos2::new(stage_r.left() + 1.0 + sweep_w, stage_r.bottom()),
+                                ),
+                                CornerRadius::same(1),
+                                bar_color.linear_multiply(0.85),
+                            );
+                        } else if cat == "Kinetic" {
+                            let pulse_f = if hovered { (anim_t * 4.5) as f32 } else { 0.7_f32 };
+                            let edge_w = stage_r.width() * (0.18 + 0.48 * pulse_f.sin().abs());
+                            let edge_x0 = stage_r.center().x - edge_w * 0.5;
+                            let edge_color = Color32::from_rgb(0xFA, 0xCC, 0x15).linear_multiply(0.85);
+                            p.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(edge_x0, stage_r.top()),
+                                    Pos2::new(edge_x0 + edge_w, stage_r.top() + 2.0),
+                                ),
+                                CornerRadius::same(1),
+                                edge_color,
+                            );
+                            p.rect_filled(
+                                Rect::from_min_max(
+                                    Pos2::new(edge_x0, stage_r.bottom() - 2.0),
+                                    Pos2::new(edge_x0 + edge_w, stage_r.bottom()),
+                                ),
+                                CornerRadius::same(1),
+                                edge_color,
+                            );
+                        }
                         render_animated_overlay_on_canvas(&ui.painter_at(stage_r), stage_r, &demo_ov, demo_ph, None);
                         p.text(
                             Pos2::new(card_rect.left() + 8.0, card_rect.bottom() - 10.0),
@@ -1245,6 +1368,12 @@ fn render_right_dock_library(
                     });
                     ui.add_space(4.0);
                     for tpl in OUTRO_TEMPLATES {
+                        if !title_q.is_empty()
+                            && !tpl.name.to_ascii_lowercase().contains(&title_q)
+                            && !tpl.headline.to_ascii_lowercase().contains(&title_q)
+                        {
+                            continue;
+                        }
                         if ui
                             .add_sized(
                                 [ui.available_width(), 26.0],
@@ -2262,6 +2391,29 @@ fn render_inspector_audio_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                         c.voice_cleanup = false;
                         c.audio_ducking = false;
                     }
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("Voice & Audio Presets (16)")
+                            .strong()
+                            .color(TRACK_OVERLAY_CYAN)
+                            .size(10.5),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in AUDIO_PRESETS_16 {
+                            if ui
+                                .small_button(preset.name)
+                                .on_hover_text(preset.subtitle)
+                                .clicked()
+                            {
+                                c.volume = preset.volume;
+                                c.audio_pitch_semitones = preset.pitch_semitones;
+                                c.voice_cleanup = preset.voice_cleanup;
+                                state.unsaved_changes = true;
+                                state.status_banner =
+                                    format!("Applied audio preset '{}'", preset.name);
+                            }
+                        }
+                    });
                 });
             }
         }
@@ -2332,6 +2484,35 @@ fn render_inspector_audio_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
                     ui.add(
                         egui::Slider::new(&mut a.eq_treble_db, -12.0..=12.0).text("Treble (dB)"),
                     );
+                });
+                ui.add_space(5.0);
+                inset_panel_frame().show(ui, |ui| {
+                    ui.label(
+                        RichText::new("Voice & EQ Presets (16)")
+                            .strong()
+                            .color(TRACK_AUDIO_EMERALD)
+                            .size(11.0),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for preset in AUDIO_PRESETS_16 {
+                            if ui
+                                .small_button(preset.name)
+                                .on_hover_text(preset.subtitle)
+                                .clicked()
+                            {
+                                a.volume = preset.volume;
+                                a.pitch_semitones = preset.pitch_semitones;
+                                a.eq_bass_db = preset.eq_bass_db;
+                                a.eq_mid_db = preset.eq_mid_db;
+                                a.eq_treble_db = preset.eq_treble_db;
+                                a.fade_in_ms = preset.fade_in_ms;
+                                a.fade_out_ms = preset.fade_out_ms;
+                                state.unsaved_changes = true;
+                                state.status_banner =
+                                    format!("Applied audio preset '{}'", preset.name);
+                            }
+                        }
+                    });
                 });
             }
         }
@@ -2714,6 +2895,13 @@ fn render_chroma_key_card(ui: &mut egui::Ui, clip: &mut VideoClip, move_to_v2: &
 
 fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) {
     let mut open_tr_library = false;
+    let mut pending_outgoing: Option<Option<String>> = None;
+    let mut pending_incoming: Option<Option<String>> = None;
+    let mut apply_all_spec: Option<(String, u64, EasingCurve)> = None;
+    let mut clear_all = false;
+    let mut mark_dirty = false;
+    let selected_id = state.selected_video_id();
+
     if let Some(c) = state.selected_video_clip_mut() {
         let out_name = find_transition(c.transition_id.as_deref())
             .map(|t| t.name)
@@ -2724,7 +2912,7 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
 
         inset_panel_frame().show(ui, |ui| {
             ui.label(
-                RichText::new("Outgoing Transition")
+                RichText::new("Outgoing Transition (After This Clip)")
                     .strong()
                     .color(ELECTRIC_LIME)
                     .size(11.5),
@@ -2736,7 +2924,7 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
                         .selectable_label(c.transition_id.is_none(), "Hard Cut (None)")
                         .clicked()
                     {
-                        c.transition_id = None;
+                        pending_outgoing = Some(None);
                     }
                     for tr in TRANSITIONS_50 {
                         let sel = c.transition_id.as_deref() == Some(tr.id);
@@ -2744,14 +2932,36 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
                             .selectable_label(sel, format!("{} [{}]", tr.name, tr.category))
                             .clicked()
                         {
-                            c.transition_id = Some(tr.id.to_string());
+                            pending_outgoing = Some(Some(tr.id.to_string()));
                         }
                     }
                 });
 
-            ui.add_space(6.0);
+            let mut secs = c.transition_duration_ms as f32 / 1000.0;
+            if ui
+                .add(egui::Slider::new(&mut secs, 0.2..=3.0).text("Out Duration (s)"))
+                .changed()
+            {
+                c.transition_duration_ms = (secs * 1000.0).round() as u64;
+                mark_dirty = true;
+            }
+            let prev_curve = c.transition_curve;
+            egui::ComboBox::from_id_salt("out_tr_easing")
+                .selected_text(c.transition_curve.label())
+                .show_ui(ui, |ui| {
+                    for curve in EasingCurve::ALL {
+                        ui.selectable_value(&mut c.transition_curve, curve, curve.label());
+                    }
+                });
+            if c.transition_curve != prev_curve {
+                mark_dirty = true;
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
             ui.label(
-                RichText::new("Incoming Transition")
+                RichText::new("Incoming Transition (Start of Clip / Seam Override)")
                     .strong()
                     .color(TRACK_OVERLAY_CYAN)
                     .size(11.5),
@@ -2763,7 +2973,7 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
                         .selectable_label(c.incoming_transition_id.is_none(), "Hard Cut (None)")
                         .clicked()
                     {
-                        c.incoming_transition_id = None;
+                        pending_incoming = Some(None);
                     }
                     for tr in TRANSITIONS_50 {
                         let sel = c.incoming_transition_id.as_deref() == Some(tr.id);
@@ -2771,26 +2981,37 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
                             .selectable_label(sel, format!("{} [{}]", tr.name, tr.category))
                             .clicked()
                         {
-                            c.incoming_transition_id = Some(tr.id.to_string());
+                            pending_incoming = Some(Some(tr.id.to_string()));
                         }
                     }
                 });
 
-            ui.add_space(6.0);
-            let mut secs = c.transition_duration_ms as f32 / 1000.0;
-            if ui
-                .add(egui::Slider::new(&mut secs, 0.2..=3.0).text("Duration (s)"))
-                .changed()
-            {
-                c.transition_duration_ms = (secs * 1000.0).round() as u64;
+            if c.incoming_transition_id.is_some() {
+                let mut in_secs = c
+                    .incoming_transition_duration_ms
+                    .unwrap_or(c.transition_duration_ms) as f32
+                    / 1000.0;
+                if ui
+                    .add(egui::Slider::new(&mut in_secs, 0.2..=3.0).text("In Duration (s)"))
+                    .changed()
+                {
+                    c.incoming_transition_duration_ms = Some((in_secs * 1000.0).round() as u64);
+                    mark_dirty = true;
+                }
+                let cur_in_curve = c.incoming_transition_curve.unwrap_or(c.transition_curve);
+                let mut next_in_curve = cur_in_curve;
+                egui::ComboBox::from_id_salt("in_tr_easing")
+                    .selected_text(cur_in_curve.label())
+                    .show_ui(ui, |ui| {
+                        for curve in EasingCurve::ALL {
+                            ui.selectable_value(&mut next_in_curve, curve, curve.label());
+                        }
+                    });
+                if next_in_curve != cur_in_curve {
+                    c.incoming_transition_curve = Some(next_in_curve);
+                    mark_dirty = true;
+                }
             }
-            egui::ComboBox::from_label("Easing Curve")
-                .selected_text(c.transition_curve.label())
-                .show_ui(ui, |ui| {
-                    for curve in EasingCurve::ALL {
-                        ui.selectable_value(&mut c.transition_curve, curve, curve.label());
-                    }
-                });
 
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
@@ -2798,14 +3019,27 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
                     .small_button(RichText::new("Quick Dissolve").color(ELECTRIC_LIME))
                     .clicked()
                 {
-                    c.transition_id = Some("tr_dissolve".to_string());
+                    pending_outgoing = Some(Some("tr_dissolve".to_string()));
                     c.transition_duration_ms = 650;
+                    mark_dirty = true;
+                }
+                if let Some(ref cur_id) = c.transition_id {
+                    if ui
+                        .small_button(RichText::new("Apply to All Cuts").color(TRACK_OVERLAY_CYAN))
+                        .clicked()
+                    {
+                        apply_all_spec =
+                            Some((cur_id.clone(), c.transition_duration_ms, c.transition_curve));
+                    }
                 }
                 if (c.transition_id.is_some() || c.incoming_transition_id.is_some())
                     && ui.small_button("Clear Both").clicked()
                 {
-                    c.transition_id = None;
-                    c.incoming_transition_id = None;
+                    pending_outgoing = Some(None);
+                    pending_incoming = Some(None);
+                }
+                if ui.small_button(RichText::new("Clear All V1").color(ERROR_CRIMSON)).clicked() {
+                    clear_all = true;
                 }
                 if ui
                     .small_button(RichText::new("Browse 50 Trans →").color(TRACK_OVERLAY_CYAN))
@@ -2823,12 +3057,24 @@ fn render_inspector_transition_tab(ui: &mut egui::Ui, state: &mut LumaCutState) 
             .color(SILVER_MUTED)
             .size(11.0),
         );
-        if ui
-            .small_button(RichText::new("Browse 50 Transitions →").color(ELECTRIC_LIME))
-            .clicked()
-        {
-            open_tr_library = true;
+    }
+
+    if mark_dirty {
+        state.unsaved_changes = true;
+    }
+    if let Some(ref id) = selected_id {
+        if let Some(next_out) = pending_outgoing {
+            state.set_clip_outgoing_transition(id, next_out);
         }
+        if let Some(next_in) = pending_incoming {
+            state.set_clip_incoming_transition(id, next_in);
+        }
+    }
+    if let Some((tr_id, dur, curve)) = apply_all_spec {
+        state.apply_transition_to_all_v1_cuts(&tr_id, dur, curve);
+    }
+    if clear_all {
+        state.clear_all_v1_transitions();
     }
     if open_tr_library {
         state.right_dock_mode = RightDockMode::Library;

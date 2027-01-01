@@ -52,8 +52,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.MainClip
 import com.example.model.TransitionCategory
+import com.example.model.TransitionEasing
 import com.example.model.TransitionSpec
 import com.example.model.TransitionType
+import com.example.model.resolveSeamTransition
 import com.example.ui.theme.ActiveRail
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.BorderHairline
@@ -86,7 +88,11 @@ fun TransitionInspector(
     onClose: () -> Unit,
     previewTransitionType: TransitionType? = null,
     onPreviewTransition: (TransitionType?) -> Unit = {},
-    onOpenFullModal: (() -> Unit)? = null
+    onOpenFullModal: (() -> Unit)? = null,
+    onUpdateEasing: ((TransitionEasing) -> Unit)? = null,
+    onClearAll: (() -> Unit)? = null,
+    openingSpec: TransitionSpec = TransitionSpec(),
+    onUpdateOpening: ((TransitionSpec) -> Unit)? = null
 ) {
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { onPreviewTransition(null) }
@@ -164,6 +170,14 @@ fun TransitionInspector(
                                     Text("All Cuts", style = MaterialTheme.typography.labelMedium, color = CinemaAmber)
                                 }
                             }
+                            if (onClearAll != null) {
+                                TextButton(
+                                    onClick = onClearAll,
+                                    modifier = Modifier.testTag("transition_clear_all_button")
+                                ) {
+                                    Text("Clear All", style = MaterialTheme.typography.labelSmall, color = SilverMuted)
+                                }
+                            }
                         }
                     }
                 }
@@ -214,7 +228,13 @@ fun TransitionInspector(
             ) {
                 seams.forEach { seam ->
                     val isPicked = seam.fromClip.id == selectedAfterClipId
-                    val hasEffect = seam.fromClip.transitionToNext.type != TransitionType.NONE
+                    val resolved = resolveSeamTransition(seam.fromClip, seam.toClip)
+                    val hasEffect = resolved != null
+                    val seamLabel = when {
+                        resolved == null -> "Cut ${seam.seamIndex + 1}: None"
+                        resolved.fromIncomingOverride -> "Cut ${seam.seamIndex + 1} IN: ${resolved.spec.type.displayName}"
+                        else -> "Cut ${seam.seamIndex + 1}: ${resolved.spec.type.displayName}"
+                    }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
@@ -234,10 +254,16 @@ fun TransitionInspector(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (hasEffect) CinemaAmber else SlateDim)
+                                .background(
+                                    when {
+                                        resolved?.fromIncomingOverride == true -> TrackVideoBlue
+                                        hasEffect -> CinemaAmber
+                                        else -> SlateDim
+                                    }
+                                )
                         )
                         Text(
-                            text = "Cut ${seam.seamIndex + 1}: ${seam.fromClip.transitionToNext.type.displayName}",
+                            text = seamLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isPicked) CinemaAmber else ChalkWhite,
                             maxLines = 1,
@@ -382,6 +408,96 @@ fun TransitionInspector(
                         .padding(horizontal = 14.dp)
                         .testTag("transition_duration_slider")
                 )
+                if (onUpdateEasing != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Easing",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SilverMuted
+                        )
+                        TransitionEasing.entries.forEach { curve ->
+                            val isActive = spec.easing == curve
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isActive) AmberContainer else ActiveRail)
+                                    .border(
+                                        1.dp,
+                                        if (isActive) CinemaAmber else BorderHairline,
+                                        RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onUpdateEasing(curve) }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("transition_easing_${curve.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = curve.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isActive) CinemaAmber else ChalkWhite
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (onUpdateOpening != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Opening",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SilverMuted
+                    )
+                    listOf(
+                        TransitionType.NONE to "None",
+                        TransitionType.DIP_TO_BLACK to "Fade In",
+                        TransitionType.DIP_TO_WHITE to "White In",
+                        TransitionType.ZOOM_IN to "Zoom In",
+                        TransitionType.SLIDE_UP to "Slide Up"
+                    ).forEach { (opType, label) ->
+                        val active = openingSpec.type == opType
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (active) AmberContainer else ActiveRail)
+                                .border(
+                                    1.dp,
+                                    if (active) CinemaAmber else BorderHairline,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable {
+                                    onUpdateOpening(
+                                        openingSpec.copy(
+                                            type = opType,
+                                            durationMs = openingSpec.durationMs.coerceIn(300L, 1500L)
+                                        )
+                                    )
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("transition_opening_${opType.name.lowercase()}")
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) CinemaAmber else ChalkWhite
+                            )
+                        }
+                    }
+                }
             }
         }
     }

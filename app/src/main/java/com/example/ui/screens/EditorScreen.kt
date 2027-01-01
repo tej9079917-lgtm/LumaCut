@@ -1639,11 +1639,11 @@ fun EditorScreen(
                 viewModel.selectItem(SelectedItem.TransitionItem(afterId), InspectorTab.NONE)
             },
             onApplyTransition = { clipId, spec ->
-                viewModel.updateTransition(clipId, spec.type, spec.durationMs)
+                viewModel.updateTransition(clipId, spec.type, spec.durationMs, spec.easing)
                 showTransitionPickerModal = false
             },
             onApplyToAllCuts = { spec ->
-                viewModel.applyTransitionToAllCuts(spec.type, spec.durationMs)
+                viewModel.applyTransitionToAllCuts(spec.type, spec.durationMs, spec.easing)
                 showTransitionPickerModal = false
             },
             onPreviewOnTimeline = { clipId ->
@@ -2175,6 +2175,7 @@ private fun ActiveInspectorHost(
                 }
             }
             val transClip = state.selectedTransitionClip ?: seams.firstOrNull()?.fromClip
+            val firstClip = mainClips.firstOrNull()
             TransitionInspector(
                 seams = seams,
                 selectedAfterClipId = transClip?.id,
@@ -2183,7 +2184,9 @@ private fun ActiveInspectorHost(
                     viewModel.selectItem(SelectedItem.TransitionItem(afterId), InspectorTab.TRANSITION)
                 },
                 onUpdate = { type, dur ->
-                    transClip?.let { viewModel.updateTransition(it.id, type, dur) }
+                    transClip?.let {
+                        viewModel.updateTransition(it.id, type, dur, it.transitionToNext.easing)
+                    }
                 },
                 onPreviewSeam = {
                     transClip?.let { viewModel.previewTransitionSeam(it.id) }
@@ -2192,13 +2195,36 @@ private fun ActiveInspectorHost(
                     transClip?.let {
                         viewModel.applyTransitionToAllCuts(
                             it.transitionToNext.type,
-                            it.transitionToNext.durationMs
+                            it.transitionToNext.durationMs,
+                            it.transitionToNext.easing
                         )
                     }
                 },
                 onOpenFullModal = onOpenTransitionPickerModal,
                 previewTransitionType = state.previewTransitionType,
                 onPreviewTransition = { viewModel.setPreviewTransition(it) },
+                onUpdateEasing = { nextEasing ->
+                    transClip?.let {
+                        viewModel.updateTransition(
+                            it.id,
+                            it.transitionToNext.type,
+                            it.transitionToNext.durationMs,
+                            nextEasing
+                        )
+                    }
+                },
+                onClearAll = { viewModel.clearAllTransitions() },
+                openingSpec = firstClip?.incomingTransition ?: TransitionSpec(),
+                onUpdateOpening = { nextOpening ->
+                    firstClip?.let {
+                        viewModel.updateIncomingTransition(
+                            it.id,
+                            nextOpening.type,
+                            nextOpening.durationMs,
+                            nextOpening.easing
+                        )
+                    }
+                },
                 onClose = {
                     viewModel.setPreviewTransition(null)
                     viewModel.closeInspector()
@@ -2429,6 +2455,7 @@ private fun ActiveInspectorHost(
                 onEditTitle = { id -> viewModel.selectAndJumpToOverlay(id, openTextEditor = true) },
                 onDuplicateTitle = { id -> viewModel.duplicateOverlayById(id) },
                 onDeleteTitle = { id -> viewModel.deleteOverlayById(id) },
+                onInsertOutroTemplate = { viewModel.insertOutroTemplate(it) },
                 onClose = {
                     viewModel.setPreviewTitle(null)
                     viewModel.closeInspector()

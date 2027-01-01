@@ -701,28 +701,71 @@ data class TransitionChangeCommand(
         )
 }
 
+data class IncomingTransitionChangeCommand(
+    val clipId: String,
+    val beforeSpec: TransitionSpec,
+    val afterSpec: TransitionSpec,
+    override val label: String,
+    override val timestampMs: Long = System.currentTimeMillis()
+) : EditCommand {
+    override val category: CommandCategory = CommandCategory.TRANSITION
+    override val mergeKey: String = "incoming_transition:$clipId"
+
+    override fun execute(state: EditorDocumentState): EditorDocumentState =
+        applySpec(state, afterSpec)
+
+    override fun undo(state: EditorDocumentState): EditorDocumentState =
+        applySpec(state, beforeSpec)
+
+    override fun mergeWith(newer: EditCommand): EditCommand? {
+        if (newer !is IncomingTransitionChangeCommand || newer.clipId != clipId) return null
+        return copy(afterSpec = newer.afterSpec, label = newer.label, timestampMs = newer.timestampMs)
+    }
+
+    private fun applySpec(state: EditorDocumentState, spec: TransitionSpec): EditorDocumentState =
+        state.copy(
+            timeline = state.timeline.copy(
+                mainClips = state.timeline.mainClips.map {
+                    if (it.id == clipId) it.copy(incomingTransition = spec) else it
+                }
+            )
+        )
+}
+
 data class BatchTransitionChangeCommand(
     val beforeByClipId: Map<String, TransitionSpec>,
     val afterByClipId: Map<String, TransitionSpec>,
     override val label: String,
-    override val timestampMs: Long = System.currentTimeMillis()
+    override val timestampMs: Long = System.currentTimeMillis(),
+    val beforeIncomingByClipId: Map<String, TransitionSpec> = emptyMap(),
+    val afterIncomingByClipId: Map<String, TransitionSpec> = emptyMap()
 ) : EditCommand {
     override val category: CommandCategory = CommandCategory.TRANSITION
     override val mergeKey: String? = null
 
     override fun execute(state: EditorDocumentState): EditorDocumentState =
-        applySpecs(state, afterByClipId)
+        applySpecs(state, afterByClipId, afterIncomingByClipId)
 
     override fun undo(state: EditorDocumentState): EditorDocumentState =
-        applySpecs(state, beforeByClipId)
+        applySpecs(state, beforeByClipId, beforeIncomingByClipId)
 
     private fun applySpecs(
         state: EditorDocumentState,
-        map: Map<String, TransitionSpec>
+        outgoingMap: Map<String, TransitionSpec>,
+        incomingMap: Map<String, TransitionSpec>
     ): EditorDocumentState = state.copy(
         timeline = state.timeline.copy(
             mainClips = state.timeline.mainClips.map { clip ->
-                map[clip.id]?.let { spec -> clip.copy(transitionToNext = spec) } ?: clip
+                val outSpec = outgoingMap[clip.id]
+                val inSpec = incomingMap[clip.id]
+                if (outSpec != null || inSpec != null) {
+                    clip.copy(
+                        transitionToNext = outSpec ?: clip.transitionToNext,
+                        incomingTransition = inSpec ?: clip.incomingTransition
+                    )
+                } else {
+                    clip
+                }
             }
         )
     )

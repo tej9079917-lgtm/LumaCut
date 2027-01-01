@@ -162,6 +162,114 @@ object ColorMatrixEngine {
             0.06f, 0.04f, 1.08f, 0f, 24f,
             0f, 0f, 0f, 1f, 0f
         )
+        FilterPreset.PORTRA_400 -> floatArrayOf(
+            1.08f, 0.06f, 0.02f, 0f, 10f,
+            0.03f, 1.02f, 0.03f, 0f, 8f,
+            0.01f, 0.04f, 0.92f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.CINESTILL_800T -> floatArrayOf(
+            0.96f, 0.02f, -0.06f, 0f, -2f,
+            0.02f, 1.04f, 0.08f, 0f, 4f,
+            -0.06f, 0.10f, 1.22f, 0f, 12f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.ILFORD_HP5 -> floatArrayOf(
+            0.30f, 0.56f, 0.14f, 0f, 4f,
+            0.30f, 0.56f, 0.14f, 0f, 4f,
+            0.30f, 0.56f, 0.14f, 0f, 4f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.AGFA_VISTA -> floatArrayOf(
+            1.16f, 0.06f, -0.02f, 0f, 8f,
+            0.02f, 1.06f, -0.02f, 0f, 2f,
+            0.00f, 0.02f, 0.90f, 0f, -4f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.COASTAL_BREEZE -> floatArrayOf(
+            0.94f, 0.02f, 0.04f, 0f, 6f,
+            0.02f, 1.06f, 0.06f, 0f, 10f,
+            0.04f, 0.08f, 1.18f, 0f, 14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.ALPINE_CRISP -> floatArrayOf(
+            1.02f, -0.02f, 0.04f, 0f, 2f,
+            -0.02f, 1.06f, 0.04f, 0f, 4f,
+            0.02f, 0.06f, 1.20f, 0f, 8f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.AUTUMN_AMBER -> floatArrayOf(
+            1.22f, 0.10f, -0.04f, 0f, 8f,
+            0.06f, 1.02f, -0.04f, 0f, 0f,
+            -0.02f, 0.02f, 0.78f, 0f, -8f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.TROPICAL_LUSH -> floatArrayOf(
+            1.04f, -0.02f, -0.02f, 0f, 2f,
+            0.02f, 1.20f, 0.00f, 0f, 6f,
+            0.00f, 0.04f, 1.06f, 0f, 2f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SILVER_GELATIN -> floatArrayOf(
+            0.36f, 0.62f, 0.10f, 0f, -18f,
+            0.36f, 0.62f, 0.10f, 0f, -18f,
+            0.36f, 0.62f, 0.10f, 0f, -14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SHADOW_INDIGO -> floatArrayOf(
+            0.86f, 0.02f, 0.08f, 0f, -10f,
+            0.00f, 0.88f, 0.10f, 0f, -8f,
+            0.06f, 0.06f, 1.22f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.CRIMSON_DUSK -> floatArrayOf(
+            1.18f, 0.04f, 0.06f, 0f, 4f,
+            -0.02f, 0.88f, 0.04f, 0f, -6f,
+            0.06f, 0.00f, 1.04f, 0f, 2f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.AMBER_NOIR -> floatArrayOf(
+            0.96f, 0.18f, 0.02f, 0f, -8f,
+            0.14f, 0.82f, 0.02f, 0f, -10f,
+            0.06f, 0.10f, 0.54f, 0f, -14f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.WEDDING_AIRY -> floatArrayOf(
+            1.06f, 0.05f, 0.04f, 0f, 22f,
+            0.04f, 1.04f, 0.04f, 0f, 20f,
+            0.04f, 0.04f, 1.02f, 0f, 18f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SOFT_IVORY -> floatArrayOf(
+            1.04f, 0.06f, 0.02f, 0f, 16f,
+            0.04f, 1.02f, 0.02f, 0f, 14f,
+            0.02f, 0.02f, 0.94f, 0f, 10f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SKIN_WARMTH -> floatArrayOf(
+            1.10f, 0.05f, -0.02f, 0f, 8f,
+            0.02f, 1.02f, 0.00f, 0f, 4f,
+            -0.02f, 0.02f, 0.92f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.SUPER_8_WARM -> floatArrayOf(
+            1.14f, 0.12f, 0.02f, 0f, 14f,
+            0.06f, 0.98f, 0.04f, 0f, 8f,
+            0.02f, 0.06f, 0.72f, 0f, 4f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.POLAROID_600 -> floatArrayOf(
+            1.02f, 0.08f, 0.04f, 0f, 18f,
+            0.04f, 1.04f, 0.02f, 0f, 14f,
+            0.04f, 0.02f, 0.86f, 0f, 20f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        FilterPreset.FADED_CYANOTYPE -> floatArrayOf(
+            0.22f, 0.34f, 0.14f, 0f, -8f,
+            0.24f, 0.56f, 0.24f, 0f, 6f,
+            0.28f, 0.60f, 0.42f, 0f, 24f,
+            0f, 0f, 0f, 1f, 0f
+        )
     }
 
     /**

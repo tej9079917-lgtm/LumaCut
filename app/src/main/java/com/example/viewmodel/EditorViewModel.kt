@@ -64,6 +64,7 @@ import com.example.history.SplitMainClipCommand
 import com.example.history.SplitOverlayCommand
 import com.example.history.ToggleMuteAllVideosCommand
 import com.example.history.TransformOverlayCommand
+import com.example.history.IncomingTransitionChangeCommand
 import com.example.history.TransitionChangeCommand
 import com.example.history.TrimAudioClipCommand
 import com.example.history.TrimMainClipCommand
@@ -124,6 +125,7 @@ import com.example.model.FxType
 import com.example.model.KeyframeEasing
 import com.example.model.KeyframeEvaluator
 import com.example.model.LowerThirdTemplate
+import com.example.model.OutroTemplatePreset
 import com.example.model.MainClip
 import com.example.model.MainMediaType
 import com.example.model.MaskKeyframe
@@ -132,6 +134,7 @@ import com.example.model.OverlayBlendMode
 import com.example.model.OverlayLayer
 import com.example.model.OverlayType
 import com.example.model.PanZoomSpec
+import com.example.model.TransitionEasing
 import com.example.model.SafeZoneOverlay
 import com.example.model.StudioFont
 import com.example.model.TitlePreviewSpec
@@ -1875,6 +1878,7 @@ class EditorViewModel(
         val right = clip.copy(
             id = UUID.randomUUID().toString(),
             trimStartMs = cutSourceMs,
+            incomingTransition = TransitionSpec(),
             transitionToNext = clip.transitionToNext,
             keyframes = rightKfs
         )
@@ -2406,9 +2410,19 @@ class EditorViewModel(
         _feedback.tryEmit("Applied color grade to all clips")
     }
 
-    fun updateTransition(afterClipId: String, type: TransitionType, durationMs: Long) {
+    fun updateTransition(
+        afterClipId: String,
+        type: TransitionType,
+        durationMs: Long,
+        easing: TransitionEasing? = null
+    ) {
         val clip = _uiState.value.timeline.mainClips.firstOrNull { it.id == afterClipId } ?: return
-        val nextSpec = TransitionSpec(type = type, durationMs = durationMs.coerceIn(200L, 2000L))
+        val resolvedEasing = easing ?: clip.transitionToNext.easing
+        val nextSpec = TransitionSpec(
+            type = type,
+            durationMs = durationMs.coerceIn(200L, 2000L),
+            easing = resolvedEasing
+        )
         dispatchCommand(
             TransitionChangeCommand(
                 afterClipId = afterClipId,
@@ -2419,10 +2433,41 @@ class EditorViewModel(
         )
     }
 
-    fun applyTransitionToAllCuts(type: TransitionType, durationMs: Long) {
+    fun updateIncomingTransition(
+        clipId: String,
+        type: TransitionType,
+        durationMs: Long,
+        easing: TransitionEasing? = null
+    ) {
+        val clip = _uiState.value.timeline.mainClips.firstOrNull { it.id == clipId } ?: return
+        val resolvedEasing = easing ?: clip.incomingTransition.easing
+        val nextSpec = TransitionSpec(
+            type = type,
+            durationMs = durationMs.coerceIn(200L, 2000L),
+            easing = resolvedEasing
+        )
+        dispatchCommand(
+            IncomingTransitionChangeCommand(
+                clipId = clipId,
+                beforeSpec = clip.incomingTransition,
+                afterSpec = nextSpec,
+                label = "Opening/Incoming: ${type.displayName}"
+            )
+        )
+    }
+
+    fun applyTransitionToAllCuts(
+        type: TransitionType,
+        durationMs: Long,
+        easing: TransitionEasing = TransitionEasing.EASE_IN_OUT
+    ) {
         val seamClips = _uiState.value.timeline.mainClips.dropLast(1)
         if (seamClips.isEmpty()) return
-        val nextSpec = TransitionSpec(type = type, durationMs = durationMs.coerceIn(200L, 2000L))
+        val nextSpec = TransitionSpec(
+            type = type,
+            durationMs = durationMs.coerceIn(200L, 2000L),
+            easing = easing
+        )
         historyManager.breakCoalescing()
         dispatchCommand(
             BatchTransitionChangeCommand(
@@ -2431,14 +2476,44 @@ class EditorViewModel(
                 label = "Apply ${type.displayName} to All Cuts"
             )
         )
-        _feedback.tryEmit("Applied ${type.displayName} to all ${seamClips.size} cuts")
+        _feedback.tryEmit("Applied ${type.displayName} (${easing.displayName}) to all ${seamClips.size} cuts")
+    }
+
+    fun clearAllTransitions() {
+        val clips = _uiState.value.timeline.mainClips
+        if (clips.isEmpty()) return
+        val hasAny = clips.any {
+            it.transitionToNext.type != TransitionType.NONE || it.incomingTransition.type != TransitionType.NONE
+        }
+        if (!hasAny) return
+        historyManager.breakCoalescing()
+        val noneSpec = TransitionSpec()
+        dispatchCommand(
+            BatchTransitionChangeCommand(
+                beforeByClipId = clips.associate { it.id to it.transitionToNext },
+                afterByClipId = clips.associate { it.id to noneSpec },
+                label = "Clear All Transitions",
+                beforeIncomingByClipId = clips.associate { it.id to it.incomingTransition },
+                afterIncomingByClipId = clips.associate { it.id to noneSpec }
+            )
+        )
+        _feedback.tryEmit("Cleared all timeline transitions")
     }
 
     fun previewTransitionSeam(afterClipId: String) {
         val state = _uiState.value
-        val range = state.timeline.mainClipRanges().firstOrNull { it.clip.id == afterClipId } ?: return
-        val halfDur = (range.clip.transitionToNext.durationMs / 2L).coerceAtLeast(250L)
-        val startMs = (range.endMs - halfDur - 350L).coerceAtLeast(0L)
+        val ranges = state.timeline.mainClipRanges()
+        val idx = ranges.indexOfFirst { it.clip.id == afterClipId }
+        if (idx < 0) return
+        val range = ranges[idx]
+        val startMs = if (idx < ranges.lastIndex) {
+            val resolved = com.example.model.resolveSeamTransition(range.clip, ranges[idx + 1].clip)
+            val halfDur = ((resolved?.clampedDurationMs ?: range.clip.transitionToNext.durationMs) / 2L).coerceAtLeast(250L)
+            (range.endMs - halfDur - 350L).coerceAtLeast(0L)
+        } else {
+            val opening = com.example.model.resolveOpeningTransition(ranges.first().clip)
+            if (opening != null) 0L else (range.startMs).coerceAtLeast(0L)
+        }
         _uiState.update {
             it.copy(
                 playheadMs = startMs,
@@ -3653,6 +3728,21 @@ class EditorViewModel(
         _feedback.tryEmit("Inserted ${template.displayName}")
     }
 
+    fun insertOutroTemplate(template: OutroTemplatePreset) {
+        pausePlayback()
+        val state = _uiState.value
+        val nextZ = (state.timeline.overlays.maxOfOrNull { it.zIndex } ?: 0) + 1
+        val endAnchor = (state.timeline.totalDurationMs - template.durationMs).coerceAtLeast(0L)
+        val startMs = if (state.playheadMs >= state.timeline.totalDurationMs - 500L) endAnchor else state.playheadMs.coerceAtLeast(0L)
+        val overlay = template.toOverlayLayer(startTimeMs = startMs, zIndex = nextZ)
+        dispatchCommand(
+            command = AddOverlayCommand(overlay, "Add ${template.displayName} Outro"),
+            newSelection = SelectedItem.OverlayItem(overlay.id),
+            newInspector = InspectorTab.TEXT_STYLE
+        )
+        _feedback.tryEmit("Inserted ${template.displayName} outro")
+    }
+
     // --- Gemini AI Creative Studio (Firebase AI Logic + App Check) ---
 
     private suspend fun captureCurrentPlayheadFrame(): android.graphics.Bitmap? {
@@ -4094,6 +4184,18 @@ class EditorViewModel(
                 FxType.CAMERA_SHAKE -> 0.48f
                 FxType.KALEIDOSCOPE -> 0.50f
                 FxType.DUOTONE_HALFTONE -> 0.60f
+                FxType.FILM_BURN -> 0.62f
+                FxType.HALATION -> 0.55f
+                FxType.CRT_SCANLINES -> 0.52f
+                FxType.NIGHT_VISION -> 0.65f
+                FxType.THERMAL -> 0.68f
+                FxType.RADIAL_BLUR -> 0.50f
+                FxType.PRISM_SPLIT -> 0.55f
+                FxType.SHARPEN_CRISP -> 0.50f
+                FxType.SEPIA_NOIR_FX -> 0.60f
+                FxType.BLUEPRINT -> 0.65f
+                FxType.NEGATIVE -> 1.00f
+                FxType.STARLIGHT -> 0.62f
             },
             magnification = 2.0f,
             feather = 0.14f,

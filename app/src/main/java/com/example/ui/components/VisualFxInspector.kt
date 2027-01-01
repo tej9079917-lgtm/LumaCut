@@ -622,6 +622,27 @@ fun VisualFxInspector(
                             testTag = "slider_fx_duotone"
                         )
                     }
+                    FxType.FILM_BURN,
+                    FxType.HALATION,
+                    FxType.CRT_SCANLINES,
+                    FxType.NIGHT_VISION,
+                    FxType.THERMAL,
+                    FxType.RADIAL_BLUR,
+                    FxType.PRISM_SPLIT,
+                    FxType.SHARPEN_CRISP,
+                    FxType.SEPIA_NOIR_FX,
+                    FxType.BLUEPRINT,
+                    FxType.NEGATIVE,
+                    FxType.STARLIGHT -> {
+                        FxSliderRow(
+                            label = selectedFx.type.displayName,
+                            valueText = "${(selectedFx.intensity * 100).roundToInt()}%",
+                            value = selectedFx.intensity,
+                            range = 0.08f..1f,
+                            onValueChange = { v -> onUpdateFx { it.copy(intensity = v) } },
+                            testTag = "slider_fx_${selectedFx.type.name.lowercase()}"
+                        )
+                    }
                 }
 
                 // Accent Tint Swatches for Glow, Light Leak, Duotone
@@ -712,7 +733,7 @@ fun VisualFxInspector(
             } else {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Tap any 1-tap Fusion Macro or choose from 12 VFX nodes (Glow Bloom, Chromatic RGB, Glitch VHS, Light Leak, Camera Shake, Kaleidoscope, Duotone, Magnifier, Mosaic, Blur).",
+                    text = "Tap any 1-tap Fusion Macro or choose from 24 VFX nodes (Film Burn, Halation, CRT, Night Vision, Thermal, Zoom Blur, Prism, Sharpen, Blueprint, Negative, Starlight, and more).",
                     style = MaterialTheme.typography.bodySmall,
                     color = SilverMuted,
                     modifier = Modifier.padding(horizontal = 14.dp)
@@ -735,6 +756,18 @@ private fun fxIconFor(type: FxType): ImageVector = when (type) {
     FxType.CAMERA_SHAKE -> Icons.Default.Vibration
     FxType.KALEIDOSCOPE -> Icons.Default.AutoAwesome
     FxType.DUOTONE_HALFTONE -> Icons.Default.Contrast
+    FxType.FILM_BURN -> Icons.Default.Flare
+    FxType.HALATION -> Icons.Default.WbSunny
+    FxType.CRT_SCANLINES -> Icons.Default.GridOn
+    FxType.NIGHT_VISION -> Icons.Default.FilterCenterFocus
+    FxType.THERMAL -> Icons.Default.Contrast
+    FxType.RADIAL_BLUR -> Icons.Default.BlurOn
+    FxType.PRISM_SPLIT -> Icons.Default.LensBlur
+    FxType.SHARPEN_CRISP -> Icons.Default.CropFree
+    FxType.SEPIA_NOIR_FX -> Icons.Default.Camera
+    FxType.BLUEPRINT -> Icons.Default.CropSquare
+    FxType.NEGATIVE -> Icons.Default.Bolt
+    FxType.STARLIGHT -> Icons.Default.AutoAwesome
 }
 
 @Composable

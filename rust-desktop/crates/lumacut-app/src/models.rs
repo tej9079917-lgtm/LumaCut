@@ -1876,6 +1876,10 @@ pub struct VideoClip {
     #[serde(default)]
     pub incoming_transition_id: Option<String>,
     #[serde(default)]
+    pub incoming_transition_duration_ms: Option<u64>,
+    #[serde(default)]
+    pub incoming_transition_curve: Option<EasingCurve>,
+    #[serde(default)]
     pub transition_curve: EasingCurve,
     #[serde(default)]
     pub retime_optical_flow: bool,
@@ -2001,6 +2005,122 @@ pub struct PlacedVideoClip {
     pub clip: VideoClip,
     pub start_ms: u64,
     pub end_ms: u64,
+}
+
+/// Resolved transition specification for either a V1 cut seam or a first-clip opening transition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedTransitionSpec {
+    pub transition_id: String,
+    pub duration_ms: u64,
+    pub easing: EasingCurve,
+    pub from_incoming_override: bool,
+}
+
+/// Live evaluated transition window at a specific timeline playhead timestamp.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveTransitionWindow {
+    pub transition_id: String,
+    pub duration_ms: u64,
+    pub easing: EasingCurve,
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub raw_progress: f32,
+    pub eased_progress: f32,
+    pub is_opening: bool,
+    pub from_incoming_override: bool,
+}
+
+/// Clamps a requested transition duration safely against participating clip lengths (`<= 45%`).
+/// Returns `0` when a clip is too short to host a valid transition (< 220ms).
+pub fn clamp_transition_duration_ms(requested_ms: u64, clip_a_ms: u64, clip_b_ms: u64) -> u64 {
+    let shortest = clip_a_ms.min(clip_b_ms);
+    let max_safe = (shortest * 45) / 100;
+    if max_safe < 100 {
+        return 0;
+    }
+    requested_ms.clamp(100, max_safe)
+}
+
+/// Resolves the effective transition at the cut between `prev_clip` (outgoing) and `next_clip` (incoming).
+/// Precedence: `next_clip.incoming_transition_id` overrides `prev_clip.transition_id` when set.
+pub fn resolve_v1_seam_transition(
+    prev_clip: &VideoClip,
+    next_clip: &VideoClip,
+) -> Option<ResolvedTransitionSpec> {
+    let (id, raw_dur, easing, from_incoming) = if let Some(ref in_id) =
+        next_clip.incoming_transition_id
+    {
+        if !in_id.trim().is_empty() {
+            (
+                in_id.clone(),
+                next_clip
+                    .incoming_transition_duration_ms
+                    .unwrap_or(next_clip.transition_duration_ms),
+                next_clip
+                    .incoming_transition_curve
+                    .unwrap_or(next_clip.transition_curve),
+                true,
+            )
+        } else if let Some(ref out_id) = prev_clip.transition_id {
+            if out_id.trim().is_empty() {
+                return None;
+            }
+            (
+                out_id.clone(),
+                prev_clip.transition_duration_ms,
+                prev_clip.transition_curve,
+                false,
+            )
+        } else {
+            return None;
+        }
+    } else if let Some(ref out_id) = prev_clip.transition_id {
+        if out_id.trim().is_empty() {
+            return None;
+        }
+        (
+            out_id.clone(),
+            prev_clip.transition_duration_ms,
+            prev_clip.transition_curve,
+            false,
+        )
+    } else {
+        return None;
+    };
+
+    let dur = clamp_transition_duration_ms(raw_dur, prev_clip.duration_ms(), next_clip.duration_ms());
+    if dur == 0 {
+        return None;
+    }
+    Some(ResolvedTransitionSpec {
+        transition_id: id,
+        duration_ms: dur,
+        easing,
+        from_incoming_override: from_incoming,
+    })
+}
+
+/// Resolves an opening incoming transition applied to the very first V1 clip.
+pub fn resolve_opening_transition(first_clip: &VideoClip) -> Option<ResolvedTransitionSpec> {
+    let in_id = first_clip.incoming_transition_id.as_deref()?.trim();
+    if in_id.is_empty() {
+        return None;
+    }
+    let raw_dur = first_clip
+        .incoming_transition_duration_ms
+        .unwrap_or(first_clip.transition_duration_ms);
+    let dur = clamp_transition_duration_ms(raw_dur, first_clip.duration_ms(), first_clip.duration_ms());
+    if dur == 0 {
+        return None;
+    }
+    Some(ResolvedTransitionSpec {
+        transition_id: in_id.to_string(),
+        duration_ms: dur,
+        easing: first_clip
+            .incoming_transition_curve
+            .unwrap_or(first_clip.transition_curve),
+        from_incoming_override: true,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2764,6 +2884,10 @@ impl Default for TextOverlay {
     }
 }
 
+pub const TITLE_PRESET_CATEGORIES: &[&str] = &[
+    "All", "Broadcast", "Social", "Cinema", "Tech", "Podcast", "Minimal", "Kinetic", "Motion GFX",
+];
+
 pub const TITLE_PRESET_LABELS: &[(&str, &str)] = &[
     ("Lower Third Clean", "Slide Up + Subtitle Plate"),
     ("Bold Center Hook", "Zoom Pop + Word Reveal"),
@@ -2771,6 +2895,54 @@ pub const TITLE_PRESET_LABELS: &[(&str, &str)] = &[
     ("Neon Gaming Callout", "Glitch + Cyan Outline"),
     ("Editorial Subtitle", "Minimal Serif + Fade"),
     ("Kinetic Split Bar", "Spring Bounce + Amber Plate"),
+    ("Breaking News Bar", "Broadcast Red Lower Third"),
+    ("Live Score Bug", "Top-Left Match Scoreboard"),
+    ("Guest Nameplate", "Host / Speaker Bio Strap"),
+    ("News Ticker Strip", "Bottom Amber Update Bar"),
+    ("Viral 3s Hook", "Impact Yellow Opener"),
+    ("Drop Alert Badge", "Pink Launch Callout Pill"),
+    ("Comment Prompt", "Violet Question Card"),
+    ("Follow CTA Pill", "Emerald Action Badge"),
+    ("Epic Trailer Title", "Anamorphic Gold Serif"),
+    ("Location Stamp", "Documentary Place & Date"),
+    ("Festival Credit", "Wide-Track Opening Title"),
+    ("HUD Telemetry", "Cyan Camera Spec Readout"),
+    ("Neon Synth Title", "Electric Magenta Headline"),
+    ("Spec Callout", "Tech Review Feature Chip"),
+    ("Podcast Episode Tag", "EP Number Studio Pill"),
+    ("Podcast Pull Quote", "Centered Serif Insight"),
+    ("Minimal Date Stamp", "Subtle Journal Timestamp"),
+    ("Hairline Lower", "Clean Modern Subtitle"),
+    ("Beat Impact", "Double-pulse hook title"),
+    ("Elastic Hook", "Rubber-band reel opener"),
+    ("Stomp Headline", "Angled punchy callout"),
+    ("Flash Cut Title", "Strobe hype opener"),
+    ("Spin Drop Card", "Rotating energetic title"),
+    ("Spiral Opener", "Twisting reveal title"),
+    ("Hero Slam", "Massive zoom-out impact"),
+    ("Cascade Wave", "Rolling lyric-style line"),
+    ("Subscribe Alert", "Animated bell & CTA strip"),
+    ("Social Stack", "Multi-platform @handle bar"),
+    ("Chapter Slate", "Numbered scene card"),
+    ("Stat Callout", "Metric highlight badge"),
+    ("Split Lower 3rd", "Speaker & role card"),
+    ("Cinema Timecode", "Live REC viewfinder tag"),
+    ("Step Indicator", "Tutorial step marker"),
+    ("Countdown Slate", "Starting soon bumper"),
+];
+
+pub const TITLE_PRESET_CAT_OF: &[&str] = &[
+    "Broadcast", "Social", "Cinema", "Tech", "Minimal", "Social",
+    "Broadcast", "Broadcast", "Broadcast", "Broadcast",
+    "Social", "Social", "Social", "Social",
+    "Cinema", "Cinema", "Cinema",
+    "Tech", "Tech", "Tech",
+    "Podcast", "Podcast",
+    "Minimal", "Minimal",
+    "Kinetic", "Kinetic", "Kinetic", "Kinetic",
+    "Kinetic", "Kinetic", "Kinetic", "Kinetic",
+    "Motion GFX", "Motion GFX", "Motion GFX", "Motion GFX",
+    "Motion GFX", "Motion GFX", "Motion GFX", "Motion GFX",
 ];
 
 pub fn build_title_preset_overlay(
@@ -2879,6 +3051,710 @@ pub fn build_title_preset_overlay(
             plate_radius: 6.0,
             motion: OutroMotion::ElasticBounce,
             exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        6 => TextOverlay {
+            text: "BREAKING STORY".to_string(),
+            subtitle: "LIVE FROM STUDIO".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_500,
+            font_size_px: 42.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.30,
+            pos_y_norm: 0.84,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            plate_color_hex: "#B91C1C".to_string(),
+            plate_opacity: 0.92,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        7 => TextOverlay {
+            text: "LIVE • MATCHDAY".to_string(),
+            subtitle: "FINAL QUARTER 02:14".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_500,
+            font_size_px: 34.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.24,
+            pos_y_norm: 0.14,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            plate_color_hex: "#1E3A8A".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 6.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        8 => TextOverlay {
+            text: "MAYA LIN".to_string(),
+            subtitle: "CREATIVE DIRECTOR".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 5_000,
+            font_size_px: 38.0,
+            color_hex: "#F8FAFC".to_string(),
+            pos_x_norm: 0.26,
+            pos_y_norm: 0.82,
+            alignment: 0,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#0F172A".to_string(),
+            plate_opacity: 0.88,
+            plate_radius: 6.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        9 => TextOverlay {
+            text: "UPDATE • STUDIO BRIEFING LIVE".to_string(),
+            subtitle: "FULL RECAP AT 8PM".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 5_200,
+            font_size_px: 28.0,
+            color_hex: "#0A0C10".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.90,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            shadow_enabled: false,
+            plate_color_hex: "#FB923C".to_string(),
+            plate_opacity: 0.95,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        10 => TextOverlay {
+            text: "WAIT FOR THE FINAL SHOT!".to_string(),
+            subtitle: "WATCH IN 4K".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 2_800,
+            font_size_px: 60.0,
+            color_hex: "#FACC15".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.44,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#0A0C10".to_string(),
+            outline_width: 3.5,
+            background_plate: false,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        11 => TextOverlay {
+            text: "NEW DROP • OUT NOW".to_string(),
+            subtitle: "LIMITED RELEASE".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_400,
+            font_size_px: 38.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.18,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#DB2777".to_string(),
+            plate_opacity: 0.92,
+            plate_radius: 10.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        12 => TextOverlay {
+            text: "WHICH CUT DO YOU PREFER?".to_string(),
+            subtitle: "COMMENT 1 OR 2 BELOW".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_000,
+            font_size_px: 36.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.74,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#5B21B6".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 10.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        13 => TextOverlay {
+            text: "FOLLOW FOR PART 2".to_string(),
+            subtitle: "SAVE THIS VIDEO".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_600,
+            font_size_px: 40.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.84,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            plate_color_hex: "#059669".to_string(),
+            plate_opacity: 0.92,
+            plate_radius: 8.0,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        14 => TextOverlay {
+            text: "THE HORIZON AWAITS".to_string(),
+            subtitle: "A FEATURE PRESENTATION".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_600,
+            font_size_px: 56.0,
+            color_hex: "#FDE68A".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::CinemaSerif,
+            background_plate: false,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        15 => TextOverlay {
+            text: "KYOTO, JAPAN".to_string(),
+            subtitle: "OCTOBER 2026".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 34.0,
+            color_hex: "#E2E8F0".to_string(),
+            pos_x_norm: 0.24,
+            pos_y_norm: 0.80,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#0F172A".to_string(),
+            plate_opacity: 0.72,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::Typewriter,
+            ..TextOverlay::default()
+        },
+        16 => TextOverlay {
+            text: "A FILM BY STUDIO NOIR".to_string(),
+            subtitle: "OFFICIAL SELECTION".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_800,
+            font_size_px: 44.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::CinemaSerif,
+            background_plate: false,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        17 => TextOverlay {
+            text: "ISO 800 • f/1.8 • 24FPS".to_string(),
+            subtitle: "RAW LOG PIPELINE".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 28.0,
+            color_hex: "#67E8F9".to_string(),
+            pos_x_norm: 0.74,
+            pos_y_norm: 0.14,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            plate_color_hex: "#031624".to_string(),
+            plate_opacity: 0.80,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::GlitchReveal,
+            ..TextOverlay::default()
+        },
+        18 => TextOverlay {
+            text: "CYBER SESSION LIVE".to_string(),
+            subtitle: "SYNTHWAVE NIGHT".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_000,
+            font_size_px: 52.0,
+            color_hex: "#F0ABFC".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.46,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#701A75".to_string(),
+            outline_width: 2.5,
+            plate_color_hex: "#0A0C10".to_string(),
+            plate_opacity: 0.68,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::GlitchReveal,
+            ..TextOverlay::default()
+        },
+        19 => TextOverlay {
+            text: "BATTERY • 18 HOURS".to_string(),
+            subtitle: "BENCHMARK VERIFIED".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_800,
+            font_size_px: 34.0,
+            color_hex: "#022C22".to_string(),
+            pos_x_norm: 0.72,
+            pos_y_norm: 0.78,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            shadow_enabled: false,
+            plate_color_hex: "#34D399".to_string(),
+            plate_opacity: 0.94,
+            plate_radius: 6.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        20 => TextOverlay {
+            text: "EP 42 • CREATIVE SYSTEMS".to_string(),
+            subtitle: "PODCAST SESSION".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_600,
+            font_size_px: 32.0,
+            color_hex: "#FEF3C7".to_string(),
+            pos_x_norm: 0.28,
+            pos_y_norm: 0.16,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#18181B".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 8.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        21 => TextOverlay {
+            text: "\"POLISH EVERY FRAME.\"".to_string(),
+            subtitle: "HOST: ALEX RIVERA".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 5_200,
+            font_size_px: 42.0,
+            color_hex: "#F8FAFC".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.56,
+            italic: true,
+            font_style: OutroFontStyle::CinemaSerif,
+            plate_color_hex: "#0F172A".to_string(),
+            plate_opacity: 0.78,
+            plate_radius: 8.0,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        22 => TextOverlay {
+            text: "01 • 01 • 2027".to_string(),
+            subtitle: "JOURNAL ENTRY".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_000,
+            font_size_px: 28.0,
+            color_hex: "#F1F5F9".to_string(),
+            pos_x_norm: 0.78,
+            pos_y_norm: 0.86,
+            font_style: OutroFontStyle::TechMono,
+            background_plate: false,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::Typewriter,
+            ..TextOverlay::default()
+        },
+        23 => TextOverlay {
+            text: "STUDIO MONOLOGUE".to_string(),
+            subtitle: "SCENE 04".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 34.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.26,
+            pos_y_norm: 0.82,
+            alignment: 0,
+            font_style: OutroFontStyle::ModernSans,
+            background_plate: false,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        24 => TextOverlay {
+            text: "DROP THE BEAT NOW".to_string(),
+            subtitle: "BEAT IMPACT".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 2_800,
+            font_size_px: 56.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.48,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#7F1D1D".to_string(),
+            outline_width: 3.0,
+            plate_color_hex: "#991B1B".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 6.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        25 => TextOverlay {
+            text: "STOP SCROLLING!".to_string(),
+            subtitle: "WATCH THIS".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_000,
+            font_size_px: 54.0,
+            color_hex: "#0A0C10".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.46,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            shadow_enabled: false,
+            plate_color_hex: "#FACC15".to_string(),
+            plate_opacity: 0.96,
+            plate_radius: 6.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        26 => TextOverlay {
+            text: "BIG NEWS JUST DROPPED".to_string(),
+            subtitle: "STOMP HEADLINE".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_200,
+            font_size_px: 52.0,
+            color_hex: "#FFEDD5".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#431407".to_string(),
+            outline_width: 3.0,
+            background_plate: false,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        27 => TextOverlay {
+            text: "WAIT FOR IT…".to_string(),
+            subtitle: "FLASH CUT".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 2_600,
+            font_size_px: 50.0,
+            color_hex: "#22D3EE".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            outline_enabled: true,
+            outline_color_hex: "#083344".to_string(),
+            outline_width: 2.5,
+            plate_color_hex: "#020617".to_string(),
+            plate_opacity: 0.85,
+            plate_radius: 4.0,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::GlitchReveal,
+            ..TextOverlay::default()
+        },
+        28 => TextOverlay {
+            text: "BOOM! GAME CHANGER".to_string(),
+            subtitle: "SPIN DROP".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_400,
+            font_size_px: 48.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.48,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#500724".to_string(),
+            outline_width: 2.5,
+            plate_color_hex: "#BE185D".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 8.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        29 => TextOverlay {
+            text: "INTRODUCING NEXT GEN".to_string(),
+            subtitle: "SPIRAL OPENER".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_600,
+            font_size_px: 46.0,
+            color_hex: "#FAF5FF".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#581C87".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 8.0,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        30 => TextOverlay {
+            text: "UNSTOPPABLE".to_string(),
+            subtitle: "HERO SLAM".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_200,
+            font_size_px: 62.0,
+            color_hex: "#FDE68A".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#000000".to_string(),
+            outline_width: 3.5,
+            background_plate: false,
+            motion: OutroMotion::ZoomPop,
+            exit_motion: OutroExitMotion::ZoomOut,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        31 => TextOverlay {
+            text: "EVERY FRAME TELLS A STORY".to_string(),
+            subtitle: "CASCADE WAVE".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 38.0,
+            color_hex: "#E0F2FE".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.64,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#0C4A6E".to_string(),
+            plate_opacity: 0.80,
+            plate_radius: 8.0,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        32 => TextOverlay {
+            text: "SUBSCRIBE • TURN ON ALERTS".to_string(),
+            subtitle: "BELL NOTIFICATION".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 36.0,
+            color_hex: "#FFFFFF".to_string(),
+            pos_x_norm: 0.30,
+            pos_y_norm: 0.84,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#DC2626".to_string(),
+            plate_opacity: 0.94,
+            plate_radius: 8.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        33 => TextOverlay {
+            text: "IG • YT • TT".to_string(),
+            subtitle: "@LUMACUT.STUDIO".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_600,
+            font_size_px: 32.0,
+            color_hex: "#ECFDF5".to_string(),
+            pos_x_norm: 0.26,
+            pos_y_norm: 0.82,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            plate_color_hex: "#065F46".to_string(),
+            plate_opacity: 0.92,
+            plate_radius: 8.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::Typewriter,
+            ..TextOverlay::default()
+        },
+        34 => TextOverlay {
+            text: "PART 02".to_string(),
+            subtitle: "THE BREAKDOWN".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_000,
+            font_size_px: 46.0,
+            color_hex: "#F8FAFC".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            plate_color_hex: "#0F172A".to_string(),
+            plate_opacity: 0.85,
+            plate_radius: 6.0,
+            motion: OutroMotion::CinematicDrift,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        35 => TextOverlay {
+            text: "+240% GROWTH".to_string(),
+            subtitle: "IN 30 DAYS".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_400,
+            font_size_px: 38.0,
+            color_hex: "#022C22".to_string(),
+            pos_x_norm: 0.72,
+            pos_y_norm: 0.26,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            shadow_enabled: false,
+            plate_color_hex: "#34D399".to_string(),
+            plate_opacity: 0.95,
+            plate_radius: 8.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::WordPop,
+            ..TextOverlay::default()
+        },
+        36 => TextOverlay {
+            text: "JORDAN CHEN".to_string(),
+            subtitle: "LEAD COLORIST".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_800,
+            font_size_px: 36.0,
+            color_hex: "#FEF3C7".to_string(),
+            pos_x_norm: 0.28,
+            pos_y_norm: 0.84,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::ModernSans,
+            plate_color_hex: "#18181B".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 6.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::WhipLeft,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        37 => TextOverlay {
+            text: "REC  00:14:22:08".to_string(),
+            subtitle: "LIVE VIEWFINDER".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 5_000,
+            font_size_px: 30.0,
+            color_hex: "#FECACA".to_string(),
+            pos_x_norm: 0.22,
+            pos_y_norm: 0.12,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::TechMono,
+            outline_enabled: true,
+            outline_color_hex: "#450A0A".to_string(),
+            outline_width: 2.0,
+            plate_color_hex: "#0A0C10".to_string(),
+            plate_opacity: 0.80,
+            plate_radius: 4.0,
+            motion: OutroMotion::SlideUp,
+            exit_motion: OutroExitMotion::FadeOut,
+            text_effect: TextAppearEffect::GlitchReveal,
+            ..TextOverlay::default()
+        },
+        38 => TextOverlay {
+            text: "STEP 03 / 05".to_string(),
+            subtitle: "COLOR GRADING".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 4_200,
+            font_size_px: 36.0,
+            color_hex: "#E0F2FE".to_string(),
+            pos_x_norm: 0.26,
+            pos_y_norm: 0.18,
+            alignment: 0,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            plate_color_hex: "#0369A1".to_string(),
+            plate_opacity: 0.90,
+            plate_radius: 6.0,
+            motion: OutroMotion::SlideLeft,
+            exit_motion: OutroExitMotion::SlideDown,
+            text_effect: TextAppearEffect::FadeRise,
+            ..TextOverlay::default()
+        },
+        39 => TextOverlay {
+            text: "STARTING IN 3… 2… 1".to_string(),
+            subtitle: "GET READY".to_string(),
+            track_index,
+            start_time_ms,
+            duration_ms: 3_800,
+            font_size_px: 48.0,
+            color_hex: "#EDE9FE".to_string(),
+            pos_x_norm: 0.50,
+            pos_y_norm: 0.50,
+            uppercase: true,
+            font_style: OutroFontStyle::BoldDisplay,
+            outline_enabled: true,
+            outline_color_hex: "#2E1065".to_string(),
+            outline_width: 2.5,
+            plate_color_hex: "#4C1D95".to_string(),
+            plate_opacity: 0.92,
+            plate_radius: 8.0,
+            motion: OutroMotion::ElasticBounce,
+            exit_motion: OutroExitMotion::ZoomOut,
             text_effect: TextAppearEffect::WordPop,
             ..TextOverlay::default()
         },
@@ -3405,6 +4281,91 @@ impl TimelineSequence {
             return None;
         }
         active.into_iter().max_by_key(|p| p.clip.track_index)
+    }
+
+    /// Returns ordered V1 (`track_index == 0`) placed clips.
+    pub fn v1_placed_clips(&self) -> Vec<PlacedVideoClip> {
+        self.placed_video_clips()
+            .into_iter()
+            .filter(|p| p.clip.track_index == 0)
+            .collect()
+    }
+
+    /// Resolves the active opening or seam transition window at `time_ms` for live preview parity.
+    pub fn active_transition_at(&self, time_ms: u64) -> Option<ActiveTransitionWindow> {
+        if self.disabled_video_tracks.contains(&0) {
+            return None;
+        }
+        let v1 = self.v1_placed_clips();
+        if v1.is_empty() {
+            return None;
+        }
+
+        // 1. Check first-clip opening incoming transition
+        if let Some(opening) = resolve_opening_transition(&v1[0].clip) {
+            let start = v1[0].start_ms;
+            let end = start + opening.duration_ms;
+            if time_ms >= start && time_ms <= end && end > start {
+                let raw = ((time_ms - start) as f32 / (end - start) as f32).clamp(0.0, 1.0);
+                let eased = opening.easing.evaluate(raw).clamp(0.0, 1.0);
+                return Some(ActiveTransitionWindow {
+                    transition_id: opening.transition_id,
+                    duration_ms: opening.duration_ms,
+                    easing: opening.easing,
+                    start_ms: start,
+                    end_ms: end,
+                    raw_progress: raw,
+                    eased_progress: eased,
+                    is_opening: true,
+                    from_incoming_override: true,
+                });
+            }
+        }
+
+        // 2. Check every adjacent V1 seam cut (next.incoming overrides prev.outgoing)
+        for pair in v1.windows(2) {
+            let prev = &pair[0];
+            let next = &pair[1];
+            if let Some(spec) = resolve_v1_seam_transition(&prev.clip, &next.clip) {
+                let half = (spec.duration_ms / 2).max(50);
+                let seam = prev.end_ms;
+                let start = seam.saturating_sub(half);
+                let end = seam + half;
+                if time_ms >= start && time_ms <= end && end > start {
+                    let raw = ((time_ms - start) as f32 / (end - start) as f32).clamp(0.0, 1.0);
+                    let eased = spec.easing.evaluate(raw).clamp(0.0, 1.0);
+                    return Some(ActiveTransitionWindow {
+                        transition_id: spec.transition_id,
+                        duration_ms: spec.duration_ms,
+                        easing: spec.easing,
+                        start_ms: start,
+                        end_ms: end,
+                        raw_progress: raw,
+                        eased_progress: eased,
+                        is_opening: false,
+                        from_incoming_override: spec.from_incoming_override,
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// Computes total V1 export duration after subtracting `xfade` transition overlaps.
+    pub fn v1_export_duration_ms(&self) -> u64 {
+        let v1 = self.v1_placed_clips();
+        if v1.is_empty() {
+            return 0;
+        }
+        let mut acc = v1[0].clip.duration_ms();
+        for pair in v1.windows(2) {
+            let next_dur = pair[1].clip.duration_ms();
+            let overlap = resolve_v1_seam_transition(&pair[0].clip, &pair[1].clip)
+                .map(|s| s.duration_ms.min((acc * 45) / 100))
+                .unwrap_or(0);
+            acc = acc.saturating_sub(overlap) + next_dur;
+        }
+        acc
     }
 
     /// Computes surviving `(new_start, new_end)` after `[cut_start, cut_end)` is ripple-removed.
@@ -4442,5 +5403,62 @@ mod tests {
         assert_eq!(seq.text_overlays.len(), 3); // 2 from split unlocked title + 1 untouched locked title
         assert_eq!(seq.subtitle_cues.len(), 2);
         assert_eq!(seq.audio_clips.len(), 2);
+    }
+
+    #[test]
+    fn v1_transition_seam_opening_clamping_and_easing_work_consistently() {
+        assert_eq!(clamp_transition_duration_ms(600, 180, 4_000), 0);
+        assert_eq!(clamp_transition_duration_ms(1_200, 1_000, 4_000), 450);
+        assert_eq!(clamp_transition_duration_ms(600, 4_000, 4_000), 600);
+
+        let mut c0 = VideoClip::default();
+        c0.id = "c0".to_string();
+        c0.track_index = 0;
+        c0.trim_start_ms = 0;
+        c0.trim_end_ms = 4_000;
+        c0.incoming_transition_id = Some("tr_fadeblack".to_string());
+        c0.incoming_transition_duration_ms = Some(1_000);
+        c0.incoming_transition_curve = Some(EasingCurve::EaseOut);
+        c0.transition_id = Some("tr_fade".to_string());
+        c0.transition_duration_ms = 600;
+        c0.transition_curve = EasingCurve::EaseIn;
+
+        let mut c1 = VideoClip::default();
+        c1.id = "c1".to_string();
+        c1.track_index = 0;
+        c1.trim_start_ms = 0;
+        c1.trim_end_ms = 4_000;
+        c1.incoming_transition_id = Some("tr_wipeleft".to_string());
+        c1.incoming_transition_duration_ms = Some(800);
+        c1.incoming_transition_curve = Some(EasingCurve::Linear);
+
+        let opening = resolve_opening_transition(&c0).expect("opening transition should resolve");
+        assert_eq!(opening.transition_id, "tr_fadeblack");
+        assert_eq!(opening.duration_ms, 1_000);
+        assert_eq!(opening.easing, EasingCurve::EaseOut);
+        assert!(opening.from_incoming_override);
+
+        // Next clip's incoming override wins over previous clip's outgoing transition.
+        let seam = resolve_v1_seam_transition(&c0, &c1).expect("seam should resolve");
+        assert_eq!(seam.transition_id, "tr_wipeleft");
+        assert_eq!(seam.duration_ms, 800);
+        assert_eq!(seam.easing, EasingCurve::Linear);
+        assert!(seam.from_incoming_override);
+
+        let mut seq = TimelineSequence::new("Transitions Test");
+        seq.video_clips = vec![c0, c1];
+
+        let open_win = seq.active_transition_at(500).expect("opening window active");
+        assert!(open_win.is_opening);
+        assert!((open_win.raw_progress - 0.5).abs() < 0.01);
+        assert!(open_win.eased_progress > 0.5);
+
+        let seam_win = seq.active_transition_at(3_900).expect("seam window active");
+        assert!(!seam_win.is_opening);
+        assert!(seam_win.from_incoming_override);
+        assert_eq!(seam_win.transition_id, "tr_wipeleft");
+
+        // 4000 + 4000 - 800 overlap = 7200ms export length
+        assert_eq!(seq.v1_export_duration_ms(), 7_200);
     }
 }

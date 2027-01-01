@@ -736,14 +736,20 @@ fun PreviewStage(
 
         val transitionVisual = remember(activeTransition) {
             if (activeTransition != null) {
-                TransitionVisualEvaluator.evaluate(activeTransition.transition.type, activeTransition.progress)
+                TransitionVisualEvaluator.evaluate(
+                    type = activeTransition.transition.type,
+                    rawProgress = activeTransition.progress,
+                    easing = activeTransition.transition.easing,
+                    isOpening = activeTransition.isOpening
+                )
             } else {
                 TransitionVisualState()
             }
         }
         val partnerClip: MainClip? = remember(activeTransition) {
             activeTransition?.let { win ->
-                if (win.progress < 0.5f) win.toClip else win.fromClip
+                if (win.isOpening) null
+                else if (win.progress < 0.5f) win.toClip else win.fromClip
             }
         }
 
@@ -1003,7 +1009,7 @@ fun PreviewStage(
                 if (activeTransition != null) {
                     TransitionFxOverlayLayer(
                         type = activeTransition.transition.type,
-                        progress = activeTransition.progress,
+                        progress = activeTransition.easedProgress.coerceIn(0f, 1f),
                         visual = transitionVisual
                     )
                 }
@@ -1808,6 +1814,150 @@ private fun FullFrameFxOverlay(fx: FxLayer) {
                     .testTag("full_fx_duotone_${fx.id}")
             )
         }
+        FxType.FILM_BURN -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFFFF4500).copy(alpha = (0.42f * fx.intensity * fx.opacity).coerceIn(0f, 0.6f)),
+                                Color(0xFFFFB703).copy(alpha = (0.28f * fx.intensity * fx.opacity).coerceIn(0f, 0.45f)),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .testTag("full_fx_film_burn_${fx.id}")
+            )
+        }
+        FxType.HALATION -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFFF3B1F).copy(alpha = (0.22f * fx.intensity * fx.opacity).coerceIn(0f, 0.45f)),
+                                Color.Transparent
+                            )
+                        )
+                    )
+                    .testTag("full_fx_halation_${fx.id}")
+            )
+        }
+        FxType.CRT_SCANLINES -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_crt_${fx.id}")) {
+                val alpha = (0.18f + fx.intensity * 0.22f) * fx.opacity
+                val step = 6f
+                var y = 0f
+                while (y < size.height) {
+                    drawRect(Color.Black.copy(alpha = alpha), Offset(0f, y), Size(size.width, 2f))
+                    y += step
+                }
+            }
+        }
+        FxType.NIGHT_VISION -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF22C55E).copy(alpha = (0.26f * fx.intensity * fx.opacity).coerceIn(0f, 0.5f)),
+                                Color(0xFF052E16).copy(alpha = (0.48f * fx.intensity * fx.opacity).coerceIn(0f, 0.7f))
+                            )
+                        )
+                    )
+                    .testTag("full_fx_night_vision_${fx.id}")
+            )
+        }
+        FxType.THERMAL -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xFF311B92).copy(alpha = 0.36f * fx.intensity * fx.opacity),
+                                Color(0xFFD81B60).copy(alpha = 0.30f * fx.intensity * fx.opacity),
+                                Color(0xFFFF9800).copy(alpha = 0.32f * fx.intensity * fx.opacity),
+                                Color(0xFFFFEB3B).copy(alpha = 0.24f * fx.intensity * fx.opacity)
+                            )
+                        )
+                    )
+                    .testTag("full_fx_thermal_${fx.id}")
+            )
+        }
+        FxType.RADIAL_BLUR -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_radial_blur_${fx.id}")) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val maxR = size.maxDimension * 0.55f
+                for (i in 1..4) {
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.10f * fx.intensity * fx.opacity),
+                        radius = maxR * (i / 4f),
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                }
+            }
+        }
+        FxType.PRISM_SPLIT -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_prism_${fx.id}")) {
+                val edge = (size.width * 0.06f * fx.intensity).coerceAtLeast(5f)
+                val alpha = (0.28f * fx.intensity * fx.opacity).coerceIn(0.05f, 0.45f)
+                drawRect(Color(0xFFEF4444).copy(alpha = alpha), Offset.Zero, Size(edge, size.height))
+                drawRect(Color(0xFF22C55E).copy(alpha = alpha * 0.6f), Offset(edge * 0.5f, 0f), Size(edge * 0.5f, size.height))
+                drawRect(Color(0xFF3B82F6).copy(alpha = alpha), Offset(size.width - edge, 0f), Size(edge, size.height))
+            }
+        }
+        FxType.SHARPEN_CRISP -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .border(1.5.dp, Color.White.copy(alpha = 0.26f * fx.intensity * fx.opacity), RoundedCornerShape(4.dp))
+                    .testTag("full_fx_sharpen_${fx.id}")
+            )
+        }
+        FxType.SEPIA_NOIR_FX -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF704214).copy(alpha = (0.34f * fx.intensity * fx.opacity).coerceIn(0f, 0.55f)))
+                    .testTag("full_fx_sepia_noir_${fx.id}")
+            )
+        }
+        FxType.BLUEPRINT -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A2A66).copy(alpha = (0.42f * fx.intensity * fx.opacity).coerceIn(0f, 0.6f)))
+                    .border(1.5.dp, Color(0xFFBAE6FD).copy(alpha = 0.45f * fx.opacity))
+                    .testTag("full_fx_blueprint_${fx.id}")
+            )
+        }
+        FxType.NEGATIVE -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFFECFEFF).copy(alpha = (0.28f * fx.intensity * fx.opacity).coerceIn(0f, 0.45f)))
+                    .testTag("full_fx_negative_${fx.id}")
+            )
+        }
+        FxType.STARLIGHT -> {
+            Canvas(modifier = Modifier.fillMaxSize().testTag("full_fx_starlight_${fx.id}")) {
+                val pts = listOf(0.18f to 0.22f, 0.78f to 0.16f, 0.32f to 0.68f, 0.84f to 0.74f, 0.52f to 0.38f)
+                pts.forEach { (fxX, fxY) ->
+                    val cx = size.width * fxX
+                    val cy = size.height * fxY
+                    val arm = (8.dp.toPx() * (0.6f + fx.intensity * 0.8f))
+                    val c = Color(0xFFFFFBEB).copy(alpha = (0.78f * fx.opacity).coerceIn(0f, 0.9f))
+                    drawLine(c, Offset(cx - arm, cy), Offset(cx + arm, cy), strokeWidth = 2f)
+                    drawLine(c, Offset(cx, cy - arm), Offset(cx, cy + arm), strokeWidth = 2f)
+                }
+            }
+        }
     }
 }
 
@@ -2465,13 +2615,24 @@ private fun KaraokeCaptionStageNode(
     val pxY = (caption.offsetY * stageHeightPx).roundToInt()
 
     val annotated = buildAnnotatedString {
-        if (caption.animationPreset == CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT && words.isNotEmpty()) {
+        val wordHighlightPreset = caption.animationPreset == CaptionAnimationPreset.ACTIVE_WORD_HIGHLIGHT ||
+            caption.animationPreset == CaptionAnimationPreset.WORD_GLOW ||
+            caption.animationPreset == CaptionAnimationPreset.KARAOKE_FILL ||
+            caption.animationPreset == CaptionAnimationPreset.BOX_POP
+        if (wordHighlightPreset && words.isNotEmpty()) {
             words.forEachIndexed { idx, word ->
                 val isCurrent = idx == activeWordIdx
+                val isPassed = caption.animationPreset == CaptionAnimationPreset.KARAOKE_FILL && idx <= activeWordIdx
+                val highlightBg = if (caption.animationPreset == CaptionAnimationPreset.BOX_POP && isCurrent) {
+                    Color(caption.highlightColorArgb).copy(alpha = 0.28f)
+                } else {
+                    Color.Transparent
+                }
                 withStyle(
                     SpanStyle(
-                        color = if (isCurrent) Color(caption.highlightColorArgb) else Color(caption.textColorArgb),
-                        fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold
+                        color = if (isCurrent || isPassed) Color(caption.highlightColorArgb) else Color(caption.textColorArgb),
+                        fontWeight = if (isCurrent || isPassed) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        background = highlightBg
                     )
                 ) {
                     append(word)

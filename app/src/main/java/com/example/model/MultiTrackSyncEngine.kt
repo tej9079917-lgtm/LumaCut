@@ -208,6 +208,7 @@ object MultiTrackSyncEngine {
                 val right = clip.copy(
                     id = UUID.randomUUID().toString(),
                     trimStartMs = cutSourceMs,
+                    incomingTransition = TransitionSpec(),
                     transitionToNext = clip.transitionToNext,
                     keyframes = rightKfs
                 )
