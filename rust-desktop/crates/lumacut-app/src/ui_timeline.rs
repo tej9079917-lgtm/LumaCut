@@ -1123,9 +1123,9 @@ fn render_centered_multitrack_canvas(
                                         if let Some(cp) = clicked_pos {
                                             if hit_rect.contains(cp) {
                                                 let msg = if let Some(ref s) = open_spec {
-                                                    let name = find_transition(&s.transition_id)
+                                                    let name = find_transition(Some(s.transition_id.as_str()))
                                                         .map(|t| t.name)
-                                                        .unwrap_or(&s.transition_id);
+                                                        .unwrap_or(s.transition_id.as_str());
                                                     format!("Opening Transition: {name} ({}ms, {})", s.duration_ms, s.easing.label())
                                                 } else {
                                                     format!("Selected opening edge of {}", first.clip.display_name)
@@ -1166,9 +1166,9 @@ fn render_centered_multitrack_canvas(
                                             prev.clip.id.clone()
                                         };
                                         let msg = if let Some(ref s) = resolved {
-                                            let name = find_transition(&s.transition_id)
+                                            let name = find_transition(Some(s.transition_id.as_str()))
                                                 .map(|t| t.name)
-                                                .unwrap_or(&s.transition_id);
+                                                .unwrap_or(s.transition_id.as_str());
                                             let tag = if s.from_incoming_override { "IN Override" } else { "Cut" };
                                             format!("{tag} Transition: {name} ({}ms, {})", s.duration_ms, s.easing.label())
                                         } else {
